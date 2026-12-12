@@ -338,7 +338,7 @@ class StopTests(unittest.TestCase):
         # The UI can repeat ON while the old bearer has closed and the modem
         # still reports its earlier registration. Reconnect stays scheduled.
         conn = Mock()
-        conn.recv.return_value = b"data on"
+        conn.recv.return_value = b"data on\n"
         with patch.object(svc, "save_prefs") as save:
             svc.handle(conn)
             save.assert_not_called()

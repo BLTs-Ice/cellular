@@ -211,6 +211,38 @@ def run(*args, timeout=30):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
 
+def read_request(conn):
+    """One bounded UTF-8 line. A stream read can end in the middle of a number."""
+    deadline = time.monotonic() + 2
+    request = bytearray()
+    limit = 65536
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        conn.settimeout(remaining)
+        chunk = conn.recv(min(4096, limit + 1 - len(request)))
+        if not chunk:
+            if not request:
+                return None
+            raise ValueError
+        request.extend(chunk)
+        if len(request) > limit:
+            raise ValueError
+        if b"\n" in chunk:
+            break
+    if request.find(b"\n") != len(request) - 1 or b"\0" in request or b"\r" in request:
+        raise ValueError
+    words = request.decode("utf-8").split()
+    if not words:
+        raise ValueError
+    return words
+
+
+def event_line(event):
+    return (json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n").encode()
+
+
 class Port(cc.Control):
     def __init__(self, fd, service):
         super().__init__(fd)
@@ -1324,7 +1356,7 @@ class Service:
         """Send one event to every `events` connection. The socket is open
         only to root and the user, so events may carry numbers and text; the
         journal never does."""
-        line = (json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n").encode()
+        line = event_line(event)
         for conn in list(getattr(self, "subscribers", ())):
             try:
                 conn.sendall(line)
@@ -1608,24 +1640,26 @@ class Service:
 
     def handle(self, conn):
         try:
+            try:
+                words = read_request(conn)
+            except ValueError:
+                conn.sendall(b"error: Invalid command line\n")
+                return
+            if words is None:
+                return
             conn.settimeout(2)
-            data = conn.recv(256)
-            # An SMS carries its text as base64 and can outgrow one read; its
-            # client ends the line with a newline. Other commands are one read.
-            while data.startswith(b"sms-send ") and not data.endswith(b"\n") and len(data) < 65536:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                data += chunk
-            words = data.decode("utf-8", "replace").split()
-            conn.settimeout(None)
             if words == ["events"]:
-                # A long-lived connection: the current calls first, then events.
+                # Replay only to the joining client. The Phone agent and the
+                # audio worker can reconnect independently during a call.
                 conn.setblocking(False)
                 conn.sendall(b"ok\n")
-                self.subscribers.append(conn)
                 for call in sorted(self.calls.calls.values(), key=lambda c: c["id"]):
-                    self.emit(event="call", **{k: call[k] for k in ("id", "direction", "state", "number", "cause")})
+                    event = {k: call[k] for k in ("id", "direction", "state", "number", "cause")}
+                    event["event"] = "call"
+                    if self.state.get("ims_call") and self.state.get("call_id") == call["id"]:
+                        event["bearer"] = self.state["ims_call"]
+                    conn.sendall(event_line(event))
+                self.subscribers.append(conn)
                 conn = None
                 return
             try:

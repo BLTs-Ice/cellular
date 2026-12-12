@@ -1,37 +1,84 @@
-#!/usr/bin/env python3
-"""D211 cellular: data on|off|toggle, max 2g|3g|4g, lte on|off, 3g on|off, status,
-sim, sms-send NUMBER TEXT, calls, answer [ID], hang-up [ID], dial NUMBER, dtmf DIGITS."""
+#!/usr/bin/python3 -IBS
+"""Control an installed XMM7480 provider.
+
+Usage:
+  cellular status
+  cellular data on|off|toggle
+  cellular max 2g|3g|4g
+  cellular ims status
+  cellular ims volte|wifi on|off
+  cellular sim
+  cellular calls
+  cellular answer [ID]
+  cellular hang-up [ID]
+  cellular dial NUMBER
+  cellular dtmf DIGITS
+  cellular sms-send NUMBER TEXT
+
+Calls, messages and data can incur charges. Use another phone for emergencies.
+"""
 import base64
 import json
+from pathlib import Path
 import socket
 import sys
 
-if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
-    sys.exit(__doc__)
-if sys.argv[1:] == ["status"]:
+RUN = Path("/run/d211-cellular")
+LIMIT = 65536
+
+
+def encode(args):
+    if args[0].lower() == "sms-send":
+        if len(args) < 3:
+            raise ValueError("usage: cellular sms-send NUMBER TEXT")
+        text = base64.b64encode(" ".join(args[2:]).encode()).decode()
+        args = ["sms-send", args[1], text]
+    line = " ".join(args)
+    if not line.strip() or any(char in line for char in "\r\n\0"):
+        raise ValueError("invalid command line")
+    data = (line + "\n").encode()
+    if len(data) > LIMIT:
+        raise ValueError("command too long")
+    return data
+
+
+def main(args, run=RUN):
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.rstrip())
+        return 0 if args else 2
+    if args == ["status"]:
+        try:
+            snapshot = json.loads((run / "status.json").read_text())
+        except (OSError, ValueError):
+            sys.exit("cellular status is unavailable")
+        print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+        return 0
+    if args[0].lower() == "events":
+        sys.exit("events is a subscription on the service socket")
     try:
-        with open("/run/d211-cellular/status.json") as f:
-            print(json.dumps(json.load(f), ensure_ascii=False, indent=1))
-    except OSError:
-        sys.exit("d211-cellular is not running")
-    sys.exit(0)
-with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-    s.settimeout(30 if sys.argv[1] == "status" else 430)
+        request = encode(args)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    # A disconnected client cannot know whether the modem acted. Never resend.
+    reply = bytearray()
     try:
-        s.connect("/run/d211-cellular/control.sock")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(430)
+            sock.connect(str(run / "control.sock"))
+            sock.sendall(request)
+            while b"\n" not in reply:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    sys.exit("connection closed before the result was confirmed")
+                reply.extend(chunk)
+                if len(reply) > LIMIT:
+                    sys.exit("invalid response from cellular service")
     except OSError as exc:
-        sys.exit(f"cannot reach d211-cellular: {exc.strerror}")
-    if sys.argv[1] == "sms-send":
-        # sms-send NUMBER TEXT...: the text travels as base64 on one line.
-        if len(sys.argv) < 4:
-            sys.exit("usage: cellular sms-send NUMBER TEXT")
-        text = base64.b64encode(" ".join(sys.argv[3:]).encode()).decode()
-        s.sendall(f"sms-send {sys.argv[2]} {text}\n".encode())
-    else:
-        s.sendall(" ".join(sys.argv[1:]).encode())
-    reply = b""
-    while chunk := s.recv(4096):
-        reply += chunk
-text = reply.decode("utf-8", "replace").strip()
-print(text)
-sys.exit(0 if text.startswith("ok") else 1)
+        sys.exit(f"cellular service unavailable: {exc.strerror or 'timeout'}")
+    text = reply.partition(b"\n")[0].decode("utf-8", "replace")
+    print(text)
+    return 0 if text == "ok" or text.startswith("ok ") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
