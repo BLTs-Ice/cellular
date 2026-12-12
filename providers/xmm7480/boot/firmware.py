@@ -18,6 +18,7 @@ import board
 DIRECTORY = Path("/var/lib/d211-cellular/firmware")
 DEVICE = board.ROM
 MIB = 1024 * 1024
+WRITE_SIZE = MIB // 2
 ENVELOPES = {"calib.nvm": "bbcl", "bbpac.der": "bbpc"}
 BINARY = {"dynamic.nvm", "static.nvm", "prov.der", "bbcfg.bin", *ENVELOPES}
 IMAGES = {name + ".elf" for name in
@@ -84,8 +85,8 @@ class Channel:
         self.deadline = time.monotonic() + 100
 
     def write(self, data):
-        for offset in range(0, len(data), 512 * 1024):
-            part = data[offset:offset + 512 * 1024]
+        for offset in range(0, len(data), WRITE_SIZE):
+            part = data[offset:offset + WRITE_SIZE]
             if time.monotonic() >= self.deadline:
                 raise TimeoutError
             if os.write(self.fd, part) != len(part):
@@ -131,8 +132,11 @@ def read_request(packet, layout):
         layout = (*other, index)
     offset, count, size = (fields[j] for j in layout)
     name = packet[12:].rstrip(b"\0").decode("ascii")
+    # The D211 loader requests the entire main image (about 30 MiB) in
+    # one request. Keep the smaller limit for every other file.
+    limit = (32 if name == "SYS_SW.elf" else 8) * MIB
     if (size != len(packet) - 12 or name not in BINARY | IMAGES or
-            offset >= 64 * MIB or not 0 < count <= 8 * MIB):
+            not 0 < count <= limit or offset + count > 64 * MIB):
         raise ValueError("unexpected firmware read")
     return layout, name, offset, count
 
@@ -180,7 +184,12 @@ def send(pipe, inputs):
             remaining -= count
             if remaining < 0:
                 raise ValueError("image transfer limit")
-            pipe.write(inputs[name][offset:offset + count].ljust(count, b"\xff"))
+            # Bound temporary storage even when a read extends past EOF.
+            image = inputs[name]
+            end = offset + count
+            for begin in range(offset, end, WRITE_SIZE):
+                stop = min(begin + WRITE_SIZE, end)
+                pipe.write(image[begin:stop].ljust(stop - begin, b"\xff"))
         elif kind == 4 and layout and length >= 4:
             status, = struct.unpack_from("<I", payload)
             pipe.write(struct.pack("<II", 5, 0))

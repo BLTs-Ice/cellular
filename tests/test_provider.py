@@ -55,6 +55,45 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(pipe.tx[2], b"\x06\x00ticket")
         self.assertEqual(pipe.tx[-3:], [b"abcdefgh" + b"\xff" * 56, b"3456", packet(5)])
 
+    def test_whole_system_image_request_uses_bounded_writes(self):
+        # D211 requests the complete main image in one read, about 30 MiB.
+        # Keep the fixture tiny and count the padded blocks instead.
+        nbytes = 30 * firmware.MIB + 11
+        pipe = Radio(*self.replies, request("SYS_SW.elf", length=nbytes), self.done)
+        lengths = []
+        write = pipe.write
+
+        def record(data):
+            if len(data) >= 512 * 1024 or lengths and data != packet(5):
+                if not lengths:
+                    self.assertEqual(bytes(data[:9]), b"abcdefgh\xff")
+                self.assertEqual(data[-1], 255)
+                lengths.append(len(data))
+            else:
+                write(data)
+
+        pipe.write = record
+        firmware.send(pipe, self.images)
+        self.assertEqual(lengths, [512 * 1024] * 60 + [11])
+        self.assertEqual(pipe.tx[-1], packet(5))
+
+    def test_request_window_and_image_limits(self):
+        for bad in (request("SYS_SW.elf", length=32 * firmware.MIB + 1),
+                    request("AudioFW.elf", length=8 * firmware.MIB + 1),
+                    request("static.nvm", length=8 * firmware.MIB + 1),
+                    request("SYS_SW.elf", offset=64 * firmware.MIB - 1, length=2),
+                    request("SYS_SW.elf", length=0)):
+            with self.subTest(request=bad), self.assertRaises(ValueError):
+                firmware.read_request(bad[8:], (0, 1, 2))
+
+    def test_read_spanning_last_chunk_only_pads_missing_data(self):
+        chunk = 512 * 1024
+        self.images["SYS_SW.elf"] = b"a" * chunk + b"end"
+        pipe = Radio(*self.replies, request("SYS_SW.elf", length=chunk + 6),
+                     request("SYS_SW.elf", offset=chunk, length=4), self.done)
+        firmware.send(pipe, self.images)
+        self.assertEqual(pipe.tx[-4:], [b"a" * chunk, b"end\xff\xff\xff", b"end\xff", packet(5)])
+
     def test_never_serves_ticket_or_filesystem(self):
         for value in ("../settings.json", "/etc/passwd", "bbticket.der", "test.elf", "ebl.bin"):
             with self.subTest(name=value), self.assertRaises(ValueError):
