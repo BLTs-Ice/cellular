@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# From the output of tools/build-ike, stage only the monolithic client and its API.
+set -euo pipefail
+top=$(cd "$(dirname "$0")/.." && pwd)
+work=$(realpath "${1:?build-ike directory}")
+root="$work/package/opt/d211-ims/ike"
+sources="$work/strongswan-6.2.0"
+target="$top/out/ike"
+grep -Fq 'VALIDSIG 948F158A4E76A27BF3D07532DF42C170B34DBA77 ' "$work/verified"
+cmp "$top/native/ike_card.h" "$sources/src/libcharon/plugins/eap_aka/d211_card.h"
+mkdir -p "$target"/{lib,vici}
+for name in libcharon libsimaka libstrongswan; do
+  install -m755 "$root/lib/ipsec/$name.so.0" "$target/lib/$name.so.0"
+done
+install -m755 "$root/libexec/ipsec/charon" "$target/charon"
+install -m644 "$sources/COPYING" "$target/COPYING"
+api="$sources/src/libcharon/plugins/vici/python"
+install -m644 "$api"/vici/*.py "$api/LICENSE" "$target/vici/"
+cd "$target"
+LD_LIBRARY_PATH="$PWD/lib" timeout -k 5 5 ldd ./charon > "$work/runtime-dependencies"
+if grep -Fq 'not found' "$work/runtime-dependencies"; then exit 1; fi
+sha256sum charon COPYING lib/*.0 vici/* > SHA256SUMS
+sha256sum -c --quiet SHA256SUMS

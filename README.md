@@ -1,0 +1,60 @@
+# Cellular
+
+[![Check the cellular provider](https://github.com/BLTs-Ice/cellular/actions/workflows/check.yml/badge.svg)](https://github.com/BLTs-Ice/cellular/actions/workflows/check.yml)
+
+An experimental Linux service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling for the [Phone Suite](https://github.com/BLTs-Ice/phone-suite).
+
+**The public WWAN integration is at the hardware bring-up stage.** On an iPhone 8 Plus the [kernel series](https://github.com/OrchardLinux/linux/pull/404) enumerated the modem, exposed its boot port and registered both directions of the baseband audio device. Completing a signed boot and verifying normal service over the new interfaces are still open. Keep a working phone available. Emergency calling is unverified.
+
+## What has been tested
+
+| Board | Model | Hardware profile | Evidence |
+| --- | --- | --- | --- |
+| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | ROM and PCM on the new kernel, service on an earlier prototype |
+| [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
+| [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
+
+The D211 prototype used a different kernel transport. It carried mobile data on 2G, 3G and LTE, sent and received SMS, and handled circuit-switched calls. Incoming and outgoing VoLTE and Wi-Fi calls carried AMR-WB audio in both directions. The dialer provides mute, speaker routing and speaker echo cancellation.
+
+A live Wi-Fi call continued over LTE in both call directions. LTE setup took 559 ms for the outgoing test and 851 ms for the incoming test. These are path setup times. Both listeners reported uninterrupted speech. With only 3G available the call dropped. No 3G voice transfer is implemented.
+
+The IMS profile targets network **286-03**. Service depends on the SIM, operator provisioning, network coverage and a compatible kernel. Other operators need their own validated profiles. The Intel profiles do not apply to Qualcomm phones.
+
+## Build and test without a phone
+
+Use a fresh Linux checkout with Python 3.11 or newer, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, fakeroot, tar, gzip and bzip2. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.
+
+```sh
+git clone https://github.com/BLTs-Ice/cellular.git
+cd cellular
+git clone https://github.com/BLTs-Ice/phone.git ../phone
+git -C ../phone checkout --detach 6246e671cf0b47a09c2366ef20c949960b2755c9
+tools/fetch-sources
+JOBS=3 tools/build ../phone/voice
+tools/check
+```
+
+Only the clone and fetch steps require a network. The build checks the [public input hashes](packaging/sources.sha256), the [audio source hashes](packaging/voice.sha256) and the strongSwan release signature. Use an empty `sources/` location for the fetch step. The tests use synthetic SIM, network, voice and SMS fixtures. They do not contact a carrier or open a microphone.
+
+To assemble an image overlay, choose a new staging directory.
+
+```sh
+stage=$(mktemp -d)
+tools/stage "$stage"
+(cd "$stage/usr/lib/cellular" && sha256sum -c SHA256SUMS)
+```
+
+The overlay includes a systemd unit, client and runtime files. It leaves activation off. Read the [integration guide](docs/integration.md) before packaging anything for a device.
+
+## Architecture
+
+- [Board identification](providers/xmm7480/board.py) matches the device-tree compatible string and PCI vendor and device IDs. Each [board profile](devices) declares capabilities and the carrier bundle family.
+- [The XMM7480 provider](providers/xmm7480) handles WWAN boot, ARI, registration, packet service, SMS and circuit-switched call control.
+- [The IMS owner](d211ims) manages LTE and Wi-Fi registration, renewal, policy, SIP dialogs and call transfer. [Native components](native) provide media and SIM-backed authentication. The SIM stays on the device.
+- [Phone](https://github.com/BLTs-Ice/phone), [Contacts](https://github.com/BLTs-Ice/contacts), [Messages](https://github.com/BLTs-Ice/messages) and [Mobile Data](https://github.com/BLTs-Ice/mobile-data) ship separately. A board with another modem needs a provider for its own endpoints. Reuse the frontend protocol and publish only the features that provider supports.
+
+## Sources and licensing
+
+The service uses the [GNU GPL v3](LICENSE). The strongSwan SIM adapter carries [GPL-2.0-or-later](LICENSE.ike). Shared Phone audio code carries the [MIT license](LICENSE.phone). ARI framing follows the public documentation from [aristoteles](https://github.com/seemoo-lab/aristoteles).
+
+The build fetches [Catcrafts imsd](https://forgejo.catcrafts.net/Catcrafts/imsd) at `c3b7d01d433b5aca7e50cc5468dc11cd5646c44c`, [strongSwan](https://www.strongswan.org/download.html) 6.2.0 and [vo-amrwbenc](https://sourceforge.net/projects/opencore-amr/files/vo-amrwbenc/) 0.1.3. The staging tool installs their license files and notices. Apple firmware, factory calibration, tickets, user records and credentials are excluded.

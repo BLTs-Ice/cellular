@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Build in an empty, private scratch tree. No host services, keys or global VPN settings.
+set -euo pipefail
+script=$(cd "$(dirname "$0")" && pwd)
+inputs=$(realpath "${1:?directory with signed tarball}")
+target=$(realpath -m "${2:?new scratch directory}")
+key=948F158A4E76A27BF3D07532DF42C170B34DBA77
+file=strongswan-6.2.0.tar.bz2
+hash=d67e527b9d5c4293e5f018e58736e2617f51a2c1761665ca1b6ff34cf3a0421c
+umask 022
+mkdir -m700 "$target"
+cd "$target"
+printf '%s  %s\n' "$hash" "$inputs/$file" | sha256sum --check -
+mkdir -m700 keys
+timeout -k 5 8 gpg --homedir "$target/keys" --batch --dearmor --output release.gpg "$inputs/STRONGSWAN-RELEASE-PGP-KEY"
+timeout -k 5 10 gpgv --homedir "$target/keys" --status-fd 1 --keyring "$target/release.gpg" "$inputs/$file.sig" "$inputs/$file" > verified
+grep -F -q "VALIDSIG $key " verified
+timeout -k 5 20 tar -xjf "$inputs/$file"
+cd strongswan-6.2.0
+timeout -k 5 10 python3 -IBS "$script/adapt-ike.py"
+export CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fno-omit-frame-pointer"
+export LDFLAGS="-Wl,-z,relro,-z,now"
+timeout -k 5 95 ./configure --prefix=/opt/d211-ims/ike --sysconfdir=/run/d211-ims/ike/etc \
+  --localstatedir=/run/d211-ims/ike/var --with-piddir=/run/d211-ims/ike \
+  --disable-ikev1 --disable-resolve --disable-updown --disable-attr \
+  --disable-scripts --disable-pki --disable-xauth-generic --enable-monolithic \
+  --enable-eap-identity --enable-eap-aka --enable-p-cscf --enable-vici \
+  --enable-kernel-netlink --enable-openssl --enable-swanctl --enable-ikev2
+timeout -k 5 390 make -j"${JOBS:-6}" V=0
+timeout -k 5 50 make DESTDIR="$target/package" install
+grep -q 'eap-aka' config.status
+lib="$target/package/opt/d211-ims/ike/lib/ipsec"
+for plugin in eap_aka eap_identity p_cscf kernel_netlink vici; do
+    nm -D "$lib/libcharon.so" > "$target/symbols"
+    grep -q " ${plugin}_plugin_create$" "$target/symbols"
+done
+echo "IKEv2/EAP-AKA/P-CSCF plugins compiled. A live SIM backend is required."

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Tests use synthetic peers. Never load a kernel module or contact a carrier.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ! -f out/voice/libd211ims.so ]]; then
+  echo 'Build the native provider first with tools/build.' >&2
+  exit 1
+fi
+export PYTHONDONTWRITEBYTECODE=1
+timeout -k 5 90 python3 -m unittest discover -s tests
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+tools/stage "$tmp"
+cd "$tmp/usr/lib/cellular"
+sha256sum --quiet -c SHA256SUMS
+test -x ../../bin/cellular
+test -x ../../local/bin/cellular
+test -s ../systemd/system/d211-cellular.service
+test ! -e "$tmp/etc/cellular/enabled"
+timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check
+printf '%s\n' '# fixture' >> providers/xmm7480/telephony.py
+if timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check >"$tmp/result" 2>&1; then
+  echo 'Missing integrity check' >&2
+  exit 1
+fi
+grep -q 'different-owner-build' "$tmp/result"
+echo 'Staging and integrity checks passed.'

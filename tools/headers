@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source_dir=$(realpath "${1:?path to imsd 1.2.7}")
+work=$(realpath -m "${2:?separate scratch build directory}")
+pinned=c3b7d01d433b5aca7e50cc5468dc11cd5646c44c
+cd "$work"
+# GCC 16's module importer deletes the implicit destructor of the mt19937
+# wrapper imported through Imsd:Util. Build the same C++23 definitions as
+# ordinary includes in a private build directory. No upstream files change.
+emit_headers() {
+  sed -E '/^(export )?module( |;)/d; /^(export )?import /d; s/^export namespace /namespace /' "$@"
+}
+{
+  echo '#pragma once'
+  echo '#include <bits/stdc++.h>'
+  echo '#include <print>'
+  for part in Util Aka Ipsec Qmi Sip Sdp Sms Messages Engine; do
+    emit_headers "$source_dir/interfaces/Imsd-$part.cppm"
+  done
+} > Imsd.hpp
+emit_headers "$source_dir/interfaces/ImsdBus.cppm" > ImsdBus.hpp
+generate() {
+  sed -E 's/^import std;/#include <bits\/stdc++.h>\n#include <print>/; s/^import Imsd;/#include "Imsd.hpp"/; s/^import ImsdBus;/#include "ImsdBus.hpp"/' "$1" > "$2"
+}
+cp "$source_dir/LICENSE" LICENSE.imsd
+echo "$pinned" > source.commit
+generate "$source_dir/implementations/media.cpp" media.cpp

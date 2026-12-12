@@ -1,0 +1,15 @@
+{
+  "provider": "xmm7480",
+  "compatible": "apple,d211",
+  "vendor": "0x8086",
+  "device": "0x7480",
+  "networks": [
+    "2g",
+    "3g",
+    "4g"
+  ],
+  "voice_pcm": true,
+  "ims": true,
+  "pri": "overrides_D201_D211",
+  "validation": "prototype"
+}

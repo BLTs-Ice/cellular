@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""D211 cellular: data on|off|toggle, max 2g|3g|4g, lte on|off, 3g on|off, status,
+sim, sms-send NUMBER TEXT, calls, answer [ID], hang-up [ID], dial NUMBER, dtmf DIGITS."""
+import base64
+import json
+import socket
+import sys
+
+if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+    sys.exit(__doc__)
+if sys.argv[1:] == ["status"]:
+    try:
+        with open("/run/d211-cellular/status.json") as f:
+            print(json.dumps(json.load(f), ensure_ascii=False, indent=1))
+    except OSError:
+        sys.exit("d211-cellular is not running")
+    sys.exit(0)
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(30 if sys.argv[1] == "status" else 430)
+    try:
+        s.connect("/run/d211-cellular/control.sock")
+    except OSError as exc:
+        sys.exit(f"cannot reach d211-cellular: {exc.strerror}")
+    if sys.argv[1] == "sms-send":
+        # sms-send NUMBER TEXT...: the text travels as base64 on one line.
+        if len(sys.argv) < 4:
+            sys.exit("usage: cellular sms-send NUMBER TEXT")
+        text = base64.b64encode(" ".join(sys.argv[3:]).encode()).decode()
+        s.sendall(f"sms-send {sys.argv[2]} {text}\n".encode())
+    else:
+        s.sendall(" ".join(sys.argv[1:]).encode())
+    reply = b""
+    while chunk := s.recv(4096):
+        reply += chunk
+text = reply.decode("utf-8", "replace").strip()
+print(text)
+sys.exit(0 if text.startswith("ok") else 1)
