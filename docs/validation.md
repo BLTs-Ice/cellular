@@ -1,15 +1,17 @@
 # Validation record
 
-The kernel probe and the earlier field trials cover different parts of the
-system. Use the board and revision in this table when evaluating a result.
+The public driver and the earlier prototype use different modem transports.
+Results below apply to the indicated board and transport.
 
 | Test | Public driver, D211 | Earlier D211 prototype |
 | --- | --- | --- |
 | PCI enumeration, AOP and Wi-Fi endpoint | Passed | Passed |
 | Privileged WWAN ROM port | Passed | Different boot transport |
 | Duplex baseband PCM | Listed by ALSA, streams closed | Audio exercised on calls |
-| Device-specific signed boot and XMMRPC | Pending | Used the earlier transport |
-| Internet access on 2G, 3G and LTE | Pending | Passed |
+| Device-specific signed boot and XMMRPC | Passed with provider `e8b6d10` | Used the earlier transport |
+| LTE internet access | [2 MiB HTTPS download, HTTP 200](d211-live.md) | Passed |
+| 3G internet access | Registration observed, data transfer pending | Passed |
+| 2G internet access | Pending | Passed |
 | SMS submission and reception | Pending | Passed |
 | Circuit-switched voice | Pending | Passed |
 | Incoming and outgoing VoLTE | Pending | AMR-WB audio in both directions |
@@ -39,6 +41,14 @@ Two [clean D211 installations](d211-resources.md) then confirmed that the
 ROM port and duplex PCM also appear on the installed candidate. Both
 installations reached the desktop and SSH. The package integrity check found
 all 87 entries intact. The service stayed disabled during this comparison.
+
+The first attempt to load the signed firmware on the second install failed
+before SIM registration. A whole-image read exceeded the loader's limit.
+After the fix, a [third clean installation](d211-live.md) on the same phone
+completed signed startup and a SIM registration. The first sample reported
+3G. Every sample during the HTTPS transfer reported LTE. Data was turned off
+and the service stopped at the end of the run. The IMS capability probe
+checked prerequisites only. No call, microphone, SMS or IMS session was used.
 
 ## Earlier prototype
 

@@ -4,7 +4,7 @@
 
 Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling.
 
-**The public driver has reached the ROM port on an iPhone 8 Plus.** The modem appeared on PCIe and ALSA registered both directions of the baseband audio device. Signed modem startup and carrier service through the new WWAN interfaces remain unverified. Emergency calling is unsupported. Keep a working phone available.
+**An Intel iPhone 8 Plus completed a [2 MiB HTTPS download over LTE](docs/d211-live.md) with the public driver.** The test verified signed modem startup, SIM registration and data over WWAN on one D211. Calls and SMS still need testing on this transport. Emergency calling is unsupported. Keep a working phone available.
 
 ## Recommended
 
@@ -21,13 +21,14 @@ The suite and Cellular ship separately. You can build and test this provider wit
 | [Arch Linux ARM package](#arch-linux-arm-package) | Build and inspect a disabled service for aarch64 |
 | [Integration guide](docs/integration.md) | Local device inputs, capabilities, diagnostics and commands |
 | [Validation record](docs/validation.md) | Hardware evidence, field results and open tests |
-| [Resource measurements](docs/d211-resources.md) | Clean D211 installations with and without the XMM7480 driver and disabled service |
+| [Clean installations](docs/d211-resources.md) | Resource use with and without the XMM7480 driver, before provisioning |
+| [LTE field test](docs/d211-live.md) | Signed boot, network registration, data transfer, service memory and CPU |
 
 ## What has been tested
 
 | Board | Model | Hardware profile | Evidence |
 | --- | --- | --- | --- |
-| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | ROM and PCM on the new kernel, service on an earlier prototype |
+| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data and PCM enumeration on the public driver |
 | [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
 | [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
 

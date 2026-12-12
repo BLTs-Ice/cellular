@@ -75,7 +75,7 @@ method only, since the pinned driver revision already contains every patch.
 | --- | --- |
 | PCI | `8086:7480` binds to `iosm` at `0000:01:00.0` |
 | ROM | `/dev/wwan0xmmboot0` exists for the device's privileged signed loader |
-| Runtime | After signed boot, the intended interfaces are `/dev/wwan0xmmrpc0` and WWAN MUX 0 |
+| Runtime | After signed boot, `/dev/wwan0xmmrpc0` carries control traffic and WWAN link 0 carries data |
 | Voice | On the 8 Plus, ALSA exposes a separate duplex `Baseband` PCM on MCA3A, two 16-bit slots at 8, 16 or 24 kHz |
 
 On 12 December 2026 a D211 booted the standard hardware-check RAM image
@@ -86,11 +86,12 @@ matched the phone byte for byte. PCI, the root-only ROM port, the AOP
 baseband service, the Wi-Fi endpoint, XFRM statistics and both closed PCM
 directions were present.
 
-The test ended before the firmware transfer and SIM registration. Runtime
-RPC traffic and voice quality on this exact driver remain unverified. See
-the [service integration guide](../docs/integration.md) for the private
-inputs and the [validation record](../docs/validation.md) for the earlier
-prototype.
+The RAM test stopped at the ROM port. A [clean installation on the same
+D211](../docs/d211-live.md) later verified signed boot, the XMMRPC port,
+SIM registration and a 2 MiB HTTPS transfer over LTE with this series.
+Voice quality and SMS still need testing on this transport. See the
+[service integration guide](../docs/integration.md) for the private inputs
+and the [validation record](../docs/validation.md) for the earlier prototype.
 
 The [kernel license](COPYING) and the individual files' SPDX notices apply
 to this series. See [GPL-2.0](LICENSES/preferred/GPL-2.0),

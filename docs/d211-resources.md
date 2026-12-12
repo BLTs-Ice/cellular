@@ -5,8 +5,8 @@ D211. Both booted, showed the desktop and accepted SSH over USB. The
 second image added the [kernel series](https://github.com/OrchardLinux/linux/pull/404)
 and the `cellular-xmm7480` package. The modem stayed in the ROM phase.
 The service was disabled and had no resident process in either measurement.
-These numbers cover installation and driver discovery. Measuring a registered
-radio requires a separate run.
+These numbers cover installation and driver discovery. A [separate field
+test](d211-live.md) measured the service while registered and moving data.
 
 ## Results
 
