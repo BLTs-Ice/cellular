@@ -20,14 +20,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: BLTs-Ice/phone
-          ref: 6246e671cf0b47a09c2366ef20c949960b2755c9
-          path: phone
-          persist-credentials: false
-      - name: Build and exercise offline fixtures as a regular user
+      - name: Fetch and verify public sources
         run: |
           useradd -m tester
           chown -R tester .
-          su tester -c 'tools/fetch-sources && JOBS=3 tools/build phone/voice && tools/check'
+          su tester -c 'tools/fetch-sources'
+      - name: Build without a sibling checkout
+        run: su tester -c 'JOBS=3 tools/build'
+      - name: Check offline fixtures and the staged service
+        run: su tester -c 'tools/check'

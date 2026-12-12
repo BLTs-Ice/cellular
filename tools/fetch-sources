@@ -1,15 +1,34 @@
 #!/usr/bin/env bash
-# Download only the four public release files and a pinned upstream source tree.
+# Collect public inputs for an offline build in a single checkout.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 cd "$top"
-test ! -e sources || { echo 'Choose a clean checkout with no sources/ directory.' >&2; exit 1; }
+verify_sources() {
+  (cd "$1" && sha256sum -c "$top/packaging/sources.sha256") || return 1
+  (cd "$1/phone/voice" && sha256sum -c "$top/packaging/voice.sha256")
+}
+if [[ -e sources || -L sources ]]; then
+  if [[ ! -L sources ]] && verify_sources sources; then
+    echo 'Verified existing sources. No downloads needed.'
+    exit 0
+  fi
+  echo 'Incomplete or altered sources. Move sources/ aside before fetching into a clean directory.' >&2
+  exit 1
+fi
 scratch=$(mktemp -d "$top/.sources.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir -p "$scratch/inputs/ike"
+mkdir -p "$scratch/inputs"/{ike,phone/voice}
+phone=6246e671cf0b47a09c2366ef20c949960b2755c9
+git -C "$scratch" init -q phone
+timeout -k 5 90 git -C "$scratch/phone" fetch -q --no-tags --depth=1 https://github.com/BLTs-Ice/phone.git "$phone"
+git -C "$scratch/phone" show "$phone:LICENSE" | cmp "$top/LICENSE.phone" -
+while read -r digest name; do
+  [[ $digest =~ ^[a-f0-9]{64}$ && $name =~ ^[a-z0-9_]+\.(h|cpp)$ ]]
+  git -C "$scratch/phone" show "$phone:voice/$name" >"$scratch/inputs/phone/voice/$name"
+done < "$top/packaging/voice.sha256"
 pin=c3b7d01d433b5aca7e50cc5468dc11cd5646c44c
 git -C "$scratch" init -q imsd
-timeout -k 5 90 git -C "$scratch/imsd" fetch -q --depth=1 https://forgejo.catcrafts.net/Catcrafts/imsd.git "$pin"
+timeout -k 5 90 git -C "$scratch/imsd" fetch -q --no-tags --depth=1 https://forgejo.catcrafts.net/Catcrafts/imsd.git "$pin"
 git -C "$scratch/imsd" archive --format=tar "$pin" >"$scratch/inputs/imsd.tar"
 cd "$scratch/inputs"
 download() {
@@ -24,6 +43,6 @@ download ike/STRONGSWAN-RELEASE-PGP-KEY "$host/STRONGSWAN-RELEASE-PGP-KEY"
 for part in strongswan-6.2.0.tar.bz2{,.sig}; do
   download "ike/$part" "$host/$part" || download "ike/$part" "$host/old/6.x/$part"
 done
-sha256sum -c "$top/packaging/sources.sha256"
+verify_sources "$scratch/inputs"
 cd "$top"
-mv "$scratch/inputs" sources
+mv -T "$scratch/inputs" sources

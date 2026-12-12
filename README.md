@@ -27,14 +27,14 @@ Use a fresh Linux checkout with Python 3.11 or newer, a C++23 compiler, GNU Make
 ```sh
 git clone https://github.com/BLTs-Ice/cellular.git
 cd cellular
-git clone https://github.com/BLTs-Ice/phone.git ../phone
-git -C ../phone checkout --detach 6246e671cf0b47a09c2366ef20c949960b2755c9
 tools/fetch-sources
-JOBS=3 tools/build ../phone/voice
+JOBS=3 tools/build
 tools/check
 ```
 
-Only the clone and fetch steps require a network. The build checks the [public input hashes](packaging/sources.sha256), the [audio source hashes](packaging/voice.sha256) and the strongSwan release signature. Use an empty `sources/` location for the fetch step. The tests use synthetic SIM, network, voice and SMS fixtures. They do not contact a carrier or open a microphone.
+Only the clone and fetch steps require a network. The fetcher includes the nine shared audio files from [Phone](https://github.com/BLTs-Ice/phone/tree/6246e671cf0b47a09c2366ef20c949960b2755c9/voice). It verifies existing downloads on repeat runs. The build checks the [public input hashes](packaging/sources.sha256), the [audio source hashes](packaging/voice.sha256) and the strongSwan release signature. Offline packagers can use `tools/build /path/to/phone/voice /path/to/sources` with matching inputs.
+
+The tests use synthetic SIM, network, voice and SMS fixtures. They do not contact a carrier or open a microphone. Run `tools/cellular doctor` for a read-only local report or `cellular doctor` after packaging. It omits numbers, SIM data, network names and operator names.
 
 To assemble an image overlay, choose a new staging directory.
 

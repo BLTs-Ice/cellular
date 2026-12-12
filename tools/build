@@ -3,10 +3,14 @@
 # enter this build. The radio and any provisioned device files stay untouched.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
-voice=$(realpath "${1:-$top/../phone/voice}")
 inputs=$(realpath "${2:-$top/sources}")
+voice=${1:-$inputs/phone/voice}
+if [[ ! -f $voice/streams.cpp || ! -f $inputs/imsd.tar ]]; then
+    echo 'Missing build inputs. Run tools/fetch-sources or provide the voice and source directories.' >&2
+    exit 1
+fi
+voice=$(realpath "$voice")
 cd "$top"
-test -f "$voice/streams.cpp"
 (cd "$inputs"; sha256sum --check "$top/packaging/sources.sha256")
 (cd "$voice"; sha256sum --check "$top/packaging/voice.sha256")
 work=$(mktemp -d "${TMPDIR:-/tmp}/xmm-build.XXXXXXXX")
