@@ -15,6 +15,12 @@ cd "$tmp/usr/lib/cellular"
 sha256sum --quiet -c SHA256SUMS
 test -x ../../bin/cellular
 test -x ../../local/bin/cellular
+timeout -k 2 5 ../../bin/cellular --help | grep -q 'cellular doctor'
+timeout -k 2 5 ../../local/bin/cellular doctor | python3 -IBS -c '
+import json, sys
+snapshot = json.load(sys.stdin)
+assert snapshot["port"] in ("rom", "runtime", "unavailable")
+assert type(snapshot["iosm"]) is bool'
 test -s ../systemd/system/d211-cellular.service
 test ! -e "$tmp/etc/cellular/enabled"
 timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check

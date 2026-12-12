@@ -52,7 +52,7 @@ def start(prepare_only):
             firmware.boot()
     deadline = time.monotonic() + (145 if prepare_only else 45)
     wait_for(radio.is_char_device, deadline)
-    fd = os.open(radio, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+    fd = board.open_port(radio)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         ctrl = cc.Control(fd)

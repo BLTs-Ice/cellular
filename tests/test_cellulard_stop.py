@@ -106,7 +106,7 @@ class StopTests(unittest.TestCase):
         svc = h.Service()
         svc.adopt_existing = False
         svc.state["data_wanted"] = True
-        with patch.object(h.os.path, "exists", return_value=True), patch.object(h.os, "open", return_value=9), \
+        with patch.object(h.os.path, "exists", return_value=True), patch.object(h.board, "open_port", return_value=9), \
              patch.object(h.fcntl, "flock"):
             svc.attach()
         svc.ps_home = True

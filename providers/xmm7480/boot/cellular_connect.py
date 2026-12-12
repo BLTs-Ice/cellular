@@ -13,10 +13,14 @@ import sys
 import tempfile
 import time
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import ari
+import board
 from netreg_attrib import registration_request
 
-DEVICE = "/dev/wwan0xmmrpc0"
+DEVICE = str(board.RPC)
 STATE = Path("/run/d211-pdp.json")
 PENDING = Path("/run/d211-pdp-reconnect.json")
 APN = b"internet\0"
@@ -370,7 +374,7 @@ def main():
     if args.reconnect:
         wrapper_lock = os.open("/run/d211-cellular-start.lock", os.O_CREAT | os.O_WRONLY, 0o600)
         fcntl.flock(wrapper_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    fd = os.open(DEVICE, os.O_RDWR | os.O_NONBLOCK)
+    fd = board.open_port(DEVICE)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.reconnect:

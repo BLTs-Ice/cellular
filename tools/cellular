@@ -2,6 +2,7 @@
 """Control an installed XMM7480 provider.
 
 Usage:
+  cellular doctor
   cellular status
   cellular data on|off|toggle
   cellular max 2g|3g|4g
@@ -46,6 +47,18 @@ def main(args, run=RUN):
     if not args or args[0] in ("-h", "--help"):
         print(__doc__.rstrip())
         return 0 if args else 2
+    if args == ["doctor"]:
+        here = Path(__file__).resolve()
+        root = here.parents[1]
+        if here.parent.name != "tools":
+            root = root / "lib/cellular"
+        sys.path.insert(0, str(root / "providers/xmm7480"))
+        try:
+            from diagnostics import report
+        except ImportError:
+            sys.exit("provider files missing, check the installed package")
+        print(json.dumps(report(), indent=2))
+        return 0
     if args == ["status"]:
         try:
             snapshot = json.loads((run / "status.json").read_text())

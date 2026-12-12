@@ -13,8 +13,10 @@ import stat
 import struct
 import time
 
+import board
+
 DIRECTORY = Path("/var/lib/d211-cellular/firmware")
-DEVICE = Path("/dev/wwan0xmmboot0")
+DEVICE = board.ROM
 MIB = 1024 * 1024
 ENVELOPES = {"calib.nvm": "bbcl", "bbpac.der": "bbpc"}
 BINARY = {"dynamic.nvm", "static.nvm", "prov.der", "bbcfg.bin", *ENVELOPES}
@@ -175,10 +177,8 @@ def send(pipe, inputs):
 
 def boot():
     inputs = bundle()
-    fd = os.open(DEVICE, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    fd = board.open_port(DEVICE)
     try:
-        if not stat.S_ISCHR(os.fstat(fd).st_mode):
-            raise ValueError("expected a WWAN boot device")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         send(Channel(fd), inputs)
     finally:

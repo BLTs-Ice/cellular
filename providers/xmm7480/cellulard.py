@@ -446,6 +446,8 @@ class Service:
         prefs = {}
         try:
             prefs = json.loads(PREFS.read_text())
+            if not isinstance(prefs, dict):
+                prefs = {}
         except (OSError, ValueError):
             pass
         self.state = {
@@ -645,7 +647,7 @@ class Service:
             self.retry = time.monotonic() + 3
             return
         try:
-            fd = os.open(cc.DEVICE, os.O_RDWR | os.O_NONBLOCK)
+            fd = board.open_port(cc.DEVICE)
         except OSError:
             self.retry = time.monotonic() + 5
             return

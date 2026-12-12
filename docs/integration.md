@@ -47,6 +47,22 @@ files. Use a separate recovery path until the full service has been tested.
 
 ## Verify the image
 
+Run `cellular doctor` as a regular user. It reads local hardware and service
+metadata without starting a service or opening a modem, microphone, control
+socket or network connection. It never reads tickets, SIM files or message
+history. The output uses a fixed set of fields. It omits phone numbers,
+serial numbers, carrier names, addresses and free-form errors.
+
+| Result | Interpretation |
+| --- | --- |
+| `unsupported-or-undetected` | No matching device tree and Intel PCI ID. Expected on a development computer. |
+| `iosm` is false | The XMM transport has not bound to the expected PCI endpoint. |
+| `port` is `rom` | The temporary signed boot interface exists. Registration has not been established. |
+| `port` is `runtime` | The RPC port belongs to that PCI endpoint. Check service registration separately. |
+| `port` is `unavailable` | No matching character device is present, or its ownership could not be verified. |
+| `duplex_baseband_pcm` is true | ALSA advertises both voice directions. Audio quality still needs a call test. |
+| `control_socket` is true | The socket exists. The report does not connect to it to check liveness. |
+
 From a trusted, fully installed image the following command checks ownership,
 integrity and local support without starting the service or registering a SIM.
 
