@@ -33,6 +33,23 @@ def private(path, *, directory=False):
     return meta.st_size
 
 
+def read_activation(path):
+    """Read a private, regular file with a hard cap on the wire field."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o077:
+            raise ValueError("expected a private root-owned activation file")
+        if not 0 < meta.st_size <= 2048:
+            raise ValueError("invalid activation file size")
+        data = os.read(fd, 2049)
+        if len(data) != meta.st_size:
+            raise ValueError("activation file changed during read")
+        return data
+    finally:
+        os.close(fd)
+
+
 def bundle(folder=DIRECTORY):
     private(folder, directory=True)
     private(folder / "ios", directory=True)

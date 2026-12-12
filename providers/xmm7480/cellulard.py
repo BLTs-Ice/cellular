@@ -287,10 +287,10 @@ class Port(cc.Control):
         issue the stored ticket. Without it the modem stays provisioned and
         its network police drops data once a byte budget is used up."""
         try:
-            ticket = TICKET.read_bytes()
+            ticket = cc.firmware.read_activation(TICKET)
         except OSError:
             return "no-ticket"
-        if not 0 < len(ticket) <= 2048:
+        except ValueError:
             return "invalid-ticket"
         result = cc.number(self.request(63, 263, [(1, b"\x01", 0)]), 1)
         self.wait_activation_state((0, 1), 3)

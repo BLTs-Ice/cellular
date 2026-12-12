@@ -18,6 +18,7 @@ if __name__ == "__main__":
 
 import ari
 import board
+import firmware
 from netreg_attrib import registration_request
 
 DEVICE = str(board.RPC)
@@ -59,11 +60,11 @@ def activate(ctrl, log=print):
     it the modem stays provisioned and its network police drops data once a
     byte budget is used up. Returns False when no ticket is installed."""
     try:
-        ticket = TICKET.read_bytes()
+        ticket = firmware.read_activation(TICKET)
     except OSError:
         return False
-    if not 0 < len(ticket) <= 2048:
-        raise RuntimeError("invalid activation ticket length")
+    except ValueError as error:
+        raise RuntimeError("invalid activation ticket") from error
     ctrl.request(63, 263, [(1, b"\x01", 0)])
     manifest = struct.pack("<H", len(ticket)) + ticket
     reply = ctrl.request(63, 264, [(1, manifest + bytes(2050 - len(manifest)), 0)], timeout=10)
