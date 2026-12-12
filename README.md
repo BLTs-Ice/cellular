@@ -21,6 +21,7 @@ The suite and Cellular ship separately. You can build and test this provider wit
 | [Arch Linux ARM package](#arch-linux-arm-package) | Build and inspect a disabled service for aarch64 |
 | [Integration guide](docs/integration.md) | Local device inputs, capabilities, diagnostics and commands |
 | [Validation record](docs/validation.md) | Hardware evidence, field results and open tests |
+| [Resource measurements](docs/d211-resources.md) | Clean D211 installations with and without the XMM7480 driver and disabled service |
 
 ## What has been tested
 

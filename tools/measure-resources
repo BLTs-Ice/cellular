@@ -1,0 +1,200 @@
+#!/usr/bin/python3 -IBS
+"""Sample phone CPU, memory and battery counters without starting a modem.
+
+Use 'idle 60 5' for passive measurement. The optional 'usb 30 5' control
+writes 1 MiB/s of zeros to a pipe (normally USB SSH stdout), and JSON
+to stderr. The caller chooses the transport. No sockets are opened here.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import threading
+import time
+
+
+PROC = Path("/proc")
+SYS = Path("/sys")
+CGROUP = SYS / "fs/cgroup/system.slice"
+SUPPLY = SYS / "class/power_supply"
+CLOCK = os.sysconf("SC_CLK_TCK")
+PAGE = os.sysconf("SC_PAGE_SIZE") // 1024
+UNITS = {"cellular": "d211-cellular.service", "network": "NetworkManager.service"}
+GROUPS = ("quickshell", "labwc", *UNITS)
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def number(path):
+    try:
+        return int(read(path))
+    except ValueError:
+        return None
+
+
+def pairs(path):
+    result = {}
+    for line in read(path).splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1].isdigit():
+            result[fields[0].rstrip(":")] = int(fields[1])
+    return result
+
+
+def members(group, desktop):
+    """Cache singleton desktop PIDs. Always rescan service subgroups for workers."""
+    if group in UNITS:
+        folder = CGROUP / UNITS[group]
+        try:
+            ident = folder.stat().st_ino
+        except FileNotFoundError:
+            return [], {}
+        pids = set()
+        for path in folder.rglob("cgroup.procs"):
+            pids.update(read(path).split())
+        return sorted(pids), {
+            "us": pairs(folder / "cpu.stat").get("usage_usec"),
+            "charged": number(folder / "memory.current"),
+            "unit": ident,
+        }
+    pids = desktop.get(group)
+    if not pids or not all(read(PROC / pid / "comm") == group for pid in pids):
+        pids = [p.name for p in PROC.iterdir() if p.name.isdecimal() and read(p / "comm") == group]
+        desktop[group] = pids
+    return pids, {}
+
+
+def collect(group, desktop):
+    pids, result = members(group, desktop)
+    rss = pss = ticks = 0
+    ids = []
+    for pid in pids:
+        root = PROC / pid
+        # Linux allows spaces and closing parentheses in comm. Split at the last one.
+        fields = read(root / "stat").rpartition(") ")[2].split()
+        if len(fields) < 22:
+            continue
+        ids.append((pid, fields[19]))
+        ticks += int(fields[11]) + int(fields[12])
+        detail = pairs(root / "smaps_rollup")
+        rss += detail.get("Rss", int(fields[21]) * PAGE)
+        if pss is not None:
+            pss = pss + detail["Pss"] if "Pss" in detail else None
+    result.update(n=len(ids), rss=rss if ids else None, pss=pss if ids else None)
+    if group not in UNITS:
+        result.update(us=ticks * 1000000 / CLOCK, unit=ids)
+    return result
+
+
+def sample(desktop):
+    fields = read(PROC / "stat").splitlines()[0].split()
+    # The guest counters already contribute to user and nice.
+    ticks = list(map(int, fields[1:9]))
+    mem = pairs(PROC / "meminfo")
+    battery = SUPPLY / "macsmc-battery"
+    values = {
+        "time": time.monotonic(),
+        "total": sum(ticks),
+        "busy": sum(ticks) - ticks[3] - ticks[4],
+        "ram": mem["MemTotal"] - mem["MemAvailable"],
+        "slab": mem["SUnreclaim"],
+        "reader_us": time.process_time_ns() / 1000,
+        "power": {k: number(battery / k) for k in (
+            "power_now", "current_now", "voltage_now", "capacity", "temp", "energy_now")},
+        "ac": number(SUPPLY / "macsmc-ac/online"),
+        "battery": read(battery / "status"),
+        "light": number(next((SYS / "class/backlight").glob("*/actual_brightness"), SYS / "none")),
+        "wifi": read(SYS / "class/net/wld0/operstate"),
+        "online": read(SYS / "devices/system/cpu/online"),
+    }
+    for group in GROUPS:
+        values[group] = collect(group, desktop)
+    return values
+
+
+def cpu_percent(prior, state, elapsed):
+    if not state["n"] or not prior["n"] or prior.get("unit") != state.get("unit"):
+        return None
+    start, end = prior.get("us"), state.get("us")
+    if start is None or end is None or end < start or elapsed <= 0:
+        return None
+    return round((end - start) / elapsed / 1e4, 5)
+
+
+def interval_row(current, prior, start):
+    # Never emit PIDs, inode numbers, start ticks or other process metadata.
+    row = {k: current[k] for k in (
+        "ram", "slab", "power", "ac", "battery", "light", "wifi", "online")}
+    row["seconds"] = round(current["time"] - start, 4)
+    if prior is not None:
+        elapsed = current["time"] - prior["time"]
+        total = current["total"] - prior["total"]
+        busy = current["busy"] - prior["busy"]
+        row["cpu"] = round(100 * busy / total, 4) if total > 0 and 0 <= busy <= total else None
+        row["sampler"] = round((current["reader_us"] - prior["reader_us"]) / elapsed / 1e4, 4)
+    for group in GROUPS:
+        state = current[group]
+        row[group] = {k: state[k] for k in ("n", "charged", "rss", "pss") if k in state}
+        if prior is not None:
+            percent = cpu_percent(prior[group], state, elapsed)
+            if percent is not None:
+                row[group]["cpu"] = percent
+    return row
+
+
+def measure(duration, interval, stream):
+    start = time.monotonic()
+    previous = None
+    desktop = {}
+    for offset in range(0, duration + 1, interval):
+        time.sleep(max(0, start + offset - time.monotonic()))
+        current = sample(desktop)
+        row = interval_row(current, previous, start)
+        print(json.dumps(row, separators=(",", ":")), file=stream, flush=True)
+        previous = current
+
+
+def usb_control(duration, interval):
+    if not stat.S_ISFIFO(os.fstat(1).st_mode) and not stat.S_ISSOCK(os.fstat(1).st_mode):
+        raise SystemExit("The USB control needs a pipe or an SSH channel on stdout.")
+    payload = bytes(65536)
+    done = threading.Event()
+
+    def send():
+        start = time.monotonic()
+        for i in range(16 * duration):
+            time.sleep(max(0, start + i / 16 - time.monotonic()))
+            sys.stdout.buffer.write(payload)
+        sys.stdout.flush()
+        done.set()
+
+    sender = threading.Thread(target=send, daemon=True)
+    sender.start()
+    measure(duration, interval, sys.stderr)
+    if not done.wait(3):
+        raise SystemExit("USB transfer incomplete.")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("idle", "usb"))
+    parser.add_argument("seconds", type=int)
+    parser.add_argument("interval", type=int)
+    args = parser.parse_args(argv)
+    if not 1 <= args.interval <= args.seconds <= 300 or args.seconds % args.interval:
+        parser.error("Use 1 to 300 seconds and a positive interval that divides the duration.")
+    if args.mode == "usb":
+        usb_control(args.seconds, args.interval)
+    else:
+        measure(args.seconds, args.interval, sys.stdout)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

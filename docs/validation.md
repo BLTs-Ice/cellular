@@ -35,6 +35,11 @@ for `Baseband`. The entire session ran without loading personalized modem
 firmware, registering a SIM, using the microphone or installing this image.
 D201, D221 and other modems have no hardware validation for this series.
 
+Two [clean D211 installations](d211-resources.md) then confirmed that the
+ROM port and duplex PCM also appear on the installed candidate. Both
+installations reached the desktop and SSH. The package integrity check found
+all 87 entries intact. The service stayed disabled during this comparison.
+
 ## Earlier prototype
 
 The earlier D211 system used a separate transport and a provisioned SIM on
