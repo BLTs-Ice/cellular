@@ -1,0 +1,121 @@
+From 0dafd517bf0b54ae76088cf8b0ad56ca571e0171 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:29:10 +0300
+Subject: [PATCH 04/20] net: wwan: iosm: Synchronize streaming DMA and order TD
+ updates
+
+On non-coherent systems the modem can see stale uplink packets or a
+new ring head before the descriptor is ready. Return ownership of new
+and recycled buffers to the CPU before filling them and sync for the
+device before submission. Order the descriptor stores ahead of each
+head update.
+
+Unmap downlink buffers before the MUX decoder reads or clones the data,
+as the control path already does.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c b/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c
+index 0bbd41263cc2fcec43caf5f5235266231527a17c..22875eb0b3ca1e822e57db392716ad1175782cf4 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2020-21 Intel Corporation.
+  */
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/nospec.h>
+ 
+ #include "iosm_ipc_imem_ops.h"
+@@ -693,8 +694,11 @@ void ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
+ {
+ 	u32 signature;
+ 
+-	if (!skb->data)
+-		return;
++	/* The CP has completed this TD. Decode and clone CPU-owned data. */
++	ipc_pcie_addr_unmap(ipc_mux->pcie, IPC_CB(skb)->len, IPC_CB(skb)->mapping,
++			    IPC_CB(skb)->direction);
++	if (!pskb_may_pull(skb, sizeof(signature)))
++		goto free_skb;
+ 
+ 	/* Decode the MUX header type. */
+ 	signature = le32_to_cpup((__le32 *)skb->data);
+@@ -720,7 +724,8 @@ void ipc_mux_dl_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
+ 		dev_err(ipc_mux->dev, "invalid ABH signature");
+ 	}
+ 
+-	ipc_pcie_kfree_skb(ipc_mux->pcie, skb);
++free_skb:
++	dev_kfree_skb(skb);
+ }
+ 
+ static int ipc_mux_ul_skb_alloc(struct iosm_mux *ipc_mux,
+@@ -1473,6 +1478,10 @@ void ipc_mux_ul_encoded_process(struct iosm_mux *ipc_mux, struct sk_buff *skb)
+ 	u16 adgh_len;
+ 	int payload;
+ 
++	/* ADBs retain their mapping while recycled through the free list. */
++	dma_sync_single_for_cpu(ipc_mux->dev, IPC_CB(skb)->mapping,
++				IPC_CB(skb)->len, DMA_TO_DEVICE);
++
+ 	if (ipc_mux->protocol == MUX_LITE) {
+ 		hr.adgh = (struct mux_adgh *)skb->data;
+ 		adgh_len = le16_to_cpu(hr.adgh->length);
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_pcie.c b/drivers/net/wwan/iosm/iosm_ipc_pcie.c
+index 49052eb511baa78a9094f9b2e470d4213ada3223..2066f9ccfe7c5b332bc5ebda977d183d15a401bc 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_pcie.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_pcie.c
+@@ -511,6 +511,10 @@ struct sk_buff *ipc_pcie_alloc_skb(struct iosm_pcie *ipc_pcie, size_t size,
+ 		return NULL;
+ 	}
+ 
++	/* The caller fills uplink buffers after they are mapped. */
++	if (direction == DMA_TO_DEVICE)
++		dma_sync_single_for_cpu(ipc_pcie->dev, *mapping, size, direction);
++
+ 	BUILD_BUG_ON(sizeof(*IPC_CB(skb)) > sizeof(skb->cb));
+ 
+ 	/* Store the mapping address in skb scratch pad for later usage */
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c b/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c
+index f2f86f41fd10e2c2f7cd3c2159fa923943d78e8e..e7be16feb42e85eb47caefc0b5a41fa180112cd3 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c
+@@ -3,6 +3,8 @@
+  * Copyright (C) 2020-21 Intel Corporation.
+  */
+ 
++#include <linux/dma-mapping.h>
++
+ #include "iosm_ipc_protocol.h"
+ #include "iosm_ipc_protocol_ops.h"
+ 
+@@ -264,6 +266,8 @@ bool ipc_protocol_ul_td_send(struct iosm_protocol *ipc_protocol,
+ 		/* Save the reference to the uplink skbuf. */
+ 		pipe->skbr_start[head] = skb;
+ 
++		dma_sync_single_for_device(ipc_protocol->dev, IPC_CB(skb)->mapping,
++					   IPC_CB(skb)->len, DMA_TO_DEVICE);
+ 		td->buffer.address = IPC_CB(skb)->mapping;
+ 		td->scs = cpu_to_le32(skb->len) & cpu_to_le32(SIZE_MASK);
+ 		td->next = 0;
+@@ -275,6 +279,8 @@ bool ipc_protocol_ul_td_send(struct iosm_protocol *ipc_protocol,
+ 		if (head >= pipe->nr_of_entries)
+ 			head = 0;
+ 
++		/* Publish the descriptor before advancing the shared head. */
++		dma_wmb();
+ 		ipc_protocol->p_ap_shm->head_array[pipe->pipe_nr] =
+ 			cpu_to_le32(head);
+ 	}
+@@ -356,7 +362,8 @@ bool ipc_protocol_dl_td_prepare(struct iosm_protocol *ipc_protocol,
+ 	td->scs = cpu_to_le32(pipe->buf_size) & cpu_to_le32(SIZE_MASK);
+ 	td->next = 0;
+ 
+-	/* store the new head value. */
++	/* Publish the descriptor before advancing the shared head. */
++	dma_wmb();
+ 	ipc_protocol->p_ap_shm->head_array[pipe->pipe_nr] =
+ 		cpu_to_le32(new_head);
+ 

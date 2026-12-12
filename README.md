@@ -2,9 +2,16 @@
 
 [![Check the cellular provider](https://github.com/BLTs-Ice/cellular/actions/workflows/check.yml/badge.svg)](https://github.com/BLTs-Ice/cellular/actions/workflows/check.yml)
 
-An experimental Linux service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling for the [Phone Suite](https://github.com/BLTs-Ice/phone-suite).
+Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling for the [Phone Suite](https://github.com/BLTs-Ice/phone-suite).
 
-**The public WWAN integration is at the hardware bring-up stage.** On an iPhone 8 Plus the [kernel series](https://github.com/OrchardLinux/linux/pull/404) enumerated the modem, exposed its boot port and registered both directions of the baseband audio device. Completing a signed boot and verifying normal service over the new interfaces are still open. Keep a working phone available. Emergency calling is unverified.
+**The public driver has reached the ROM port on an iPhone 8 Plus.** The modem appeared on PCIe and ALSA registered both directions of the baseband audio device. Signed modem startup and carrier service through the new WWAN interfaces remain unverified. Emergency calling is unsupported. Keep a working phone available.
+
+| Start here | Contents |
+| --- | --- |
+| [Kernel driver](kernel/README.md) | 20 patches, the pinned Linux source tree and replay instructions |
+| [Userspace build](#build-and-test-without-a-phone) | One checkout, native build and offline tests |
+| [Integration guide](docs/integration.md) | Local device inputs, capabilities, diagnostics and commands |
+| [Validation record](docs/validation.md) | Hardware evidence, field results and open tests |
 
 ## What has been tested
 
@@ -54,6 +61,8 @@ The overlay includes a systemd unit, client and runtime files. It leaves activat
 - [Phone](https://github.com/BLTs-Ice/phone), [Contacts](https://github.com/BLTs-Ice/contacts), [Messages](https://github.com/BLTs-Ice/messages) and [Mobile Data](https://github.com/BLTs-Ice/mobile-data) ship separately. A board with another modem needs a provider for its own endpoints. Reuse the frontend protocol and publish only the features that provider supports.
 
 ## Sources and licensing
+
+The [kernel snapshot](kernel) follows [Linux's own licensing](kernel/COPYING) and each file's SPDX terms. Its complete source and history are on [BLTs-Ice/linux](https://github.com/BLTs-Ice/linux/tree/c9537cdf7b6f835e285d9749a229b1bf6d8911c0).
 
 The service uses the [GNU GPL v3](LICENSE). The strongSwan SIM adapter carries [GPL-2.0-or-later](LICENSE.ike). Shared Phone audio code carries the [MIT license](LICENSE.phone). ARI framing follows the public documentation from [aristoteles](https://github.com/seemoo-lab/aristoteles).
 

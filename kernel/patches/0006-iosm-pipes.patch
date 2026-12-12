@@ -1,0 +1,203 @@
+From 4471666d3e5a542b494f98b6e81d5053d951b65d Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:30:54 +0300
+Subject: [PATCH 06/20] net: wwan: iosm: Encode XMM7480 pipe flags and head
+ updates
+
+Configure the reliable control pipe pairs at open time. The XMM7480
+expects a bitmap of update reasons and a sequence number instead of a
+single doorbell identifier. Keep both per modem, retaining reasons
+across deferred wakeups. Notify the CP once per batch of replenished
+IP downlink descriptors so it can resume a stalled data transfer.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem.c b/drivers/net/wwan/iosm/iosm_ipc_imem.c
+index 4405c8531888001820c9284f34ca6fb89322e7d1..3430d0681e0bcc3232d6f02596a8162483903e8d 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem.c
+@@ -45,6 +45,17 @@ static bool ipc_imem_dl_skb_alloc(struct iosm_imem *ipc_imem,
+ 	return ipc_protocol_dl_td_prepare(ipc_imem->ipc_protocol, pipe);
+ }
+ 
++/* The XMM7480 expects a sync for every batch of data pipe refills. */
++static bool ipc_imem_dl_sync(struct iosm_imem *imem, struct ipc_pipe *pipe)
++{
++	if (!ipc_pcie_is_xmm7480(imem->pcie) ||
++	    !ipc_imem_check_wwan_ips(pipe->channel))
++		return false;
++
++	ipc_protocol_doorbell_trigger(imem->ipc_protocol, IPC_HP_DL_SYNC);
++	return true;
++}
++
+ /* This timer handler will retry DL buff allocation if a pipe has no free buf
+  * and gives doorbell if TD is available
+  */
+@@ -62,10 +73,12 @@ static int ipc_imem_tq_td_alloc_timer(struct iosm_imem *ipc_imem, int arg,
+ 			continue;
+ 
+ 		while (ipc_imem_dl_skb_alloc(ipc_imem, pipe))
+-			new_buffers_available = true;
++			;
+ 
+-		if (pipe->nr_of_queued_entries == 0)
++		if (!pipe->nr_of_queued_entries)
+ 			retry_allocation = true;
++		else if (!ipc_imem_dl_sync(ipc_imem, pipe))
++			new_buffers_available = true;
+ 	}
+ 
+ 	if (new_buffers_available)
+@@ -365,6 +378,9 @@ static void ipc_imem_dl_pipe_process(struct iosm_imem *ipc_imem,
+ 	while (ipc_imem_dl_skb_alloc(ipc_imem, pipe))
+ 		processed = true;
+ 
++	if (processed && ipc_imem_dl_sync(ipc_imem, pipe))
++		processed = false;
++
+ 	if (processed && !ipc_imem_check_wwan_ips(channel)) {
+ 		/* Force HP update for non IP channels */
+ 		ipc_protocol_doorbell_trigger(ipc_imem->ipc_protocol,
+@@ -888,7 +904,7 @@ static int ipc_imem_tq_pipe_td_alloc(struct iosm_imem *ipc_imem, int arg,
+ 	/* Trigger the doorbell irq to inform CP that new downlink buffers are
+ 	 * available.
+ 	 */
+-	if (processed)
++	if (processed && !ipc_imem_dl_sync(ipc_imem, dl_pipe))
+ 		ipc_protocol_doorbell_trigger(ipc_imem->ipc_protocol, arg);
+ 
+ 	return 0;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem.h b/drivers/net/wwan/iosm/iosm_ipc_imem.h
+index 5664ac507c902e462073590593ecc8606086e41d..b97cedfd509d8512d589bf24657da50c7e463a74 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem.h
+@@ -169,6 +169,7 @@ enum ipc_hp_identifier {
+ 	IPC_HP_DL_PROCESS,
+ 	IPC_HP_NET_CHANNEL_INIT,
+ 	IPC_HP_CDEV_OPEN,
++	IPC_HP_DL_SYNC,
+ };
+ 
+ /**
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_pm.c b/drivers/net/wwan/iosm/iosm_ipc_pm.c
+index 413601c72dcd7e268edad8cc392c9e0e68c93241..a9335c0ffa6a8d5c0f7bdccbe46a936f23a98265 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_pm.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_pm.c
+@@ -15,9 +15,36 @@
+ #define CONSUME_STATE (0)
+ #define IPC_PM_ACTIVE (1)
+ 
++#define XMM7480_HPDA_DL_SYNC	BIT(0)
++#define XMM7480_HPDA_TD		BIT(1)
++#define XMM7480_HPDA_MSG	BIT(2)
++
++static void ipc_pm_xmm7480_queue(struct iosm_pm *pm, u32 identifier)
++{
++	switch (identifier) {
++	case IPC_HP_MR:
++		atomic_or(XMM7480_HPDA_MSG, &pm->hpda_flags);
++		break;
++	case IPC_HP_DL_SYNC:
++		atomic_or(XMM7480_HPDA_DL_SYNC, &pm->hpda_flags);
++		break;
++	case IPC_HP_PM_TRIGGER:
++		/* Replay the reasons collected while the link was asleep. */
++		break;
++	default:
++		atomic_or(XMM7480_HPDA_TD, &pm->hpda_flags);
++		break;
++	}
++}
++
+ void ipc_pm_signal_hpda_doorbell(struct iosm_pm *ipc_pm, u32 identifier,
+ 				 bool host_slp_check)
+ {
++	bool xmm7480 = ipc_pcie_is_xmm7480(ipc_pm->pcie);
++
++	if (xmm7480)
++		ipc_pm_xmm7480_queue(ipc_pm, identifier);
++
+ 	if (host_slp_check && ipc_pm->host_pm_state != IPC_MEM_HOST_PM_ACTIVE &&
+ 	    ipc_pm->host_pm_state != IPC_MEM_HOST_PM_ACTIVE_WAIT) {
+ 		ipc_pm->pending_hpda_update = true;
+@@ -36,7 +63,15 @@ void ipc_pm_signal_hpda_doorbell(struct iosm_pm *ipc_pm, u32 identifier,
+ 	ipc_pm->pending_hpda_update = false;
+ 
+ 	/* Trigger the irq towards CP */
+-	ipc_cp_irq_hpda_update(ipc_pm->pcie, identifier);
++	if (xmm7480) {
++		u32 flags = atomic_xchg(&ipc_pm->hpda_flags, 0);
++		u32 seq = atomic_inc_return(&ipc_pm->hpda_seq);
++
++		ipc_doorbell_fire(ipc_pm->pcie, IPC_DOORBELL_IRQ_HPDA,
++				  (seq << 16) | (flags ?: XMM7480_HPDA_TD));
++	} else {
++		ipc_cp_irq_hpda_update(ipc_pm->pcie, identifier);
++	}
+ 
+ 	ipc_pm_trigger(ipc_pm, IPC_PM_UNIT_IRQ, false);
+ }
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_pm.h b/drivers/net/wwan/iosm/iosm_ipc_pm.h
+index 5f14d7932af97e7397f7e6ea341e6335f52dfae2..fc976d25205b939db04de82070e93a4bda2da82a 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_pm.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_pm.h
+@@ -94,6 +94,8 @@ enum ipc_mem_dev_pm_state {
+  *				initial state is IPC_MEM_DEV_PM_ACTIVE eq. 0.
+  * @cp_state:			PM State of CP
+  * @device_sleep_notification:	last handled device_sleep_notfication
++ * @hpda_flags:		XMM7480 update reasons deferred during sleep
++ * @hpda_seq:		XMM7480 doorbell sequence number
+  * @pending_hpda_update:	is a HPDA update pending?
+  */
+ struct iosm_pm {
+@@ -106,6 +108,8 @@ struct iosm_pm {
+ 	enum ipc_mem_dev_pm_state ap_state;
+ 	enum ipc_mem_dev_pm_state cp_state;
+ 	u32 device_sleep_notification;
++	atomic_t hpda_flags;
++	atomic_t hpda_seq;
+ 	u8 pending_hpda_update:1;
+ };
+ 
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c b/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c
+index e7be16feb42e85eb47caefc0b5a41fa180112cd3..1ce354bb2c22ae117901b33027d6fa870617455d 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_protocol_ops.c
+@@ -8,6 +8,10 @@
+ #include "iosm_ipc_protocol.h"
+ #include "iosm_ipc_protocol_ops.h"
+ 
++#define XMM7480_PIPE_IRQ	GENMASK(4, 0)
++#define XMM7480_PIPE_OC		BIT(5)
++#define XMM7480_PIPE_RELIABLE	BIT(6)
++
+ /* Get the next free message element.*/
+ static union ipc_mem_msg_entry *
+ ipc_protocol_free_msg_get(struct iosm_protocol *ipc_protocol, int *index)
+@@ -97,9 +101,21 @@ static int ipc_protocol_msg_prepipe_open(struct iosm_protocol *ipc_protocol,
+ 	msg->open_pipe.pipe_nr = pipe->pipe_nr;
+ 	msg->open_pipe.tdr_addr = cpu_to_le64(pipe->phy_tdr_start);
+ 	msg->open_pipe.tdr_entries = cpu_to_le16(pipe->nr_of_entries);
+-	msg->open_pipe.accumulation_backoff =
+-				cpu_to_le32(pipe->accumulation_backoff);
+-	msg->open_pipe.irq_vector = cpu_to_le32(pipe->irq);
++	if (ipc_pcie_is_xmm7480(ipc_protocol->pcie)) {
++		u32 irq = (pipe->irq & XMM7480_PIPE_IRQ) | XMM7480_PIPE_OC;
++
++		/* The two control pipe pairs require reliable delivery. */
++		if (pipe->pipe_nr >= 2 && pipe->pipe_nr <= 5)
++			irq |= XMM7480_PIPE_RELIABLE;
++
++		ipc_protocol->p_ap_shm->tail_array[pipe->pipe_nr] = 0;
++		msg->open_pipe.accumulation_backoff = 0;
++		msg->open_pipe.irq_vector = cpu_to_le32(irq);
++	} else {
++		msg->open_pipe.accumulation_backoff =
++			cpu_to_le32(pipe->accumulation_backoff);
++		msg->open_pipe.irq_vector = cpu_to_le32(pipe->irq);
++	}
+ 
+ 	return index;
+ }

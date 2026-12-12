@@ -1,0 +1,134 @@
+From ad15703f4745d7f31cf063817cecca293b250a7c Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:09:38 +0300
+Subject: [PATCH 18/20] arm64: dts: apple: Wire up the Intel XMM7480 on A11
+ phones
+
+A11 phones have a baseband on the AOP side. The Intel variants share
+an endpoint on PCIe port 2 with a separate DART and power sequence.
+Adding the port moves Wi-Fi to bus 2. Keep its IOMMU map, bus range
+and endpoint address in sync.
+
+Use the same wiring on D201, D211 and D221. The Qualcomm variants
+have different endpoints and keep their existing PCIe topology.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/arch/arm64/boot/dts/apple/t8015-common.dtsi b/arch/arm64/boot/dts/apple/t8015-common.dtsi
+index 4bcf1a6d9be321c80327cce01ae5fc4558d0eca7..2914f558cbdea58a0b78cb3025f6ddf435406db4 100644
+--- a/arch/arm64/boot/dts/apple/t8015-common.dtsi
++++ b/arch/arm64/boot/dts/apple/t8015-common.dtsi
+@@ -196,6 +196,7 @@ wifi_clkreq: wifi-clkreq-pins {
+  * 8 Plus, aopfw-iphone10baop on the iPhone X) under the same names.
+  */
+ &aop {
++	apple,has-baseband;
+ 	firmware-name = "apple/aop-t8015.bin", "apple/aop-t8015-ext.bin";
+ 	status = "okay";
+ };
+diff --git a/arch/arm64/boot/dts/apple/t8015-d201.dts b/arch/arm64/boot/dts/apple/t8015-d201.dts
+index 5fa310dc5e00f6f1b0634b7b5366804dd84ec97c..2e9493385d94650fe8d1439a7176ec1093501e24 100644
+--- a/arch/arm64/boot/dts/apple/t8015-d201.dts
++++ b/arch/arm64/boot/dts/apple/t8015-d201.dts
+@@ -7,6 +7,7 @@
+ /dts-v1/;
+ 
+ #include "t8015-8.dtsi"
++#include "t8015-xmm7480.dtsi"
+ 
+ / {
+ 	compatible = "apple,d201", "apple,t8015", "apple,arm-platform";
+diff --git a/arch/arm64/boot/dts/apple/t8015-d211.dts b/arch/arm64/boot/dts/apple/t8015-d211.dts
+index c7b5eb5f1b0c6cd4844d7251491faa40cdeb2126..99bca841fc767cbbeec44f6d08e250a2510af628 100644
+--- a/arch/arm64/boot/dts/apple/t8015-d211.dts
++++ b/arch/arm64/boot/dts/apple/t8015-d211.dts
+@@ -7,6 +7,7 @@
+ /dts-v1/;
+ 
+ #include "t8015-8plus.dtsi"
++#include "t8015-xmm7480.dtsi"
+ 
+ / {
+ 	compatible = "apple,d211", "apple,t8015", "apple,arm-platform";
+diff --git a/arch/arm64/boot/dts/apple/t8015-d221.dts b/arch/arm64/boot/dts/apple/t8015-d221.dts
+index 71786f5710ef21996c9e44d12abaffc8ffb49064..be92b9e2719963edff98cede636002d0c1f6342c 100644
+--- a/arch/arm64/boot/dts/apple/t8015-d221.dts
++++ b/arch/arm64/boot/dts/apple/t8015-d221.dts
+@@ -7,6 +7,7 @@
+ /dts-v1/;
+ 
+ #include "t8015-x.dtsi"
++#include "t8015-xmm7480.dtsi"
+ 
+ / {
+ 	compatible = "apple,d221", "apple,t8015", "apple,arm-platform";
+diff --git a/arch/arm64/boot/dts/apple/t8015-xmm7480.dtsi b/arch/arm64/boot/dts/apple/t8015-xmm7480.dtsi
+new file mode 100644
+index 0000000000000000000000000000000000000000..d88dcc1c10969344cc4a433248b82decd370fb79
+--- /dev/null
++++ b/arch/arm64/boot/dts/apple/t8015-xmm7480.dtsi
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: GPL-2.0+ OR MIT
++/*
++ * Intel XMM7480 on the GSM versions of the iPhone 8, 8 Plus and X.
++ * The modem on port 2 uses a 32 MiB DMA window behind dart-apcie2.
++ */
++
++/ {
++	vbat: regulator-vbat {
++		compatible = "regulator-fixed";
++		regulator-name = "vbat";
++		regulator-always-on;
++		regulator-boot-on;
++	};
++};
++
++&apcie {
++	/* Port 2 comes first: the modem is bus 1, Wi-Fi bus 2 */
++	iommu-map = <0x100 &dart_apcie2 0 0x0 0x80000000 0x0 0x02000000 1>,
++		    <0x200 &dart_apcie3 0 0x0 0x80000000 0x0 0x3ffff000 1>;
++	pinctrl-0 = <&wifi_clkreq>, <&baseband_clkreq>;
++
++	pci@2,0 {
++		device_type = "pci";
++		reg = <0x1000 0x0 0x0 0x0 0x0>;
++		bus-range = <1 1>;
++		max-link-speed = <1>;
++		apple,manual-availability-iommu = <&dart_apcie2 0>;
++		reset-gpios = <&pinctrl_ap 166 GPIO_ACTIVE_LOW>;
++
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges;
++
++		modem@0,0 {
++			compatible = "pci8086,7480";
++			reg = <0x10000 0x0 0x0 0x0 0x0>;
++			vbat-supply = <&vbat>;
++			bb-on-gpios = <&smc_gpio 19 GPIO_ACTIVE_HIGH>;
++			reset-gpios = <&pinctrl_ap 210 GPIO_ACTIVE_LOW>;
++			shutdown-gpios = <&pinctrl_ap 39 GPIO_ACTIVE_LOW>;
++			reset-detect-gpios = <&pinctrl_ap 101 GPIO_ACTIVE_LOW>;
++			coredump-gpios = <&pinctrl_ap 209 GPIO_ACTIVE_LOW>;
++		};
++	};
++};
++
++&port03 {
++	bus-range = <2 2>;
++};
++
++&wifi0 {
++	reg = <0x20000 0x0 0x0 0x0 0x0>;
++};
++
++&dart_apcie2 {
++	status = "okay";
++};
++
++&pinctrl_ap {
++	baseband_clkreq: baseband-clkreq-pins {
++		pinmux = <APPLE_PINMUX(162, 1)>;
++	};
++};

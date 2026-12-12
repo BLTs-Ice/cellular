@@ -1,0 +1,213 @@
+From a1d588ad955ff8e1c3ed77c56c25e238ea929cca Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:47:34 +0300
+Subject: [PATCH 10/20] net: wwan: iosm: Keep the boot channel valid on
+ transfer errors
+
+The flash link can fail before probe has installed pcie->imem. Keep
+the imem pointer in the link itself and release the channel once from
+the common teardown path, including partial initialization.
+
+Report PSI timeouts to the caller and leave queued uplink buffers to
+the completion path after a signal. Bound the wait for confirmations
+on the XMM7480 boot transport.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_devlink.c b/drivers/net/wwan/iosm/iosm_ipc_devlink.c
+index 301a9d294d30f06f32afa1ef50547f83f9ee0e52..c586d626e36a80e4a604e72b77da33a254c0cdd9 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_devlink.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_devlink.c
+@@ -255,6 +255,7 @@ struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem)
+ 
+ 	ipc_devlink = devlink_priv(devlink_ctx);
+ 	ipc_devlink->devlink_ctx = devlink_ctx;
++	ipc_devlink->imem = ipc_imem;
+ 	ipc_devlink->pcie = ipc_imem->pcie;
+ 	ipc_devlink->dev = ipc_imem->dev;
+ 
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_devlink.h b/drivers/net/wwan/iosm/iosm_ipc_devlink.h
+index 35c2d013b9ccdcfaf2e920e7e1f6ef0c3db63801..e74e0548cdff19329c766e187bee014141b51210 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_devlink.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_devlink.h
+@@ -153,6 +153,7 @@ struct iosm_coredump_file_info {
+ /**
+  * struct iosm_devlink - IOSM Devlink structure
+  * @devlink_sio:        SIO instance for read/write functionality
++ * @imem:               Shared memory context, available during probe
+  * @pcie:               Pointer to PCIe component
+  * @dev:                Pointer to device struct
+  * @devlink_ctx:	Pointer to devlink context
+@@ -164,6 +165,7 @@ struct iosm_coredump_file_info {
+  */
+ struct iosm_devlink {
+ 	struct iosm_devlink_sio devlink_sio;
++	struct iosm_imem *imem;
+ 	struct iosm_pcie *pcie;
+ 	struct device *dev;
+ 	struct devlink *devlink_ctx;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_flash.c b/drivers/net/wwan/iosm/iosm_ipc_flash.c
+index d890914aa3495f57e0618150c9a9d937658f6279..5e76abe2227229463247704331ca49053771b323 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_flash.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_flash.c
+@@ -109,15 +109,13 @@ int ipc_flash_link_establish(struct iosm_imem *ipc_imem)
+ 
+ 	if (ipc_imem_sys_devlink_read(ipc_imem->ipc_devlink, ler_data,
+ 				      IOSM_LER_RSP_SIZE, &bytes_read))
+-		goto devlink_read_fail;
++		goto chl_open_fail;
+ 
+ 	if (bytes_read != IOSM_LER_RSP_SIZE)
+-		goto devlink_read_fail;
++		goto chl_open_fail;
+ 
+ 	return 0;
+ 
+-devlink_read_fail:
+-	ipc_imem_sys_devlink_close(ipc_imem->ipc_devlink);
+ chl_open_fail:
+ 	return -EIO;
+ }
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c b/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c
+index 2eba5c3262427db6e3224531e833a2f67363f8cb..f7d9ece735783eec152c85baaa3d6e56d0246220 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c
+@@ -407,14 +407,17 @@ struct ipc_mem_channel *ipc_imem_sys_devlink_open(struct iosm_imem *ipc_imem)
+ /* Release a SIO channel link to CP. */
+ void ipc_imem_sys_devlink_close(struct iosm_devlink *ipc_devlink)
+ {
+-	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
++	struct iosm_imem *ipc_imem = ipc_devlink->imem;
+ 	int boot_check_timeout = BOOT_CHECK_DEFAULT_TIMEOUT;
+ 	enum ipc_mem_exec_stage exec_stage;
+ 	struct ipc_mem_channel *channel;
+ 	int status = 0;
+ 	u32 tail = 0;
+ 
+-	channel = ipc_imem->ipc_devlink->devlink_sio.channel;
++	channel = ipc_devlink->devlink_sio.channel;
++	if (!channel)
++		return;
++
+ 	/* Increase the total wait time to boot_check_timeout */
+ 	do {
+ 		exec_stage = ipc_mmio_get_exec_stage(ipc_imem->mmio);
+@@ -468,6 +471,7 @@ void ipc_imem_sys_devlink_close(struct iosm_devlink *ipc_devlink)
+ 	ipc_imem_pipe_cleanup(ipc_imem, &channel->ul_pipe);
+ 	ipc_imem_pipe_cleanup(ipc_imem, &channel->dl_pipe);
+ 	ipc_imem->nr_of_channels--;
++	ipc_devlink->devlink_sio.channel = NULL;
+ }
+ 
+ void ipc_imem_sys_devlink_notify_rx(struct iosm_devlink *ipc_devlink,
+@@ -504,6 +508,7 @@ static int ipc_imem_sys_psi_transfer(struct iosm_imem *ipc_imem,
+ 		 msecs_to_jiffies(IPC_PSI_TRANSFER_TIMEOUT));
+ 
+ 	if (ret <= 0) {
++		ret = ret ?: -ETIMEDOUT;
+ 		dev_err(ipc_imem->dev, "Failed PSI transfer to CP, Error-%d",
+ 			ret);
+ 		goto psi_transfer_fail;
+@@ -511,7 +516,7 @@ static int ipc_imem_sys_psi_transfer(struct iosm_imem *ipc_imem,
+ 	/* If the PSI download fails, return the CP boot ROM exit code */
+ 	if (ipc_imem->rom_exit_code != IMEM_ROM_EXIT_OPEN_EXT &&
+ 	    ipc_imem->rom_exit_code != IMEM_ROM_EXIT_CERT_EXT) {
+-		ret = (-1) * ((int)ipc_imem->rom_exit_code);
++		ret = -EIO;
+ 		goto psi_transfer_fail;
+ 	}
+ 
+@@ -547,6 +552,7 @@ static int ipc_imem_sys_psi_transfer(struct iosm_imem *ipc_imem,
+ 	ret = wait_for_completion_interruptible_timeout
+ 		(&channel->ul_sem, msecs_to_jiffies(IPC_PSI_TRANSFER_TIMEOUT));
+ 	if (ret <= 0) {
++		ret = ret ?: -ETIMEDOUT;
+ 		dev_err(ipc_imem->dev,
+ 			"Failed PSI RUNNING state on CP, Error-%d", ret);
+ 		goto psi_transfer_fail;
+@@ -579,13 +585,15 @@ static int ipc_imem_sys_psi_transfer(struct iosm_imem *ipc_imem,
+ int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
+ 			       unsigned char *buf, int count)
+ {
+-	struct iosm_imem *ipc_imem = ipc_devlink->pcie->imem;
++	struct iosm_imem *ipc_imem = ipc_devlink->imem;
+ 	struct ipc_mem_channel *channel;
+ 	struct sk_buff *skb;
+ 	dma_addr_t mapping;
+ 	int ret;
+ 
+-	channel = ipc_imem->ipc_devlink->devlink_sio.channel;
++	channel = ipc_devlink->devlink_sio.channel;
++	if (!channel)
++		return -ENODEV;
+ 
+ 	/* In the ROM phase the PSI image is passed to CP about a specific
+ 	 *  shared memory area and doorbell scratchpad directly.
+@@ -618,18 +626,19 @@ int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
+ 	skb_queue_tail(&channel->ul_list, skb);
+ 
+ 	/* Inform the IPC tasklet to pass uplink IP packets to CP. */
+-	if (!ipc_imem_call_cdev_write(ipc_imem)) {
+-		ret = wait_for_completion_interruptible(&channel->ul_sem);
++	ret = ipc_imem_call_cdev_write(ipc_imem);
++	if (ret)
++		goto out;
+ 
+-		if (ret < 0) {
+-			dev_err(ipc_imem->dev,
+-				"ch[%d] no CP confirmation, status = %d",
+-				channel->channel_id, ret);
+-			ipc_pcie_kfree_skb(ipc_devlink->pcie, skb);
+-			goto out;
+-		}
++	if (ipc_pcie_is_xmm7480(ipc_devlink->pcie)) {
++		if (!wait_for_completion_timeout(&channel->ul_sem,
++						 msecs_to_jiffies(IPC_PSI_TRANSFER_TIMEOUT)))
++			ret = -ETIMEDOUT;
++		goto out;
+ 	}
+-	ret = 0;
++
++	/* The tasklet owns the queued buffer even on interruption. */
++	ret = wait_for_completion_interruptible(&channel->ul_sem);
+ out:
+ 	return ret;
+ }
+@@ -637,21 +646,22 @@ int ipc_imem_sys_devlink_write(struct iosm_devlink *ipc_devlink,
+ int ipc_imem_sys_devlink_read(struct iosm_devlink *devlink, u8 *data,
+ 			      u32 bytes_to_read, u32 *bytes_read)
+ {
++	struct completion *done = &devlink->devlink_sio.read_sem;
++	unsigned long timeout = msecs_to_jiffies(IPC_READ_TIMEOUT);
+ 	struct sk_buff *skb = NULL;
+ 	int rc = 0;
+ 
+ 	/* check skb is available in rx_list or wait for skb */
+ 	devlink->devlink_sio.devlink_read_pend = 1;
+ 	while (!skb && !(skb = skb_dequeue(&devlink->devlink_sio.rx_list))) {
+-		if (!wait_for_completion_interruptible_timeout
+-				(&devlink->devlink_sio.read_sem,
+-				 msecs_to_jiffies(IPC_READ_TIMEOUT))) {
+-			dev_err(devlink->dev, "Read timedout");
+-			rc =  -ETIMEDOUT;
++		long ret;
++
++		ret = wait_for_completion_interruptible_timeout(done, timeout);
++		if (ret <= 0) {
++			rc = ret ?: -ETIMEDOUT;
+ 			goto devlink_read_fail;
+ 		}
+ 	}
+-	devlink->devlink_sio.devlink_read_pend = 0;
+ 	if (bytes_to_read < skb->len) {
+ 		dev_err(devlink->dev, "Invalid size,expected len %d", skb->len);
+ 		rc = -EINVAL;
+@@ -661,6 +671,7 @@ int ipc_imem_sys_devlink_read(struct iosm_devlink *devlink, u8 *data,
+ 	memcpy(data, skb->data, skb->len);
+ 
+ devlink_read_fail:
++	devlink->devlink_sio.devlink_read_pend = 0;
+ 	dev_kfree_skb(skb);
+ 	return rc;
+ }

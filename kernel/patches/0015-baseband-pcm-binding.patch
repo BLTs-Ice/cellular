@@ -1,0 +1,69 @@
+From b69695b53e25dc3d16f0d0ac1de0732fb2dc0b59 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:09:07 +0300
+Subject: [PATCH 15/20] dt-bindings: sound: apple,t8020-speakers: Describe
+ modem voice
+
+An optional duplex port receives both clocks from the baseband. Specify
+the front and back ends in the same order as the other links and use
+generic TDM slot and clock polarity properties.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml b/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml
+index 0e82ab3aae7ffb54ac0cf67f8187f91aa07d0b7a..23b3d27979b473b10f1453a6b8c146ec4870dbec 100644
+--- a/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml
++++ b/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml
+@@ -16,6 +16,9 @@ description: |
+   Optionally also a microphone: another cluster's front end, receiving from
+   the switch port a codec sends its recording on, with its own frame layout.
+ 
++  A modem may also provide the clocks for a bidirectional voice link
++  on a separate MCA front end and switch port.
++
+ properties:
+   compatible:
+     const: apple,t8020-speakers
+@@ -110,6 +113,41 @@ properties:
+       - cpu
+       - codec
+ 
++  baseband:
++    type: object
++    additionalProperties: false
++    description:
++      Bidirectional voice samples clocked by the modem. The bit clock and
++      frame polarity describe the application processor side of the link.
++    properties:
++      dai-format:
++        const: i2s
++      bitclock-inversion:
++        type: boolean
++      frame-inversion:
++        type: boolean
++      dai-tdm-slot-num:
++        $ref: tdm-slot.yaml#/properties/dai-tdm-slot-num
++        minimum: 1
++        maximum: 32
++      dai-tdm-slot-width:
++        $ref: tdm-slot.yaml#/properties/dai-tdm-slot-width
++        enum: [16, 20, 24, 32]
++      cpu:
++        type: object
++        additionalProperties: false
++        properties:
++          sound-dai:
++            description: The MCA front end, then the switch port's back end.
++            minItems: 2
++            maxItems: 2
++        required:
++          - sound-dai
++    required:
++      - dai-tdm-slot-num
++      - dai-tdm-slot-width
++      - cpu
++
+ required:
+   - compatible
+   - apple,bclk-ratio

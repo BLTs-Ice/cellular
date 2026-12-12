@@ -1,0 +1,48 @@
+From 87d8e69a946c4b1d4ed98b8bf31c73977d6a31eb Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:45:20 +0300
+Subject: [PATCH 09/20] net: wwan: Add an XMMBOOT port for Intel firmware
+ download
+
+The XMM7480 starts in ROM and needs a userspace exchange to load its
+signed firmware into RAM. Give that protocol its own WWAN port type
+so a loader can distinguish it from a running modem's RPC channel.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/wwan_core.c b/drivers/net/wwan/wwan_core.c
+index b253eb7d62e43c91d76dc74fad6187336a19a832..46b5456cf9b1144ca236a496891a23e75c984c88 100644
+--- a/drivers/net/wwan/wwan_core.c
++++ b/drivers/net/wwan/wwan_core.c
+@@ -355,6 +355,10 @@ static const struct {
+ 		.name = "SAHARA",
+ 		.devsuf = "sahara",
+ 	},
++	[WWAN_PORT_XMMBOOT] = {
++		.name = "XMMBOOT",
++		.devsuf = "xmmboot",
++	},
+ };
+ 
+ static ssize_t type_show(struct device *dev, struct device_attribute *attr,
+diff --git a/include/linux/wwan.h b/include/linux/wwan.h
+index d770d5c1f650f753707b1dc7c8e7438085688ca2..d22039762697a429013b96c55a85bb8358c8bae7 100644
+--- a/include/linux/wwan.h
++++ b/include/linux/wwan.h
+@@ -21,6 +21,7 @@
+  * @WWAN_PORT_MIPC: MTK MIPC diagnostic interface
+  * @WWAN_PORT_NMEA: embedded GNSS receiver with NMEA output
+  * @WWAN_PORT_SAHARA: Qcom Sahara boot protocol (image download, memory dump)
++ * @WWAN_PORT_XMMBOOT: Intel XMM firmware download to RAM
+  *
+  * @WWAN_PORT_MAX: Highest supported port types
+  * @WWAN_PORT_UNKNOWN: Special value to indicate an unknown port type
+@@ -38,6 +39,7 @@ enum wwan_port_type {
+ 	WWAN_PORT_MIPC,
+ 	WWAN_PORT_NMEA,
+ 	WWAN_PORT_SAHARA,
++	WWAN_PORT_XMMBOOT,
+ 
+ 	/* Add new port types above this line */
+ 

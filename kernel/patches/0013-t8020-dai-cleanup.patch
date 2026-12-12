@@ -1,0 +1,43 @@
+From 766acae1980f5401f69e64ec974bc29881fa0ead Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:09:07 +0300
+Subject: [PATCH 13/20] ASoC: apple: t8020: Release DAI nodes on card teardown
+
+Each successful DAI lookup holds a device tree reference, including
+when a subsequent lookup defers probe. Arrange for devres to put it
+after the sound card is released and on probe failures.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/sound/soc/apple/t8020-speakers.c b/sound/soc/apple/t8020-speakers.c
+index ace5a82fd2d7da3059c1fce5cfb7b8616b1ed119..9bb1771da64b5b3a7cd4c4dd7a87459a6ab306ca 100644
+--- a/sound/soc/apple/t8020-speakers.c
++++ b/sound/soc/apple/t8020-speakers.c
+@@ -187,6 +187,11 @@ static int t8020_mic_fe_init(struct snd_soc_pcm_runtime *rtd)
+ 	return snd_soc_dai_set_bclk_ratio(cpu, sp->mic.bclk_ratio);
+ }
+ 
++static void t8020_speakers_put_node(void *data)
++{
++	of_node_put(data);
++}
++
+ static int t8020_speakers_dlc(struct device *dev, struct device_node *np, int index,
+ 			      struct snd_soc_dai_link_component *dlc, u32 *arg)
+ {
+@@ -200,9 +205,12 @@ static int t8020_speakers_dlc(struct device *dev, struct device_node *np, int in
+ 		*arg = args.args_count ? args.args[0] : 0;
+ 	dlc->of_node = args.np;
+ 	ret = snd_soc_get_dlc(&args, dlc);
+-	if (ret)
++	if (ret) {
+ 		of_node_put(args.np);
+-	return ret;
++		return ret;
++	}
++
++	return devm_add_action_or_reset(dev, t8020_speakers_put_node, args.np);
+ }
+ 
+ /*

@@ -1,0 +1,45 @@
+From ff40d63b5b9c5411b54f669b7785dcf937ae0848 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:09:07 +0300
+Subject: [PATCH 12/20] dt-bindings: sound: apple,t8020-speakers: Describe TDM
+ properties
+
+The existing vendor-specific slot and clock properties lack the
+descriptions required by the meta-schema. Document the units for both
+the playback and capture links before adding another endpoint.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml b/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml
+index 202026fc4ea83b08fa4b7ec0e772528de1ea0a5e..4dbaaecc06c22ae777133f22f15d4c1fffca7734 100644
+--- a/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml
++++ b/Documentation/devicetree/bindings/sound/apple,t8020-speakers.yaml
+@@ -29,10 +29,12 @@ properties:
+ 
+   apple,tdm-slots:
+     $ref: /schemas/types.yaml#/definitions/uint32
++    description: Number of time slots per frame.
+     maximum: 32
+ 
+   apple,tdm-slot-width:
+     $ref: /schemas/types.yaml#/definitions/uint32
++    description: Width of each time slot in bits.
+ 
+   apple,codec-clock-provider:
+     type: boolean
+@@ -72,11 +74,14 @@ properties:
+     properties:
+       apple,bclk-ratio:
+         $ref: /schemas/types.yaml#/definitions/uint32
++        description: Bit clocks per frame.
+       apple,tdm-slots:
+         $ref: /schemas/types.yaml#/definitions/uint32
++        description: Number of time slots per frame.
+         maximum: 32
+       apple,tdm-slot-width:
+         $ref: /schemas/types.yaml#/definitions/uint32
++        description: Width of each time slot in bits.
+       cpu:
+         type: object
+         additionalProperties: false

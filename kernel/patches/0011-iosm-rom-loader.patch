@@ -1,0 +1,356 @@
+From 2fb32fe94054a1044fe2c1ed1018ac99eaa7fffa Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:58:44 +0300
+Subject: [PATCH 11/20] net: wwan: iosm: Boot the XMM7480 through a temporary
+ WWAN port
+
+Use the existing PSI and boot pipe transport for RAM-only firmware
+download. Expose a separate port per modem for a privileged loader and
+remove it before registering runtime interfaces. Serialize blocking
+writes through the WWAN core and detach RX readers before teardown.
+The modem keeps responsibility for authenticating signed images.
+
+Match PCI ID 8086:7480 now that its boot and runtime paths are ready.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/Documentation/networking/device_drivers/wwan/iosm.rst b/Documentation/networking/device_drivers/wwan/iosm.rst
+index 6f9e955af9848e10270bbfd81eb1df0e8cb73321..03db69a1092cb925b2967a88dcfd4f10ced4425f 100644
+--- a/Documentation/networking/device_drivers/wwan/iosm.rst
++++ b/Documentation/networking/device_drivers/wwan/iosm.rst
+@@ -13,6 +13,23 @@ Host platform & Intel M.2 Modem. The driver exposes interface conforming to the
+ MBIM protocol [1]. Any front end application ( eg: Modem Manager) could easily
+ manage the MBIM interface to enable data communication towards WWAN.
+ 
++Intel XMM7480 RAM boot
++======================
++
++The XMM7480 starts in ROM. Its temporary WWAN port is named
++``/dev/wwan0xmmboot0`` for the first modem. A privileged loader opens
++this port for blocking reads and writes. Opening the transport and
++submitting data require ``CAP_SYS_RAWIO``. The first write is a complete
++signed primary boot image. Subsequent writes carry the boot loader's
++request and response protocol, with a maximum of 1 MiB per write. Use
++poll with a timeout before reading. The port disappears as the firmware
++enters its running state. A failed transfer requires a fresh modem boot.
++
++The loader supplies the modem's own signed images and calibration data.
++The driver does not persist these inputs. At runtime, use the XMMRPC
++port and WWAN network links. The MBIM instructions below apply to
++modems that expose an MBIM port.
++
+ Basic usage
+ ===========
+ MBIM functions are inactive when unmanaged. The IOSM driver only provides a
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_devlink.c b/drivers/net/wwan/iosm/iosm_ipc_devlink.c
+index c586d626e36a80e4a604e72b77da33a254c0cdd9..b696833116a278b687eaf661f4f04bfb359a6d5d 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_devlink.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_devlink.c
+@@ -2,7 +2,10 @@
+ /*
+  * Copyright (C) 2020-2021 Intel Corporation.
+  */
++#include <linux/capability.h>
++#include <linux/sizes.h>
+ #include <linux/vmalloc.h>
++#include <linux/wwan.h>
+ 
+ #include "iosm_ipc_chnl_cfg.h"
+ #include "iosm_ipc_coredump.h"
+@@ -232,6 +235,99 @@ static void ipc_devlink_destroy_region(struct iosm_devlink *ipc_devlink)
+ 		devlink_region_destroy(ipc_devlink->cd_regions[i]);
+ }
+ 
++/* The XMM7480 boots signed images into RAM through a request/reply
++ * protocol. The ROM accepts one PSI, then the boot loader requests
++ * the remaining images. It has no devlink flash update operation.
++ */
++static int ipc_xmmboot_start(struct wwan_port *port)
++{
++	struct iosm_devlink *link = wwan_port_get_drvdata(port);
++
++	if (!capable(CAP_SYS_RAWIO))
++		return -EPERM;
++
++	if (rcu_access_pointer(link->imem->boot_port) != port)
++		return -EAGAIN;
++
++	return link->boot_failed ? -EIO : 0;
++}
++
++static void ipc_xmmboot_stop(struct wwan_port *port)
++{
++	/* The transport belongs to the boot phase, not an open file. */
++}
++
++static int ipc_xmmboot_tx(struct wwan_port *port, struct sk_buff *skb)
++{
++	/* A write is complete only when the modem acknowledges it. */
++	return -EOPNOTSUPP;
++}
++
++static int ipc_xmmboot_tx_blocking(struct wwan_port *port, struct sk_buff *skb)
++{
++	struct iosm_devlink *link = wwan_port_get_drvdata(port);
++	int ret;
++
++	if (!capable(CAP_SYS_RAWIO))
++		return -EPERM;
++
++	if (!skb->len || skb->len > SZ_1M || skb_is_nonlinear(skb))
++		return -EMSGSIZE;
++
++	if (link->boot_failed)
++		return -EIO;
++
++	switch (READ_ONCE(link->imem->phase)) {
++	case IPC_P_ROM:
++	case IPC_P_PSI:
++	case IPC_P_EBL:
++		break;
++	default:
++		return -ENODEV;
++	}
++
++	ret = ipc_imem_sys_devlink_write(link, skb->data, skb->len);
++	if (ret) {
++		/* A late completion must never acknowledge another write. */
++		link->boot_failed = true;
++		return ret < 0 ? ret : -EIO;
++	}
++
++	consume_skb(skb);
++	return 0;
++}
++
++static const struct wwan_port_ops ipc_xmmboot_ops = {
++	.start = ipc_xmmboot_start,
++	.stop = ipc_xmmboot_stop,
++	.tx = ipc_xmmboot_tx,
++	.tx_blocking = ipc_xmmboot_tx_blocking,
++};
++
++int ipc_xmmboot_register(struct iosm_imem *imem)
++{
++	struct wwan_port *port;
++
++	port = wwan_create_port(imem->dev, WWAN_PORT_XMMBOOT, &ipc_xmmboot_ops,
++				NULL, imem->ipc_devlink);
++	if (IS_ERR(port))
++		return PTR_ERR(port);
++
++	rcu_assign_pointer(imem->boot_port, port);
++	return 0;
++}
++
++static void ipc_xmmboot_unregister(struct iosm_imem *imem)
++{
++	struct wwan_port *port;
++
++	port = rcu_replace_pointer(imem->boot_port, NULL, true);
++	if (port) {
++		synchronize_rcu();
++		wwan_remove_port(port);
++	}
++}
++
+ /**
+  * ipc_devlink_init - Initialize/register devlink to IOSM driver
+  * @ipc_imem:   Pointer to struct iosm_imem
+@@ -245,6 +341,17 @@ struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem)
+ 	struct devlink *devlink_ctx;
+ 	int rc;
+ 
++	if (ipc_chnl_cfg_get(&chnl_cfg_flash, IPC_MEM_CTRL_CHL_ID_7) < 0)
++		return NULL;
++
++	if (ipc_pcie_is_xmm7480(ipc_imem->pcie)) {
++		ipc_devlink = kzalloc_obj(*ipc_devlink);
++		if (!ipc_devlink)
++			return NULL;
++
++		goto init_channel;
++	}
++
+ 	devlink_ctx = devlink_alloc(&devlink_flash_ops,
+ 				    sizeof(struct iosm_devlink),
+ 				    ipc_imem->dev);
+@@ -255,8 +362,6 @@ struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem)
+ 
+ 	ipc_devlink = devlink_priv(devlink_ctx);
+ 	ipc_devlink->devlink_ctx = devlink_ctx;
+-	ipc_devlink->imem = ipc_imem;
+-	ipc_devlink->pcie = ipc_imem->pcie;
+ 	ipc_devlink->dev = ipc_imem->dev;
+ 
+ 	rc = devlink_params_register(devlink_ctx, iosm_devlink_params,
+@@ -276,22 +381,21 @@ struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem)
+ 		goto region_create_fail;
+ 	}
+ 
+-	if (ipc_chnl_cfg_get(&chnl_cfg_flash, IPC_MEM_CTRL_CHL_ID_7) < 0)
+-		goto chnl_get_fail;
+-
++init_channel:
++	ipc_devlink->imem = ipc_imem;
++	ipc_devlink->pcie = ipc_imem->pcie;
++	ipc_devlink->dev = ipc_imem->dev;
+ 	ipc_imem_channel_init(ipc_imem, IPC_CTYPE_CTRL,
+ 			      chnl_cfg_flash, IRQ_MOD_OFF);
+ 
+ 	init_completion(&ipc_devlink->devlink_sio.read_sem);
+ 	skb_queue_head_init(&ipc_devlink->devlink_sio.rx_list);
+ 
+-	devlink_register(devlink_ctx);
+-	dev_dbg(ipc_devlink->dev, "iosm devlink register success");
++	if (ipc_devlink->devlink_ctx)
++		devlink_register(ipc_devlink->devlink_ctx);
+ 
+ 	return ipc_devlink;
+ 
+-chnl_get_fail:
+-	ipc_devlink_destroy_region(ipc_devlink);
+ region_create_fail:
+ 	devlink_params_unregister(devlink_ctx, iosm_devlink_params,
+ 				  ARRAY_SIZE(iosm_devlink_params));
+@@ -309,6 +413,14 @@ void ipc_devlink_deinit(struct iosm_devlink *ipc_devlink)
+ {
+ 	struct devlink *devlink_ctx = ipc_devlink->devlink_ctx;
+ 
++	if (!devlink_ctx) {
++		ipc_xmmboot_unregister(ipc_devlink->imem);
++		ipc_imem_sys_devlink_close(ipc_devlink);
++		skb_queue_purge(&ipc_devlink->devlink_sio.rx_list);
++		kfree(ipc_devlink);
++		return;
++	}
++
+ 	devlink_unregister(devlink_ctx);
+ 	ipc_devlink_destroy_region(ipc_devlink);
+ 	devlink_params_unregister(devlink_ctx, iosm_devlink_params,
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_devlink.h b/drivers/net/wwan/iosm/iosm_ipc_devlink.h
+index e74e0548cdff19329c766e187bee014141b51210..7f296d89b5990538fe032bf28e216a19c0910076 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_devlink.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_devlink.h
+@@ -154,6 +154,7 @@ struct iosm_coredump_file_info {
+  * struct iosm_devlink - IOSM Devlink structure
+  * @devlink_sio:        SIO instance for read/write functionality
+  * @imem:               Shared memory context, available during probe
++ * @boot_failed:        Transfer failed and the boot stream is no longer usable
+  * @pcie:               Pointer to PCIe component
+  * @dev:                Pointer to device struct
+  * @devlink_ctx:	Pointer to devlink context
+@@ -166,6 +167,7 @@ struct iosm_coredump_file_info {
+ struct iosm_devlink {
+ 	struct iosm_devlink_sio devlink_sio;
+ 	struct iosm_imem *imem;
++	bool boot_failed;
+ 	struct iosm_pcie *pcie;
+ 	struct device *dev;
+ 	struct devlink *devlink_ctx;
+@@ -198,6 +200,8 @@ struct iosm_rpsi_cmd {
+ 	__le16	crc;
+ };
+ 
++int ipc_xmmboot_register(struct iosm_imem *imem);
++
+ struct iosm_devlink *ipc_devlink_init(struct iosm_imem *ipc_imem);
+ 
+ void ipc_devlink_deinit(struct iosm_devlink *ipc_devlink);
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem.c b/drivers/net/wwan/iosm/iosm_ipc_imem.c
+index 4ded2aea5443d0b229d3df4ec37ac9176d1bc181..7ad33aecde2c62d2f436705ec47f27e4efb6ab7c 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem.c
+@@ -307,6 +307,24 @@ void ipc_imem_ipc_init_check(struct iosm_imem *ipc_imem)
+ 	ipc_uevent_send(ipc_imem->dev, UEVENT_MDM_TIMEOUT);
+ }
+ 
++static void ipc_imem_boot_rx(struct iosm_imem *imem, struct sk_buff *skb)
++{
++	struct wwan_port *port;
++
++	if (!ipc_pcie_is_xmm7480(imem->pcie)) {
++		ipc_imem_sys_devlink_notify_rx(imem->ipc_devlink, skb);
++		return;
++	}
++
++	rcu_read_lock();
++	port = rcu_dereference(imem->boot_port);
++	if (port)
++		wwan_port_rx(port, skb);
++	else
++		dev_kfree_skb(skb);
++	rcu_read_unlock();
++}
++
+ /* Analyze the packet type and distribute it. */
+ static void ipc_imem_dl_skb_process(struct iosm_imem *ipc_imem,
+ 				    struct ipc_pipe *pipe, struct sk_buff *skb)
+@@ -324,8 +342,7 @@ static void ipc_imem_dl_skb_process(struct iosm_imem *ipc_imem,
+ 				    IPC_CB(skb)->mapping,
+ 				    IPC_CB(skb)->direction);
+ 		if (port_id == IPC_MEM_CTRL_CHL_ID_7)
+-			ipc_imem_sys_devlink_notify_rx(ipc_imem->ipc_devlink,
+-						       skb);
++			ipc_imem_boot_rx(ipc_imem, skb);
+ 		else if (ipc_is_trace_channel(ipc_imem, port_id))
+ 			ipc_trace_port_rx(ipc_imem, skb);
+ 		else
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem.h b/drivers/net/wwan/iosm/iosm_ipc_imem.h
+index 88852cff893b8231f683b4854976ad49c7715e8e..0ea98b3f9729258a401e8e6e0cb18e5e1d75a6f8 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem.h
+@@ -298,6 +298,7 @@ enum ipc_phase {
+  * @ipc_requested_state:	Expected IPC state on CP.
+  * @channels:			Channel list with UL/DL pipe pairs.
+  * @ipc_devlink:		IPC Devlink data structure pointer
++ * @boot_port:			Temporary XMM7480 firmware download port
+  * @ipc_status:			local ipc_status
+  * @nr_of_channels:		number of configured channels
+  * @startup_timer:		startup timer for NAND support.
+@@ -348,6 +349,7 @@ struct iosm_imem {
+ 	enum ipc_mem_device_ipc_state ipc_requested_state;
+ 	struct ipc_mem_channel channels[IPC_MEM_MAX_CHANNELS];
+ 	struct iosm_devlink *ipc_devlink;
++	struct wwan_port __rcu *boot_port;
+ 	u32 ipc_status;
+ 	u32 nr_of_channels;
+ 	struct hrtimer startup_timer;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_pcie.c b/drivers/net/wwan/iosm/iosm_ipc_pcie.c
+index 2066f9ccfe7c5b332bc5ebda977d183d15a401bc..988e1546f933bec306498f38d228a5ee6c559d6a 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_pcie.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_pcie.c
+@@ -9,6 +9,7 @@
+ #include <linux/suspend.h>
+ #include <net/rtnetlink.h>
+ 
++#include "iosm_ipc_devlink.h"
+ #include "iosm_ipc_imem.h"
+ #include "iosm_ipc_pcie.h"
+ #include "iosm_ipc_protocol.h"
+@@ -320,6 +321,16 @@ static int ipc_pcie_probe(struct pci_dev *pci,
+ 		goto imem_init_fail;
+ 	}
+ 
++	if (ipc_pcie_is_xmm7480(ipc_pcie) &&
++	    test_bit(IOSM_DEVLINK_INIT, &ipc_pcie->imem->flag)) {
++		ret = ipc_xmmboot_register(ipc_pcie->imem);
++		if (ret) {
++			ipc_pcie_cleanup(ipc_pcie);
++			ipc_pcie_deinit(ipc_pcie);
++			return ret;
++		}
++	}
++
+ 	return 0;
+ 
+ imem_init_fail:
+@@ -336,6 +347,7 @@ static int ipc_pcie_probe(struct pci_dev *pci,
+ static const struct pci_device_id iosm_ipc_ids[] = {
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_INTEL, INTEL_CP_DEVICE_7560_ID) },
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_INTEL, INTEL_CP_DEVICE_7360_ID) },
++	{ PCI_DEVICE(PCI_VENDOR_ID_INTEL, INTEL_CP_DEVICE_7480_ID) },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(pci, iosm_ipc_ids);

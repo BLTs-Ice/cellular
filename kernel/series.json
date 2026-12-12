@@ -1,0 +1,108 @@
+{
+  "kernel": "https://github.com/BLTs-Ice/linux.git",
+  "base": "b482bfe204a0c080707b697818f3b813d46cdfa3",
+  "revision": "c9537cdf7b6f835e285d9749a229b1bf6d8911c0",
+  "tree": "673fec0d07b940627b1164bdbad83f4ab23c69ab",
+  "patches": [
+    {
+      "file": "0001-xmm7480-bindings.patch",
+      "commit": "83c5c667c42d52080b858776b0bfa8b0dff5bf5c",
+      "sha256": "1181843856afcaab58c5042e54ea9f33e984ed2622b066e56596eb8461194714"
+    },
+    {
+      "file": "0002-apple-pcie-power.patch",
+      "commit": "7a3b198ba0fc50ca3e62c144968f428cb0856182",
+      "sha256": "aa86865f4765d3bb12ef22b69fc76d75d7476f5179ad94ec1fbc4de98901fd9d"
+    },
+    {
+      "file": "0003-a11-aop.patch",
+      "commit": "69717f36ab5352b975db8e0d588ca778aae21b75",
+      "sha256": "b683c85976fad093781eaccbbba00705888134ae21086691e4868181b40d2703"
+    },
+    {
+      "file": "0004-iosm-dma.patch",
+      "commit": "0dafd517bf0b54ae76088cf8b0ad56ca571e0171",
+      "sha256": "4927e518132561010bde13efdd1e0eecf3d8ea060d4184bbe995aa83cf099c9c"
+    },
+    {
+      "file": "0005-iosm-aperture.patch",
+      "commit": "2a5e472d108d6bdb61837c31678502565f03ed17",
+      "sha256": "1837364645e7fee46619db34ad2c0b47f23287378274c867c5848552c442d6bc"
+    },
+    {
+      "file": "0006-iosm-pipes.patch",
+      "commit": "4471666d3e5a542b494f98b6e81d5053d951b65d",
+      "sha256": "b40cddfded46def3acff53cbfa15eae866ae1868d55a5942eb658a0cbf8251c4"
+    },
+    {
+      "file": "0007-iosm-adam.patch",
+      "commit": "3fdb130b823613e0b6e61b3ffa4fbec2d7063889",
+      "sha256": "dac5536a0d875c04f09a45a68022e5867712cc3339ff486686e59b073cbc92db"
+    },
+    {
+      "file": "0008-iosm-sleep.patch",
+      "commit": "18964142572592de6d46c1659a136d7b49256580",
+      "sha256": "d51191fff869bb5dd03bae9434d1adaf793591596f179d1928375ca8e0c74482"
+    },
+    {
+      "file": "0009-wwan-boot-port.patch",
+      "commit": "87d8e69a946c4b1d4ed98b8bf31c73977d6a31eb",
+      "sha256": "73516617778ffac486afd381635e72171cf4b7ddb6e19c8bc468da3fb9593391"
+    },
+    {
+      "file": "0010-iosm-transfer-errors.patch",
+      "commit": "a1d588ad955ff8e1c3ed77c56c25e238ea929cca",
+      "sha256": "5d8939880dbea6d726cc67d0159f79c3c27f298de425d0f8707e77156bdf83bf"
+    },
+    {
+      "file": "0011-iosm-rom-loader.patch",
+      "commit": "2fb32fe94054a1044fe2c1ed1018ac99eaa7fffa",
+      "sha256": "38dfb5d22f00b182a89d91ed9e60f43c785630f19987f37e4890573464f026b5"
+    },
+    {
+      "file": "0012-t8020-tdm-bindings.patch",
+      "commit": "ff40d63b5b9c5411b54f669b7785dcf937ae0848",
+      "sha256": "11dfba0c6b271c38adb39f3306497d97a23bcf7f0bfcf36266a0faf1baf4a2a3"
+    },
+    {
+      "file": "0013-t8020-dai-cleanup.patch",
+      "commit": "766acae1980f5401f69e64ec974bc29881fa0ead",
+      "sha256": "54c11b96f2c4adfd14094f258ced2a80f28f0ca7021c9307ab3b18256a5c2783"
+    },
+    {
+      "file": "0014-speaker-dai-bindings.patch",
+      "commit": "ef8193bd84a15311f1e3e68424ace4eb7ccd6fea",
+      "sha256": "dc859e26ebd093cc35819f6a09f024c2b2948a2226f920906d22322e308c7b6f"
+    },
+    {
+      "file": "0015-baseband-pcm-binding.patch",
+      "commit": "b69695b53e25dc3d16f0d0ac1de0732fb2dc0b59",
+      "sha256": "4e138012ff12f20701faa1c55d30970295e22f9ce5834dcab48505b487240de1"
+    },
+    {
+      "file": "0016-mca-duplex-clock.patch",
+      "commit": "9f89de56c30bb886028c518f3486cf93bbd13a50",
+      "sha256": "68493123c6631ae0800b620dab5350df7dea4fb98ad514df38d1e37fad86139d"
+    },
+    {
+      "file": "0017-t8020-baseband-pcm.patch",
+      "commit": "40cf78e73c9a988147705ba357d0c66f178995e1",
+      "sha256": "4344385f3ab238d7beced6d8ce8875233f8357376e412163ca7ff4cce98a14b7"
+    },
+    {
+      "file": "0018-a11-intel-device-trees.patch",
+      "commit": "ad15703f4745d7f31cf063817cecca293b250a7c",
+      "sha256": "412e5ce139b593f3f310ac9df815ac1f69dd194b36f474fb6aee0f9bd6020a48"
+    },
+    {
+      "file": "0019-iphone-8-plus-voice.patch",
+      "commit": "3bf863fc025f751b435bc95f1d51ffc2cfb17603",
+      "sha256": "62067bd22f226dc9f561fad165c61b1134f677376b368ef4a1b6d444e4980930"
+    },
+    {
+      "file": "0020-arm64-kernel-config.patch",
+      "commit": "c9537cdf7b6f835e285d9749a229b1bf6d8911c0",
+      "sha256": "e4263c9f6b86b30c704ac8e054dbe5c062233ab06957d008c5c040a2a624fe28"
+    }
+  ]
+}

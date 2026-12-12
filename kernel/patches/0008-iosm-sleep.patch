@@ -1,0 +1,244 @@
+From 18964142572592de6d46c1659a136d7b49256580 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:45:00 +0300
+Subject: [PATCH 08/20] net: wwan: iosm: Handle the XMM7480 boot sleep
+ handshake
+
+Enable device sleep before opening the XMM7480 boot pipes and handle
+wake events during the PSI and EBL stages. Do not send the in-band
+crash signature request to this firmware at runtime.
+
+Register the RPC control channel when the modem is running. Repeated
+RUN notifications must not recreate the network interface or reuse
+an invalid port after a registration error.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem.c b/drivers/net/wwan/iosm/iosm_ipc_imem.c
+index 3430d0681e0bcc3232d6f02596a8162483903e8d..4ded2aea5443d0b229d3df4ec37ac9176d1bc181 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem.c
+@@ -572,6 +572,24 @@ static int ipc_imem_send_mdm_rdy_cb(struct iosm_imem *ipc_imem, int arg,
+ 	return 0;
+ }
+ 
++static bool ipc_imem_port_supported(u16 device_id, enum wwan_port_type type)
++{
++	if (type == WWAN_PORT_UNKNOWN)
++		return false;
++
++	switch (device_id) {
++	case INTEL_CP_DEVICE_7480_ID:
++		/* The XMM7480 uses RPC for all control traffic. */
++		return type == WWAN_PORT_XMMRPC;
++	case INTEL_CP_DEVICE_7560_ID:
++		return type != WWAN_PORT_XMMRPC;
++	case INTEL_CP_DEVICE_7360_ID:
++		return type != WWAN_PORT_MBIM;
++	default:
++		return true;
++	}
++}
++
+ /* This function is executed in a task context via an ipc_worker object,
+  * as the creation or removal of device can't be done from tasklet.
+  */
+@@ -580,11 +598,15 @@ static void ipc_imem_run_state_worker(struct work_struct *instance)
+ 	struct ipc_chnl_cfg chnl_cfg_port = { 0 };
+ 	struct ipc_mux_config mux_cfg;
+ 	struct iosm_imem *ipc_imem;
+-	u8 ctrl_chl_idx = 0;
++	u8 ctrl_chl_idx;
+ 	int ret;
+ 
+ 	ipc_imem = container_of(instance, struct iosm_imem, run_state_worker);
+ 
++	/* A second RUN transition can queue this work again. */
++	if (test_bit(FULLY_FUNCTIONAL, &ipc_imem->flag))
++		return;
++
+ 	if (ipc_imem->phase != IPC_P_RUN) {
+ 		dev_err(ipc_imem->dev,
+ 			"Modem link down. Exit run state worker.");
+@@ -608,30 +630,16 @@ static void ipc_imem_run_state_worker(struct work_struct *instance)
+ 
+ 	ipc_imem->mux->wwan = ipc_imem->wwan;
+ 
+-	while (ctrl_chl_idx < IPC_MEM_MAX_CHANNELS) {
+-		if (!ipc_chnl_cfg_get(&chnl_cfg_port, ctrl_chl_idx)) {
+-			ipc_imem->ipc_port[ctrl_chl_idx] = NULL;
++	for (ctrl_chl_idx = 0; ctrl_chl_idx < IPC_MEM_MAX_CHANNELS; ctrl_chl_idx++) {
++		if (ipc_chnl_cfg_get(&chnl_cfg_port, ctrl_chl_idx))
++			continue;
+ 
+-			if (ipc_imem->pcie->pci->device == INTEL_CP_DEVICE_7560_ID &&
+-			    chnl_cfg_port.wwan_port_type == WWAN_PORT_XMMRPC) {
+-				ctrl_chl_idx++;
+-				continue;
+-			}
++		if (!ipc_imem_port_supported(ipc_imem->pci_device_id,
++					     chnl_cfg_port.wwan_port_type))
++			continue;
+ 
+-			if (ipc_imem->pcie->pci->device == INTEL_CP_DEVICE_7360_ID &&
+-			    chnl_cfg_port.wwan_port_type == WWAN_PORT_MBIM) {
+-				ctrl_chl_idx++;
+-				continue;
+-			}
+-			if (chnl_cfg_port.wwan_port_type != WWAN_PORT_UNKNOWN) {
+-				ipc_imem_channel_init(ipc_imem, IPC_CTYPE_CTRL,
+-						      chnl_cfg_port,
+-						      IRQ_MOD_OFF);
+-				ipc_imem->ipc_port[ctrl_chl_idx] =
+-					ipc_port_init(ipc_imem, chnl_cfg_port);
+-			}
+-		}
+-		ctrl_chl_idx++;
++		ipc_imem_channel_init(ipc_imem, IPC_CTYPE_CTRL, chnl_cfg_port, IRQ_MOD_OFF);
++		ipc_imem->ipc_port[ctrl_chl_idx] = ipc_port_init(ipc_imem, chnl_cfg_port);
+ 	}
+ 
+ 	ipc_debugfs_init(ipc_imem);
+@@ -651,6 +659,7 @@ static void ipc_imem_run_state_worker(struct work_struct *instance)
+ 
+ err_ipc_mux_deinit:
+ 	ipc_mux_deinit(ipc_imem->mux);
++	ipc_imem->mux = NULL;
+ err_out:
+ 	ipc_uevent_send(ipc_imem->dev, UEVENT_CD_READY_LINK_DOWN);
+ }
+@@ -685,15 +694,16 @@ static void ipc_imem_handle_irq(struct iosm_imem *ipc_imem, int irq)
+ 			/* Excute the transition from flash/boot to runtime. */
+ 			ipc_imem->enter_runtime = 1;
+ 
+-			/* allow device to sleep, default value is
+-			 * IPC_HOST_SLEEP_ENTER_SLEEP
++			/* The XMM7480 negotiates sleep in PSI and does not
++			 * implement the in-band crash signature feature.
+ 			 */
+-			ipc_imem_msg_send_device_sleep(ipc_imem,
+-						       ipc_imem->device_sleep);
+-
+-			ipc_imem_msg_send_feature_set(ipc_imem,
+-						      IPC_MEM_INBAND_CRASH_SIG,
+-						  true);
++			if (!ipc_imem->boot_sleep_queued)
++				ipc_imem_msg_send_device_sleep(ipc_imem,
++							       ipc_imem->device_sleep);
++			if (!ipc_pcie_is_xmm7480(ipc_imem->pcie))
++				ipc_imem_msg_send_feature_set(ipc_imem,
++							      IPC_MEM_INBAND_CRASH_SIG,
++							      true);
+ 		}
+ 
+ 		curr_ipc_status =
+@@ -739,6 +749,12 @@ static void ipc_imem_handle_irq(struct iosm_imem *ipc_imem, int irq)
+ 		break;
+ 	}
+ 
++	if (ipc_imem->boot_sleep_queued &&
++	    (phase == IPC_P_PSI || phase == IPC_P_EBL) &&
++	    ipc_protocol_get_ipc_status(ipc_imem->ipc_protocol) ==
++	    IPC_MEM_DEVICE_IPC_RUNNING)
++		ipc_imem_slp_control_exec(ipc_imem);
++
+ 	/* process message ring */
+ 	ipc_protocol_msg_process(ipc_imem, irq);
+ 
+@@ -789,6 +805,17 @@ static void ipc_imem_handle_irq(struct iosm_imem *ipc_imem, int irq)
+ 	    ipc_imem->ipc_requested_state == IPC_MEM_DEVICE_IPC_RUNNING &&
+ 	    ipc_mmio_get_ipc_state(ipc_imem->mmio) ==
+ 						IPC_MEM_DEVICE_IPC_RUNNING) {
++		/* Queue sleep before the waiting process opens the boot pipes. */
++		if (ipc_pcie_is_xmm7480(ipc_imem->pcie) && !ipc_imem->boot_sleep_queued) {
++			int slot;
++
++			slot = ipc_imem_msg_send_device_sleep(ipc_imem,
++							      IPC_HOST_SLEEP_ENTER_SLEEP);
++			if (slot < 0)
++				dev_warn(ipc_imem->dev, "Cannot queue boot sleep: %d\n", slot);
++			else
++				ipc_imem->boot_sleep_queued = true;
++		}
+ 		complete(&ipc_imem->ipc_devlink->devlink_sio.channel->ul_sem);
+ 	}
+ 
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem.h b/drivers/net/wwan/iosm/iosm_ipc_imem.h
+index b97cedfd509d8512d589bf24657da50c7e463a74..88852cff893b8231f683b4854976ad49c7715e8e 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem.h
+@@ -319,6 +319,7 @@ enum ipc_phase {
+  * @pci_device_id:		Device ID
+  * @cp_version:			CP version
+  * @device_sleep:		Device sleep state
++ * @boot_sleep_queued:		Device sleep was enabled during boot
+  * @run_state_worker:		Pointer to worker component for device
+  *				setup operations to be called when modem
+  *				reaches RUN state
+@@ -365,6 +366,7 @@ struct iosm_imem {
+ 	u16 pci_device_id;
+ 	int cp_version;
+ 	int device_sleep;
++	bool boot_sleep_queued;
+ 	struct work_struct run_state_worker;
+ 	u8 ev_irq_pending[IPC_IRQ_VECTORS];
+ 	unsigned long flag;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c b/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c
+index 109cf89304888bc15e045536daca29979bc8a8f2..2eba5c3262427db6e3224531e833a2f67363f8cb 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_imem_ops.c
+@@ -80,7 +80,9 @@ int ipc_imem_sys_wwan_transmit(struct iosm_imem *ipc_imem,
+ int ipc_imem_wwan_channel_init(struct iosm_imem *ipc_imem,
+ 			       enum ipc_mux_protocol mux_type)
+ {
++	u32 channel_id = ipc_imem->nr_of_channels;
+ 	struct ipc_chnl_cfg chnl_cfg = { 0 };
++	int ret;
+ 
+ 	ipc_imem->cp_version = ipc_mmio_get_cp_version(ipc_imem->mmio);
+ 
+@@ -90,7 +92,9 @@ int ipc_imem_wwan_channel_init(struct iosm_imem *ipc_imem,
+ 		return -EIO;
+ 	}
+ 
+-	ipc_chnl_cfg_get(&chnl_cfg, ipc_imem->nr_of_channels);
++	ret = ipc_chnl_cfg_get(&chnl_cfg, channel_id);
++	if (ret)
++		return ret;
+ 
+ 	if (ipc_imem->mmio->mux_protocol == MUX_AGGREGATION &&
+ 	    ipc_imem->nr_of_channels == IPC_MEM_IP_CHL_ID_0) {
+@@ -101,10 +105,14 @@ int ipc_imem_wwan_channel_init(struct iosm_imem *ipc_imem,
+ 
+ 	ipc_imem_channel_init(ipc_imem, IPC_CTYPE_WWAN, chnl_cfg,
+ 			      IRQ_MOD_OFF);
++	if (ipc_imem->nr_of_channels == channel_id)
++		return -ENOSPC;
+ 
+ 	/* WWAN registration. */
+ 	ipc_imem->wwan = ipc_wwan_init(ipc_imem, ipc_imem->dev);
+ 	if (!ipc_imem->wwan) {
++		/* No netdev owns this channel. Reuse the slot on retry. */
++		ipc_imem->nr_of_channels = channel_id;
+ 		dev_err(ipc_imem->dev,
+ 			"failed to register the ipc_wwan interfaces");
+ 		return -ENOMEM;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_port.c b/drivers/net/wwan/iosm/iosm_ipc_port.c
+index 021349a78884f95c9c2888fa07fb3625d384089d..e8c62eaf0fc54980bda0417128fef852a285fe0c 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_port.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_port.c
+@@ -66,6 +66,13 @@ struct iosm_cdev *ipc_port_init(struct iosm_imem *ipc_imem,
+ 					       &ipc_wwan_ctrl_ops, NULL,
+ 					       ipc_port);
+ 
++	if (IS_ERR(ipc_port->iosm_port)) {
++		dev_err(ipc_port->dev, "Cannot register port %u: %pe\n",
++			chl_id, ipc_port->iosm_port);
++		kfree(ipc_port);
++		return NULL;
++	}
++
+ 	return ipc_port;
+ }
+ 

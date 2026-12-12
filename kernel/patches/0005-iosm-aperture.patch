@@ -1,0 +1,142 @@
+From 2a5e472d108d6bdb61837c31678502565f03ed17 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:30:06 +0300
+Subject: [PATCH 05/20] net: wwan: iosm: Advertise the XMM7480 DMA aperture at
+ IPC init
+
+The XMM7480 firmware checks host buffer addresses against an inclusive
+32 MiB range. Use the enforced DMA domain geometry for that range and
+refuse to start without a matching translated window. Clear the pipe
+assignment bitmap before publishing the shared IPC context.
+
+Keep the zero window on other modems. PCI matching for the new ID
+follows once the transport and boot path are in place.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_mmio.c b/drivers/net/wwan/iosm/iosm_ipc_mmio.c
+index d1fa52d4b148c72937aa820bb11a99d2068ba292..ef9e3dd72300939ddfff92c0b3f7ab3fde801b67 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_mmio.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_mmio.c
+@@ -7,6 +7,8 @@
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/io-64-nonatomic-lo-hi.h>
++#include <linux/iommu.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ 
+ #include "iosm_ipc_mmio.h"
+@@ -39,6 +41,9 @@
+ 
+ #define MMIO_OFFSET_END_ADDR 0x74
+ 
++/* XMM7480 pipe assignment bitmap, cleared for the default layout */
++#define MMIO_OFFSET_PIPE_MAP 0x7C
++
+ #define MMIO_OFFSET_CP_VERSION 0xF0
+ 
+ #define MMIO_OFFSET_CP_CAPABILITIES 0xF4
+@@ -80,6 +85,26 @@ void ipc_mmio_update_cp_capability(struct iosm_mmio *ipc_mmio)
+ 		(ver >= IOSM_CP_VERSION) && (cp_cap & UL_FLOW_CREDIT);
+ }
+ 
++/* Use the range enforced by the IOMMU, never widen it for the modem. */
++static int ipc_mmio_xmm7480_window(struct iosm_mmio *mmio)
++{
++	struct iommu_domain *domain = iommu_get_domain_for_dev(mmio->dev);
++	const struct iommu_domain_geometry *geometry;
++
++	if (!domain || !iommu_is_dma_domain(domain))
++		return -ENODEV;
++
++	geometry = &domain->geometry;
++	if (!geometry->force_aperture ||
++	    geometry->aperture_end < geometry->aperture_start ||
++	    geometry->aperture_end - geometry->aperture_start != SZ_32M - 1)
++		return -EINVAL;
++
++	mmio->ap_win_base = geometry->aperture_start;
++	mmio->ap_win_end = geometry->aperture_end;
++	return 0;
++}
++
+ struct iosm_mmio *ipc_mmio_init(void __iomem *mmio, struct device *dev)
+ {
+ 	struct iosm_mmio *ipc_mmio = kzalloc_obj(*ipc_mmio);
+@@ -91,6 +116,12 @@ struct iosm_mmio *ipc_mmio_init(void __iomem *mmio, struct device *dev)
+ 
+ 	ipc_mmio->dev = dev;
+ 
++	if (to_pci_dev(dev)->device == INTEL_CP_DEVICE_7480_ID &&
++	    ipc_mmio_xmm7480_window(ipc_mmio)) {
++		dev_err(dev, "XMM7480 requires a translated 32 MiB DMA window\n");
++		goto init_fail;
++	}
++
+ 	ipc_mmio->base = mmio;
+ 
+ 	ipc_mmio->offset.exec_stage = MMIO_OFFSET_EXECUTION_STAGE;
+@@ -194,8 +225,13 @@ void ipc_mmio_config(struct iosm_mmio *ipc_mmio)
+ 	 * 0x64). An unaligned 64-bit store to device memory causes an
+ 	 * alignment fault on arm64, so write two 32-bit halves, low first.
+ 	 */
+-	lo_hi_writeq(0, ipc_mmio->base + ipc_mmio->offset.ap_win_base);
+-	lo_hi_writeq(0, ipc_mmio->base + ipc_mmio->offset.ap_win_end);
++	lo_hi_writeq(ipc_mmio->ap_win_base,
++		     ipc_mmio->base + ipc_mmio->offset.ap_win_base);
++	lo_hi_writeq(ipc_mmio->ap_win_end,
++		     ipc_mmio->base + ipc_mmio->offset.ap_win_end);
++
++	if (to_pci_dev(ipc_mmio->dev)->device == INTEL_CP_DEVICE_7480_ID)
++		lo_hi_writeq(0, ipc_mmio->base + MMIO_OFFSET_PIPE_MAP);
+ 
+ 	lo_hi_writeq(ipc_mmio->context_info_addr,
+ 		     ipc_mmio->base + ipc_mmio->offset.context_info);
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_mmio.h b/drivers/net/wwan/iosm/iosm_ipc_mmio.h
+index 193d7ba2478ae6d415dc6064ca50ad3b6f64261b..277834f3d79270f09d73d4d3231401f2aad63968 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_mmio.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_mmio.h
+@@ -70,6 +70,8 @@ struct mmio_offset {
+  * @dev:		Pointer to device structure
+  * @offset:		Start offset
+  * @context_info_addr:	Physical base address of context info structure
++ * @ap_win_base:	First DMA address accessible to the modem
++ * @ap_win_end:		Last DMA address accessible to the modem
+  * @chip_info_version:	Version of chip info structure
+  * @chip_info_size:	Size of chip info structure
+  * @mux_protocol:	mux protocol
+@@ -82,6 +84,8 @@ struct iosm_mmio {
+ 	struct device *dev;
+ 	struct mmio_offset offset;
+ 	phys_addr_t context_info_addr;
++	u64 ap_win_base;
++	u64 ap_win_end;
+ 	unsigned int chip_info_version;
+ 	unsigned int chip_info_size;
+ 	u32 mux_protocol;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_pcie.h b/drivers/net/wwan/iosm/iosm_ipc_pcie.h
+index 844cf1fed9945105847ce9fa9711368ca8746067..ee44130afa7aba5d7a1e39edeeed4e9c2d5a033d 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_pcie.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_pcie.h
+@@ -15,6 +15,7 @@
+ /* Device ID */
+ #define INTEL_CP_DEVICE_7560_ID 0x7560
+ #define INTEL_CP_DEVICE_7360_ID 0x7360
++#define INTEL_CP_DEVICE_7480_ID 0x7480
+ 
+ /* Define for BAR area usage */
+ #define IPC_DOORBELL_BAR0 0
+@@ -77,6 +78,11 @@ struct iosm_pcie {
+ 	enum ipc_pcie_sleep_state d3l2_support;
+ };
+ 
++static inline bool ipc_pcie_is_xmm7480(const struct iosm_pcie *pcie)
++{
++	return pcie->pci->device == INTEL_CP_DEVICE_7480_ID;
++}
++
+ /**
+  * struct ipc_skb_cb - Struct definition of the socket buffer which is mapped to
+  *		       the cb field of sbk

@@ -1,0 +1,78 @@
+From c9537cdf7b6f835e285d9749a229b1bf6d8911c0 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 18:09:39 +0300
+Subject: [PATCH 20/20] arm64: defconfig: Enable IOSM and IPsec in Orchard
+ kernels
+
+Build CONFIG_IOSM=m for the XMM7480 modem, keeping the transport out
+of the image on boards without this device. Enable CONFIG_XFRM_USER
+and CONFIG_XFRM_INTERFACE so userspace can install IPsec policies and
+isolate the IMS paths. CONFIG_XFRM_STATISTICS provides error counters
+and a way to detect IPsec support at runtime.
+
+Enable CONFIG_INET_ESP and CONFIG_INET6_ESP for the IPv4 Wi-Fi Calling
+tunnel and IPv6 IMS security associations. Keep the 4K and 16K arm64
+configurations in sync.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/arch/arm64/configs/orchard_apple16k_defconfig b/arch/arm64/configs/orchard_apple16k_defconfig
+index 9529b745beab2621aec9f8bb44978ba6120e4f9c..ea9b5f493f4c38b130cf5830fdcb607620ee724a 100644
+--- a/arch/arm64/configs/orchard_apple16k_defconfig
++++ b/arch/arm64/configs/orchard_apple16k_defconfig
+@@ -141,10 +141,15 @@ CONFIG_CMA=y
+ CONFIG_NET=y
+ CONFIG_PACKET=y
+ CONFIG_UNIX=y
++CONFIG_XFRM_USER=y
++CONFIG_XFRM_INTERFACE=y
++CONFIG_XFRM_STATISTICS=y
+ CONFIG_INET=y
+ CONFIG_IP_MULTICAST=y
+ CONFIG_IP_ADVANCED_ROUTER=y
+ CONFIG_IP_MULTIPLE_TABLES=y
++CONFIG_INET_ESP=y
++CONFIG_INET6_ESP=y
+ CONFIG_IPV6_SIT=y
+ CONFIG_IPV6_MULTIPLE_TABLES=y
+ CONFIG_NETWORK_SECMARK=y
+@@ -262,6 +267,7 @@ CONFIG_BRCMFMAC=m
+ CONFIG_BRCMFMAC_PCIE=y
+ CONFIG_WWAN=y
+ CONFIG_MHI_WWAN_CTRL=m
++CONFIG_IOSM=m
+ CONFIG_INPUT_EVDEV=y
+ # CONFIG_KEYBOARD_ATKBD is not set
+ CONFIG_KEYBOARD_GPIO=y
+diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
+index 3d99cfd940f80775c2dead28c74648b9a92ebf9e..c5ee2a8bb859df6e05a449f37731d332e077c94c 100644
+--- a/arch/arm64/configs/orchard_apple4k_defconfig
++++ b/arch/arm64/configs/orchard_apple4k_defconfig
+@@ -137,6 +137,9 @@ CONFIG_CMA=y
+ CONFIG_NET=y
+ CONFIG_PACKET=y
+ CONFIG_UNIX=y
++CONFIG_XFRM_USER=y
++CONFIG_XFRM_INTERFACE=y
++CONFIG_XFRM_STATISTICS=y
+ CONFIG_INET=y
+ CONFIG_TCP_CONG_ADVANCED=y
+ CONFIG_TCP_CONG_BBR=y
+@@ -146,6 +149,8 @@ CONFIG_NET_SCH_FQ=y
+ CONFIG_IP_MULTICAST=y
+ CONFIG_IP_ADVANCED_ROUTER=y
+ CONFIG_IP_MULTIPLE_TABLES=y
++CONFIG_INET_ESP=y
++CONFIG_INET6_ESP=y
+ CONFIG_IPV6_SIT=y
+ CONFIG_IPV6_MULTIPLE_TABLES=y
+ CONFIG_NETWORK_SECMARK=y
+@@ -256,6 +261,7 @@ CONFIG_BRCMFMAC=m
+ CONFIG_BRCMFMAC_USB=y
+ CONFIG_BRCMFMAC_PCIE=y
+ CONFIG_WWAN=y
++CONFIG_IOSM=m
+ CONFIG_INPUT_EVDEV=y
+ # CONFIG_KEYBOARD_ATKBD is not set
+ CONFIG_KEYBOARD_GPIO=y

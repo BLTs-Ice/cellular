@@ -1,0 +1,146 @@
+From 3fdb130b823613e0b6e61b3ffa4fbec2d7063889 Mon Sep 17 00:00:00 2001
+From: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:32:54 +0300
+Subject: [PATCH 07/20] net: wwan: iosm: Handle XMM7480 ADAM session flow
+ control
+
+Request unpadded MUX Lite datagrams on the XMM7480. Honor the initial
+stop bit returned at session open and treat any nonzero ADAM flow mask
+as a session stop. Other modems retain their existing mask semantics.
+
+Check the length of each datagram and the command payload before
+decoding it. Short control messages can carry just one union member.
+
+Assisted-by: LLM
+Signed-off-by: BLT <35043067+BLTs-Ice@users.noreply.github.com>
+
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_mux.c b/drivers/net/wwan/iosm/iosm_ipc_mux.c
+index 17c09221f0dd7e9b6c7b23be12ebae2b4e6babd9..55f8a1e80065f66a1704448b4d0c82f34a3f83fb 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_mux.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_mux.c
+@@ -62,7 +62,9 @@ ipc_mux_session_open_send(struct iosm_mux *ipc_mux, int if_id)
+ 	param.open_session.flow_ctrl = 0;
+ 	param.open_session.ipv4v6_hints = 0;
+ 	param.open_session.reserved2 = 0;
+-	param.open_session.dl_head_pad_len = cpu_to_le32(IPC_MEM_DL_ETH_OFFSET);
++	/* ADAM datagrams follow the header with no Ethernet headroom. */
++	param.open_session.dl_head_pad_len =
++		cpu_to_le32(ipc_mux_is_adam(ipc_mux) ? 0 : IPC_MEM_DL_ETH_OFFSET);
+ 
+ 	/* Finish and transfer ACB. The user thread is suspended.
+ 	 * It is a blocking function call, until CP responds or timeout.
+@@ -93,6 +95,7 @@ static bool ipc_mux_session_open(struct iosm_mux *ipc_mux,
+ 				 struct mux_session_open *session_open)
+ {
+ 	struct mux_cmd_open_session_resp *open_session_resp;
++	bool stopped;
+ 	int if_id;
+ 
+ 	/* Search for a free session interface id. */
+@@ -124,8 +127,9 @@ static bool ipc_mux_session_open(struct iosm_mux *ipc_mux,
+ 	ipc_mux->session[if_id].flow_ctl_en_cnt = 0;
+ 	ipc_mux->session[if_id].flow_ctl_dis_cnt = 0;
+ 	ipc_mux->session[if_id].ul_flow_credits = 0;
+-	ipc_mux->session[if_id].net_tx_stop = false;
+-	ipc_mux->session[if_id].flow_ctl_mask = 0;
++	stopped = ipc_mux_is_adam(ipc_mux) && (open_session_resp->flow_ctrl & BIT(0));
++	ipc_mux->session[if_id].net_tx_stop = stopped;
++	ipc_mux->session[if_id].flow_ctl_mask = stopped ? U32_MAX : 0;
+ 
+ 	/* Save and return the assigned if id. */
+ 	session_open->if_id = cpu_to_le32(if_id);
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_mux.h b/drivers/net/wwan/iosm/iosm_ipc_mux.h
+index db5f1f9ebf26b3dfbfb7e985a23e935ac074f776..c0045c1e2da811a99ba1a60da26ecc82bfb13d8b 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_mux.h
++++ b/drivers/net/wwan/iosm/iosm_ipc_mux.h
+@@ -374,6 +374,11 @@ struct iosm_mux {
+ 	   adb_prep_ongoing;
+ } __packed;
+ 
++static inline bool ipc_mux_is_adam(const struct iosm_mux *mux)
++{
++	return mux->protocol == MUX_LITE && ipc_pcie_is_xmm7480(mux->pcie);
++}
++
+ /* MUX configuration structure */
+ struct ipc_mux_config {
+ 	enum ipc_mux_protocol protocol;
+diff --git a/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c b/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c
+index 22875eb0b3ca1e822e57db392716ad1175782cf4..da359ff1fdaad244cdba52204892cad4042a63f2 100644
+--- a/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c
++++ b/drivers/net/wwan/iosm/iosm_ipc_mux_codec.c
+@@ -235,6 +235,7 @@ static int ipc_mux_dl_cmds_decode_process(struct iosm_mux *ipc_mux,
+ {
+ 	struct mux_session *session;
+ 	struct hrtimer *adb_timer;
++	bool stopped;
+ 
+ 	dev_dbg(ipc_mux->dev, "if_id[%d]: dlcmds decode process %d",
+ 		if_id, le32_to_cpu(command_type));
+@@ -252,7 +253,17 @@ static int ipc_mux_dl_cmds_decode_process(struct iosm_mux *ipc_mux,
+ 		session = &ipc_mux->session[if_id];
+ 		adb_timer = &ipc_mux->imem->adb_timer;
+ 
+-		if (param->flow_ctl.mask == cpu_to_le32(0xFFFFFFFF)) {
++		if (ipc_mux_is_adam(ipc_mux)) {
++			if (cmd_len != cpu_to_le16(size))
++				return -EINVAL;
++
++			/* ADAM treats any nonzero mask as a session-wide stop. */
++			stopped = param->flow_ctl.mask != 0;
++		} else {
++			stopped = param->flow_ctl.mask == cpu_to_le32(U32_MAX);
++		}
++
++		if (stopped) {
+ 			/* Backward Compatibility */
+ 			if (cmd_len == cpu_to_le16(size))
+ 				session->flow_ctl_mask =
+@@ -315,10 +326,26 @@ static int ipc_mux_dl_cmds_decode_process(struct iosm_mux *ipc_mux,
+ /* Decode and Send appropriate response to a command block. */
+ static void ipc_mux_dl_cmd_decode(struct iosm_mux *ipc_mux, struct sk_buff *skb)
+ {
+-	struct mux_lite_cmdh *cmdh = (struct mux_lite_cmdh *)skb->data;
+-	__le32 trans_id = cmdh->transaction_id;
++	const size_t header_len = offsetof(struct mux_lite_cmdh, param);
++	struct mux_lite_cmdh cmd = {};
++	struct mux_lite_cmdh *cmdh = &cmd;
++	__le32 trans_id;
+ 	int size;
+ 
++	if (skb->len < header_len)
++		return;
++
++	/* Short commands carry only the active member of the union. */
++	memcpy(cmdh, skb->data, min_t(size_t, skb->len, sizeof(cmd)));
++	size = le16_to_cpu(cmdh->cmd_len);
++	if (size < header_len || size > skb->len)
++		return;
++	if (cmdh->command_type == cpu_to_le32(MUX_CMD_OPEN_SESSION_RESP) &&
++	    size < header_len + sizeof(cmdh->param.open_session_resp))
++		return;
++
++	trans_id = cmdh->transaction_id;
++
+ 	if (ipc_mux_dl_cmdresps_decode_process(ipc_mux, cmdh->param,
+ 					       cmdh->command_type, cmdh->if_id,
+ 					       cmdh->transaction_id)) {
+@@ -438,6 +465,9 @@ static void ipc_mux_dl_adgh_decode(struct iosm_mux *ipc_mux,
+ 	int rc = 0;
+ 	u8 if_id;
+ 
++	if (skb->len < sizeof(*adgh))
++		return;
++
+ 	adgh = (struct mux_adgh *)block;
+ 
+ 	if (adgh->signature != cpu_to_le32(IOSM_AGGR_MUX_SIG_ADGH)) {
+@@ -473,6 +503,8 @@ static void ipc_mux_dl_adgh_decode(struct iosm_mux *ipc_mux,
+ 
+ 	if_id += ipc_mux->wwan_q_offset;
+ 	adgh_len = le16_to_cpu(adgh->length);
++	if (adgh_len <= packet_offset || adgh_len > skb->len)
++		return;
+ 
+ 	/* Pass the packet to the netif layer */
+ 	rc = ipc_mux_net_receive(ipc_mux, if_id, wwan, packet_offset,
