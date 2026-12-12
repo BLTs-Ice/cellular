@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Build an unsigned, disabled Arch Linux ARM package from the checked-out commit.
+set -euo pipefail
+umask 022
+top=$(cd "$(dirname "$0")/.." && pwd)
+cd "$top"
+[[ ${EUID} != 0 ]] || { echo "Run as an unprivileged build user." >&2; exit 2; }
+[[ $(uname -m) == aarch64 ]] || { echo "This package targets native Arch Linux ARM (aarch64)." >&2; exit 2; }
+for tool in git makepkg bsdtar sha256sum tar; do command -v "$tool" >/dev/null; done
+git diff --quiet HEAD -- || { echo 'Commit tracked changes before packaging a revision.' >&2; exit 1; }
+rev=$(git rev-parse --verify HEAD)
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$rev")
+export SOURCE_DATE_EPOCH
+version="0.r$SOURCE_DATE_EPOCH.g${rev:0:12}"
+work=$(mktemp -d "${TMPDIR:-/tmp}/cellular-package.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+git archive --format=tar --prefix=cellular/ "$rev" >"$work/cellular.tar"
+
+# Take only the named public sources, never a caller's entire downloads folder.
+if [[ ! -d sources/phone/voice ]]; then
+  echo 'Fetch the public build inputs first with tools/fetch-sources.' >&2
+  exit 1
+fi
+(cd sources && sha256sum --quiet -c ../packaging/sources.sha256)
+(cd sources/phone/voice && sha256sum --quiet -c ../../../packaging/voice.sha256)
+(
+  awk '{print $2}' packaging/sources.sha256
+  awk '{print "phone/voice/" $2}' packaging/voice.sha256
+) | LC_ALL=C sort >"$work/sources.list"
+while read -r item; do
+  [[ -f sources/$item && ! -L sources/$item ]] || exit 1
+done < "$work/sources.list"
+tar -C sources --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 \
+  --transform='s,^,inputs/,' --verbatim-files-from --no-recursion -cf "$work/inputs.tar" -T "$work/sources.list"
+
+hash_file() { sha256sum "$1" | cut -d' ' -f1; }
+sed -e "s/@VERSION@/$version/" \
+    -e "s/@CELLULAR_SHA@/$(hash_file "$work/cellular.tar")/" \
+    -e "s/@INPUTS_SHA@/$(hash_file "$work/inputs.tar")/" \
+    packaging/arch/PKGBUILD.in >"$work/PKGBUILD"
+(
+  cd "$work"
+  export PKGDEST="$work" SRCDEST="$work" BUILDDIR="$work" PKGEXT=.pkg.tar.zst
+  timeout -k 5 900 makepkg --clean --nosign --noconfirm --check
+)
+shopt -s nullglob
+packages=("$work"/cellular-xmm7480-*.pkg.tar.*)
+[[ ${#packages[@]} == 1 ]] || { echo 'Expected one package in the build directory.' >&2; exit 1; }
+package=${packages[0]}
+mkdir "$work/extracted"
+bsdtar -xf "$package" -C "$work/extracted"
+tools/check-stage "$work/extracted"
+dir="$top/out/packages"
+mkdir -p "$dir"
+install -m644 "$package" "$dir/"
+cd "$dir"
+sha256sum "$(basename "$package")" >"$(basename "$package").sha256"
+printf 'Verified package %s/%s\n' "$dir" "$(basename "$package")"

@@ -2,14 +2,23 @@
 
 [![Check the cellular provider](https://github.com/BLTs-Ice/cellular/actions/workflows/check.yml/badge.svg)](https://github.com/BLTs-Ice/cellular/actions/workflows/check.yml)
 
-Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling for the [Phone Suite](https://github.com/BLTs-Ice/phone-suite).
+Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling.
 
 **The public driver has reached the ROM port on an iPhone 8 Plus.** The modem appeared on PCIe and ALSA registered both directions of the baseband audio device. Signed modem startup and carrier service through the new WWAN interfaces remain unverified. Emergency calling is unsupported. Keep a working phone available.
+
+## Recommended
+
+Use [**Phone Suite**](https://github.com/BLTs-Ice/phone-suite) for the Omarchy A interface. It bundles [Phone](https://github.com/BLTs-Ice/phone), [Contacts](https://github.com/BLTs-Ice/contacts), [Messages](https://github.com/BLTs-Ice/messages) and the [Mobile Data](https://github.com/BLTs-Ice/mobile-data) panel. The Phone agent connects calls and SMS to the modem service. The panel reads signal strength and controls the available network features.
+
+The suite and Cellular ship separately. You can build and test this provider without installing the suite.
+
+## Getting started
 
 | Start here | Contents |
 | --- | --- |
 | [Kernel driver](kernel/README.md) | 20 patches, the pinned Linux source tree and replay instructions |
 | [Userspace build](#build-and-test-without-a-phone) | One checkout, native build and offline tests |
+| [Arch Linux ARM package](#arch-linux-arm-package) | Build and inspect a disabled service for aarch64 |
 | [Integration guide](docs/integration.md) | Local device inputs, capabilities, diagnostics and commands |
 | [Validation record](docs/validation.md) | Hardware evidence, field results and open tests |
 
@@ -48,17 +57,31 @@ To assemble an image overlay, choose a new staging directory.
 ```sh
 stage=$(mktemp -d)
 tools/stage "$stage"
-(cd "$stage/usr/lib/cellular" && sha256sum -c SHA256SUMS)
+tools/check-stage "$stage"
 ```
 
 The overlay includes a systemd unit, client and runtime files. It leaves activation off. Read the [integration guide](docs/integration.md) before packaging anything for a device.
+
+## Arch Linux ARM package
+
+Run the following in a clean Git checkout as a regular user on an aarch64 Arch Linux ARM system. Install `base-devel` and the dependencies listed in the [package recipe](packaging/arch/PKGBUILD.in) first.
+
+```sh
+tools/fetch-sources
+JOBS=4 tools/package
+(cd out/packages && sha256sum -c *.sha256)
+```
+
+The package tool uses the current commit and the verified source files. It builds with `makepkg`, runs the tests and checks an extracted copy of the final archive. The unsigned `cellular-xmm7480` package and its checksum are in `out/packages/`. You can inspect the package with `pacman -Qip`. No installation, network registration or kernel change occurs.
+
+The target still needs a compatible kernel, matching userspace libraries and its own private modem inputs. The service stays disabled until the owner provisions it. Existing experimental installations may already provide the same CLI or unit. Resolve package ownership before installing.
 
 ## Architecture
 
 - [Board identification](providers/xmm7480/board.py) matches the device-tree compatible string and PCI vendor and device IDs. Each [board profile](devices) declares capabilities and the carrier bundle family.
 - [The XMM7480 provider](providers/xmm7480) handles WWAN boot, ARI, registration, packet service, SMS and circuit-switched call control.
 - [The IMS owner](d211ims) manages LTE and Wi-Fi registration, renewal, policy, SIP dialogs and call transfer. [Native components](native) provide media and SIM-backed authentication. The SIM stays on the device.
-- [Phone](https://github.com/BLTs-Ice/phone), [Contacts](https://github.com/BLTs-Ice/contacts), [Messages](https://github.com/BLTs-Ice/messages) and [Mobile Data](https://github.com/BLTs-Ice/mobile-data) ship separately. A board with another modem needs a provider for its own endpoints. Reuse the frontend protocol and publish only the features that provider supports.
+- A board with another modem needs a provider for its own endpoints. Reuse the [Phone protocol](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md) and publish only the features that provider supports.
 
 ## Sources and licensing
 

@@ -26,6 +26,11 @@ does not create the marker or provision the modem.
 
 ## Local device inputs
 
+At a cold boot the service waits for a saved mobile data preference or an
+explicit `cellular data on` before starting a modem that is still in ROM.
+Turning data on can incur carrier charges. A running service alone does
+not guarantee network registration, calls or SMS.
+
 The provider expects a previously provisioned device. Use only authorized
 inputs from that specific phone. Never commit or distribute them. The
 service does not issue tickets, retrieve activation material, unlock a SIM

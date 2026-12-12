@@ -7,24 +7,24 @@ if [[ ! -f out/voice/libd211ims.so ]]; then
   exit 1
 fi
 export PYTHONDONTWRITEBYTECODE=1
+for script in tools/{check-stage,package,build,fetch-sources} packaging/arch/PKGBUILD.in; do
+  bash -n "$script"
+done
 timeout -k 3 10 tools/check-kernel
 timeout -k 5 90 python3 -m unittest discover -s tests
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 tools/stage "$tmp"
+tools/check-stage "$tmp"
+mkdir -p "$tmp/etc/cellular"
+ln -s absent "$tmp/etc/cellular/enabled"
+if tools/check-stage "$tmp" >"$tmp/activation" 2>&1; then
+  echo 'The stage check accepted an activation marker.' >&2
+  exit 1
+fi
+grep -q 'Refusing a provisioned system' "$tmp/activation"
+unlink "$tmp/etc/cellular/enabled"
 cd "$tmp/usr/lib/cellular"
-sha256sum --quiet -c SHA256SUMS
-test -x ../../bin/cellular
-test -x ../../local/bin/cellular
-timeout -k 2 5 ../../bin/cellular --help | grep -q 'cellular doctor'
-timeout -k 2 5 ../../local/bin/cellular doctor | python3 -IBS -c '
-import json, sys
-snapshot = json.load(sys.stdin)
-assert snapshot["port"] in ("rom", "runtime", "unavailable")
-assert type(snapshot["iosm"]) is bool'
-test -s ../systemd/system/d211-cellular.service
-test ! -e "$tmp/etc/cellular/enabled"
-timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check
 printf '%s\n' '# fixture' >> providers/xmm7480/telephony.py
 if timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check >"$tmp/result" 2>&1; then
   echo 'Missing integrity check' >&2

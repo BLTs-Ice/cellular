@@ -39,7 +39,8 @@ def stage(dest):
     licenses = dest/"usr/share/licenses/cellular"
     for name in ("LICENSE", "LICENSE.ike", "LICENSE.phone", "out/voice/COPYING",
                  "out/voice/COPYING.amrwb", "out/voice/NOTICE.amrwb", "out/voice/imsd.commit",
-                 "out/ike/COPYING", "out/ike/vici/LICENSE", "packaging/sources.sha256"):
+                 "out/ike/COPYING", "out/ike/vici/LICENSE", "packaging/sources.sha256",
+                 "packaging/voice.sha256"):
         copy(TOP/name, licenses/name)
     copy(TOP/"tools/cellular", dest/"usr/bin/cellular", 0o755)
     alias = dest/"usr/local/bin/cellular"

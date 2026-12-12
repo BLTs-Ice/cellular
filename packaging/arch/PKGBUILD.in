@@ -1,0 +1,33 @@
+# Local, offline Arch Linux ARM package. tools/package supplies the two archives.
+pkgname=cellular-xmm7480
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Experimental XMM7480 WWAN and IMS service for Intel A11 iPhones'
+arch=('aarch64')
+url='https://github.com/BLTs-Ice/cellular'
+license=('GPL-3.0-only' 'GPL-2.0-or-later' 'Apache-2.0' 'MIT')
+depends=('abseil-cpp' 'ca-certificates' 'coreutils' 'curl' 'gcc-libs' 'glibc'
+         'iproute2' 'kmod' 'libpulse' 'networkmanager' 'opencore-amr'
+         'openssl' 'python' 'systemd' 'systemd-libs' 'webrtc-audio-processing-1')
+makedepends=('bzip2' 'file' 'git' 'gnupg' 'pkgconf')
+checkdepends=('fakeroot')
+optdepends=('pipewire-pulse: PulseAudio-compatible session for voice calls')
+# Stripping after tools/stage would invalidate the installed integrity manifest.
+options=('!strip' '!debug' '!lto')
+source=('cellular.tar' 'inputs.tar')
+sha256sums=('@CELLULAR_SHA@' '@INPUTS_SHA@')
+
+build() {
+    cd "$srcdir/cellular"
+    tools/build "$srcdir/inputs/phone/voice" "$srcdir/inputs"
+}
+
+check() {
+    cd "$srcdir/cellular"
+    tools/check
+}
+
+package() {
+    cd "$srcdir/cellular"
+    tools/stage "$pkgdir"
+}

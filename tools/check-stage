@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Smoke-test an extracted staging tree. Never start the daemon or load IOSM.
+set -euo pipefail
+test "$#" = 1 || { echo "Usage: tools/check-stage STAGING_ROOT" >&2; exit 2; }
+root=$(realpath "$1")
+[[ $root != / ]] || { echo 'Choose an extracted package directory.' >&2; exit 2; }
+for entry in etc/cellular/enabled var/lib/d211-cellular; do
+  if [[ -e "$root/$entry" || -L "$root/$entry" ]]; then
+    echo 'Refusing a provisioned system. Check a clean staging tree.' >&2
+    exit 1
+  fi
+done
+cd "$root/usr/lib/cellular"
+sha256sum --quiet -c SHA256SUMS
+test -x ../../bin/cellular
+test "$(readlink ../../local/bin/cellular)" = ../../bin/cellular
+test -x ../../local/bin/cellular
+test -s ../systemd/system/d211-cellular.service
+test -s ../../share/licenses/cellular/LICENSE
+test -s ../../share/licenses/cellular/packaging/voice.sha256
+for condition in /etc/cellular/enabled /var/lib/d211-cellular/activation-ticket.der \
+    /var/lib/d211-cellular/firmware/ios/bbticket.der; do
+  grep -Fxq "ConditionPathExists=$condition" ../systemd/system/d211-cellular.service
+done
+timeout -k 2 5 ../../bin/cellular --help | grep -q 'cellular doctor'
+timeout -k 2 5 ../../local/bin/cellular doctor | python3 -IBS -c '
+import json, sys
+snapshot = json.load(sys.stdin)
+assert snapshot["port"] in ("rom", "runtime", "unavailable")
+assert type(snapshot["iosm"]) is bool'
+timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check
+timeout -k 2 8 out/voice/d211-ims-media --selftest
+timeout -k 2 8 python3 -IBS - <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd()))
+from d211ims import registration, epdg
+registration.load_library()
+epdg.vici_api()
+print("Staged IMS and VICI modules loaded.")
+PY
+echo "Verified $(wc -l < SHA256SUMS) runtime files. Activation is disabled."
