@@ -63,6 +63,19 @@ class SmsTest(unittest.TestCase):
         self.assertEqual(self.service.sms_acks, [])
         self.assertIn("store=error", log)
 
+    def test_failed_group_access_leaves_message_unacknowledged(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(h.pwd, "getpwnam") as user, \
+                patch.object(t.os, "fchown"), patch.object(t.os, "fchmod", side_effect=PermissionError), \
+                patch.object(self.service, "emit") as emit:
+            user.return_value.pw_gid = self.spool.parent.stat().st_gid
+            self.service.sms_incoming(incoming_fields())
+        emit.assert_not_called()
+        self.assertEqual(self.service.sms_acks, [])
+        self.assertEqual(list(self.spool.iterdir()), [])
+        self.assertIn("store=error", out.getvalue())
+        self.assertNotIn(TEXT, out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

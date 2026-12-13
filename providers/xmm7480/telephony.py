@@ -421,23 +421,30 @@ def spool_write(directory, record, group_id=None):
     The modem is only acknowledged after this returns, so a message is never
     lost between the network and the user's store."""
     directory = Path(directory)
-    directory.mkdir(mode=0o750, parents=True, exist_ok=True)
-    if group_id is not None and directory.stat().st_gid != group_id:
-        # The user's agent lists the directory to import and remove messages.
-        os.chown(directory, -1, group_id)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if group_id is not None:
+        # The service uses UMask=0077. Grant the phone agent read access
+        # explicitly, even when the directory already has its group.
+        if directory.stat().st_gid != group_id:
+            os.chown(directory, -1, group_id)
         os.chmod(directory, 0o750)
     name = f"{time.time_ns()}.json"
     tmp = directory / f".{name}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    data = json.dumps(record, ensure_ascii=False, sort_keys=True).encode()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, json.dumps(record, ensure_ascii=False, sort_keys=True).encode())
-        os.fsync(fd)
-        if group_id is not None:
-            os.fchown(fd, 0, group_id)
-    finally:
-        os.close(fd)
-    final = directory / name
-    os.rename(tmp, final)
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            if group_id is not None:
+                os.fchown(fd, 0, group_id)
+                os.fchmod(fd, 0o640)
+            os.fsync(fd)
+        final = directory / name
+        os.rename(tmp, final)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     dfd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(dfd)

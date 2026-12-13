@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import sys
 
@@ -172,15 +173,41 @@ class SpoolTest(unittest.TestCase):
     def test_atomic_json_file(self):
         with tempfile.TemporaryDirectory() as d:
             path = t.spool_write(os.path.join(d, "incoming"), t.raw_record("sms", {5: b"\x01\x02"}))
-            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o640")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
             record = json.loads(path.read_text())
             self.assertEqual(record["fields"], {"5": "AQI="})
             self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
+    def test_agent_can_read_records_under_service_umask(self):
+        with tempfile.TemporaryDirectory() as d:
+            spool = Path(d) / "incoming"
+            mask = os.umask(0o077)
+            try:
+                for kind in ("sms", "report"):
+                    with self.subTest(kind=kind):
+                        if spool.exists():
+                            spool.chmod(0o700)
+                        with patch.object(t.os, "fchown") as fchown:
+                            path = t.spool_write(spool, {kind: {}}, Path(d).stat().st_gid)
+                        fchown.assert_called_once()
+                        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+                        self.assertEqual(spool.stat().st_mode & 0o777, 0o750)
+                        self.assertEqual(json.loads(path.read_text()), {kind: {}})
+            finally:
+                os.umask(mask)
+
+    def test_permission_failure_never_publishes_a_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            spool = Path(d) / "incoming"
+            with patch.object(t.os, "fchown"), patch.object(t.os, "fchmod", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    t.spool_write(spool, {"sms": {}}, Path(d).stat().st_gid)
+            self.assertEqual(list(spool.iterdir()), [])
+
     def test_existing_directory_gets_the_user_group(self):
         # A directory created by an earlier version was root:root 0750; the
         # user's agent could not list it.
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             spool = os.path.join(d, "incoming")
             os.mkdir(spool, 0o700)
