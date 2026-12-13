@@ -4,7 +4,7 @@
 
 Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling.
 
-**An Intel iPhone 8 Plus completed a [2 MiB HTTPS download over LTE](docs/d211-live.md) with the public driver.** The test verified signed modem startup, SIM registration and data over WWAN on one D211. Calls and SMS still need testing on this transport. Emergency calling is unsupported. Keep a working phone available.
+**An Intel iPhone 8 Plus registered on LTE, made circuit-switched calls and exchanged SMS over the public WWAN transport.** The [field tests](docs/validation.md#calls-and-sms-on-the-wwan-transport) distinguish modem reception from storage in the Messages client. VoLTE and Wi-Fi Calling were tested on the earlier prototype. Emergency calling is unsupported. Keep a working phone available.
 
 ## Recommended
 
@@ -28,7 +28,7 @@ The suite and Cellular ship separately. You can build and test this provider wit
 
 | Board | Model | Hardware profile | Evidence |
 | --- | --- | --- | --- |
-| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data and PCM enumeration on the public driver |
+| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data, 3G voice and modem-level SMS on the public driver |
 | [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
 | [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
 

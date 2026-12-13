@@ -7,13 +7,13 @@ Results below apply to the indicated board and transport.
 | --- | --- | --- |
 | PCI enumeration, AOP and Wi-Fi endpoint | Passed | Passed |
 | Privileged WWAN ROM port | Passed | Different boot transport |
-| Duplex baseband PCM | Listed by ALSA, streams closed | Audio exercised on calls |
+| Duplex baseband PCM | Playback and capture ran during an answered call | Audio exercised on calls |
 | Device-specific signed boot and XMMRPC | Passed with provider `e8b6d10` | Used the earlier transport |
 | LTE internet access | [2 MiB HTTPS download, HTTP 200](d211-live.md) | Passed |
 | 3G internet access | Registration observed, data transfer pending | Passed |
 | 2G internet access | Pending | Passed |
-| SMS submission and reception | Pending | Passed |
-| Circuit-switched voice | Pending | Passed |
+| SMS submission and reception | Delivery confirmed and reply decoded by the modem service. Inbox storage needs another test | Passed |
+| Circuit-switched voice | Three outgoing calls with LTE to 3G fallback | Passed |
 | Incoming and outgoing VoLTE | Pending | AMR-WB audio in both directions |
 | Incoming and outgoing Wi-Fi Calling | Pending | AMR-WB audio in both directions |
 | Wi-Fi to LTE during an answered call | Pending | Passed in both call directions |
@@ -49,6 +49,34 @@ completed signed startup and a SIM registration. The first sample reported
 3G. Every sample during the HTTPS transfer reported LTE. Data was turned off
 and the service stopped at the end of the run. The IMS capability probe
 checked prerequisites only. No call, microphone, SMS or IMS session was used.
+
+## Calls and SMS on the WWAN transport
+
+On 13 December 2026 an Intel iPhone 8 Plus booted a clean local Omarchy A
+image (`dev-20261213-100853`) built with Orchard
+[`4f0882af7c72`](https://github.com/OrchardLinux/orchard/commit/4f0882af7c72dd3fa1663efa7dfa93f05b9d6ecd),
+Linux [`46195d4b3d80`](https://github.com/OrchardLinux/linux/commit/46195d4b3d8024a002d2fa9230039f0ca5bdbcc8)
+and provider [`5a56c491f694`](https://github.com/BLTs-Ice/cellular/tree/5a56c491f694d0c3cecee804f40caf37038dc60a).
+The running kernel notes and installed kernel and device tree matched the
+local build. The owner supplied the signed modem inputs separately. Data
+activation took 12.74 seconds. Wi-Fi, VoLTE and Wi-Fi Calling stayed off.
+
+Three outgoing calls fell back to 3G, lasted about 22, 21 and 13 seconds
+and returned to LTE after hang-up. On the second call both 16 kHz stereo
+streams ran and the uplink sounded quiet. The tester confirmed improved
+microphone level on the third call with the internal source set to 300%
+in a separate WirePlumber configuration. The service reported internet
+access about 65 seconds after the return to LTE. A later 1 KiB HTTPS
+request bound to WWAN succeeded without cycling data.
+
+The other phone received a single SMS. The service logged a successful
+delivery report and decoded the incoming reply. The temporary client did
+not store the reply. Its isolated profile omitted the inbox path, and
+the service's restrictive umask left the files readable only by root.
+The updated writer grants the phone agent's group read access to new
+records. Local checks covered a new and an existing inbox and denied
+an unrelated user access. The fix still needs a device test with the
+inbox path configured. It leaves previously queued records untouched.
 
 ## Earlier prototype
 
