@@ -158,6 +158,11 @@ class BoardTests(unittest.TestCase):
         (self.path / "device").write_text("0x7560")
         self.assertIsNone(self.detect("apple,d211"))
 
+    def test_xr_cannot_start_the_a11_loader(self):
+        self.compatible.write_bytes(b"apple,n841\0apple,t8020\0")
+        (self.path / "device").write_text("0x7560")
+        self.assertIsNone(board.detect(self.compatible, self.path))
+
     def test_limited_modem(self):
         profile = {"networks": ["2g", "3g"], "voice_pcm": True, "ims": False}
         self.assertEqual(board.capabilities(profile, True),

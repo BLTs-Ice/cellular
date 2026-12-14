@@ -20,6 +20,24 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "providers" / "xmm7480
 import cellulard as cell
 
 class PolicyTests(TestCase):
+    def test_provider_paths_match_the_service_directories(self):
+        from d211ims import policy, epdg
+        run = Path("/run/cellular")
+        state = Path("/var/lib/cellular")
+        self.assertEqual(cell.SOCKET, run / "control.sock")
+        self.assertEqual(cell.STATUS, run / "status.json")
+        self.assertEqual(cell.LAUNCH_LOCK, run / "start.lock")
+        self.assertEqual(cell.cc.STATE, run / "pdp.json")
+        self.assertEqual(cell.cc.PENDING, run / "pdp-reconnect.json")
+        self.assertEqual(cell.PREFS, state / "settings.json")
+        self.assertEqual(policy.SETTINGS, state / "ims.json")
+        self.assertEqual(cell.SMS_SPOOL, state / "incoming-sms")
+        self.assertEqual(cell.cc.TICKET, cell.TICKET)
+        self.assertEqual(cell.TICKET, state / "activation-ticket.der")
+        self.assertEqual(cell.cc.firmware.DIRECTORY, state / "firmware")
+        self.assertEqual(epdg.PRIVATE, run / "ims/ike")
+        self.assertIn("unix://" + str(epdg.VICI), epdg.CONF)
+
     def test_production_worker_runs_unprivileged_with_session_sockets_only(self):
         with patch.object(media.os,"geteuid",return_value=0), \
                 patch.object(media.pwd,"getpwnam",return_value=SimpleNamespace(pw_uid=1000)):

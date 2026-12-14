@@ -16,6 +16,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 tools/stage "$tmp"
 tools/check-stage "$tmp"
+test ! -e "$tmp/usr/local"
+mkdir -p "$tmp/usr/local/bin"
+ln -s ../../bin/cellular "$tmp/usr/local/bin/cellular"
+if tools/check-stage "$tmp" >"$tmp/alias" 2>&1; then
+  echo 'The stage check accepted a file in /usr/local.' >&2
+  exit 1
+fi
+unlink "$tmp/usr/local/bin/cellular"
 mkdir -p "$tmp/etc/cellular"
 ln -s absent "$tmp/etc/cellular/enabled"
 if tools/check-stage "$tmp" >"$tmp/activation" 2>&1; then

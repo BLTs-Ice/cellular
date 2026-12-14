@@ -22,15 +22,15 @@ import firmware
 from netreg_attrib import registration_request
 
 DEVICE = str(board.RPC)
-STATE = Path("/run/d211-pdp.json")
-PENDING = Path("/run/d211-pdp-reconnect.json")
+STATE = Path("/run/cellular/pdp.json")
+PENDING = Path("/run/cellular/pdp-reconnect.json")
 APN = b"internet\0"
 REPLIES = {(1, 269): 525, (1, 271): 527, (11, 258): 514, (1, 18): 10,
            (7, 283): 539, (7, 280): 536, (3, 258): 514, (3, 259): 515, (3, 264): 520,
            (63, 263): 519, (63, 264): 520}
 # This phone's stored baseband activation ticket (iOS CommCenter
 # kPostponementTicket/ActivationTicket, DER). Device specific; root only.
-TICKET = Path("/var/lib/d211-cellular/activation-ticket.der")
+TICKET = Path("/var/lib/cellular/activation-ticket.der")
 # Settings iOS CommCenter sends at every baseband boot before network attach,
 # replayed byte for byte from this phone's iOS 16.7 boot log. None carries a
 # device identifier. (group, request, reply, [(tag, hex payload)]). IBI groups
@@ -373,7 +373,7 @@ def main():
     parser.add_argument("--reconnect", action="store_true", help="replace the saved internet PDP")
     args = parser.parse_args()
     if args.reconnect:
-        wrapper_lock = os.open("/run/d211-cellular-start.lock", os.O_CREAT | os.O_WRONLY, 0o600)
+        wrapper_lock = os.open("/run/cellular/start.lock", os.O_CREAT | os.O_WRONLY, 0o600)
         fcntl.flock(wrapper_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     fd = board.open_port(DEVICE)
     try:

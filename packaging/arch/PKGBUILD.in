@@ -1,8 +1,8 @@
 # Local, offline Arch Linux ARM package. tools/package supplies the two archives.
-pkgname=cellular-xmm7480
+pkgname=cellular-intel
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Experimental XMM7480 WWAN and IMS service for Intel A11 iPhones'
+pkgdesc='Experimental Intel cellular service for iPhones with an XMM7480 modem'
 arch=('aarch64')
 url='https://github.com/BLTs-Ice/cellular'
 license=('GPL-3.0-only' 'GPL-2.0-or-later' 'Apache-2.0' 'MIT')

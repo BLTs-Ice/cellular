@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IBS
-"""Control an installed XMM7480 provider.
+"""Control the Intel cellular service.
 
 Usage:
   cellular doctor
@@ -24,7 +24,7 @@ from pathlib import Path
 import socket
 import sys
 
-RUN = Path("/run/d211-cellular")
+RUN = Path("/run/cellular")
 LIMIT = 65536
 
 

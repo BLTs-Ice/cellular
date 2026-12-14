@@ -21,7 +21,7 @@ CGROUP = SYS / "fs/cgroup/system.slice"
 SUPPLY = SYS / "class/power_supply"
 CLOCK = os.sysconf("SC_CLK_TCK")
 PAGE = os.sysconf("SC_PAGE_SIZE") // 1024
-UNITS = {"cellular": "d211-cellular.service", "network": "NetworkManager.service"}
+UNITS = {"cellular": "cellular.service", "network": "NetworkManager.service"}
 GROUPS = ("quickshell", "labwc", *UNITS)
 
 

@@ -12,6 +12,17 @@ Use [**Phone Suite**](https://github.com/BLTs-Ice/phone-suite) for the Omarchy A
 
 The suite and Cellular ship separately. You can build and test this provider without installing the suite.
 
+## Installing the service
+
+The `cellular-intel` package provides `/usr/bin/cellular` and a disabled
+`cellular.service`. Its persistent state lives in `/var/lib/cellular` and the
+control socket in `/run/cellular`. See the [integration guide](docs/integration.md)
+for provisioning and upgrades from the pre-release package.
+
+The current provider supports the XMM7480. The iPhone XR (N841, XMM7560)
+has a [different firmware boot sequence](https://github.com/OrchardLinux/orchard/blob/main/docs/bring-up/n841.md#cellular).
+XR userspace support is pending.
+
 ## Getting started
 
 | Start here | Contents |
@@ -74,7 +85,7 @@ JOBS=4 tools/package
 (cd out/packages && sha256sum -c *.sha256)
 ```
 
-The package tool uses the current commit and the verified source files. It builds with `makepkg`, runs the tests and checks an extracted copy of the final archive. The unsigned `cellular-xmm7480` package and its checksum are in `out/packages/`. You can inspect the package with `pacman -Qip`. No installation, network registration or kernel change occurs.
+The package tool uses the current commit and the verified source files. It builds with `makepkg`, runs the tests and checks an extracted copy of the final archive. The unsigned `cellular-intel` package and its checksum are in `out/packages/`. You can inspect the package with `pacman -Qip`. No installation, network registration or kernel change occurs.
 
 The target still needs a compatible kernel, matching userspace libraries and its own private modem inputs. The service stays disabled until the owner provisions it. Existing experimental installations may already provide the same CLI or unit. Resolve package ownership before installing.
 

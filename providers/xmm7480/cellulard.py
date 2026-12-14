@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""D211 mobile data status and control service for the Omarchy A shell.
+"""XMM7480 mobile data status and control service for the Omarchy A shell.
 
 The service is the only user of the ARI port while it holds it. It publishes
-the modem state to /run/d211-cellular/status.json for the shell and takes
+the modem state to /run/cellular/status.json for the shell and takes
 commands ("data on", "data off", "lte on", "3g off", ...) on a Unix socket
 that only root and the desktop user's group can open.
 """
@@ -27,7 +27,7 @@ import time
 BOOT = (Path(__file__).resolve().parent / "boot").resolve()
 WORK = BOOT
 LAUNCHER = BOOT / "cellular-start"
-LAUNCH_LOCK = Path("/run/d211-cellular-start.lock")
+LAUNCH_LOCK = Path("/run/cellular/start.lock")
 sys.path.insert(0, str(WORK))
 import ari  # noqa: E402
 import cellular_connect as cc  # noqa: E402
@@ -36,23 +36,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import telephony  # noqa: E402
 import board  # noqa: E402
 
-RUN = Path("/run/d211-cellular")
+RUN = Path("/run/cellular")
 STATUS = RUN / "status.json"
 SOCKET = RUN / "control.sock"
 STOP_STATE = RUN / "pdp-stop.json"
 STOP_WAIT = "waiting_previous_close"
-PREFS = Path("/var/lib/d211-cellular/settings.json")
+PREFS = Path("/var/lib/cellular/settings.json")
 # This phone's stored baseband activation ticket (iOS CommCenter
 # kPostponementTicket/ActivationTicket, DER). Device specific; root only.
-PRI_DIR = Path("/var/lib/d211-cellular/default-bundle")
+PRI_DIR = Path("/var/lib/cellular/default-bundle")
 # IBIPriGriWriteResp: 7 written, 14/15/16 written (variants), 0 accepted.
 PRI_OK = (0, 7, 14, 15, 16)
 PRI = (board.detect() or {}).get("pri", "overrides_D201_D211")
 PRI_FILES = {"pri": (PRI + ".der.pri", PRI + ".plist"),
              "gri": ("global_setting_B.gri", "common.plist")}
-TICKET = Path("/var/lib/d211-cellular/activation-ticket.der")
+TICKET = Path("/var/lib/cellular/activation-ticket.der")
 # Incoming SMS land here before the modem is acknowledged; the user's agent imports them.
-SMS_SPOOL = Path("/var/lib/d211-cellular/incoming-sms")
+SMS_SPOOL = Path("/var/lib/cellular/incoming-sms")
 # IBISmsData kind byte for an outgoing SMS-SUBMIT; incoming SMS-DELIVERs carry 3.
 # Found by trial (11 Dec 2026): kinds 0-4 are refused locally (97, or 525 without
 # an SMSC); kind 5 reached the recipient and a delivery report came back.

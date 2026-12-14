@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-SETTINGS = Path("/var/lib/d211-cellular/ims.json")
+SETTINGS = Path("/var/lib/cellular/ims.json")
 LTE = "volte"
 WIFI = "wificalling"
 PATHS = (LTE, WIFI)

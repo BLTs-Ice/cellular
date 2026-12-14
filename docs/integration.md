@@ -17,12 +17,25 @@ expects the `tablet` session at UID 1000 with D-Bus and PulseAudio-compatible
 sockets. Install [Phone](https://github.com/BLTs-Ice/phone) with its user agent
 and the PCM helper for circuit-switched calls.
 
-`/usr/bin/cellular` is the client. A compatibility symlink in
-`/usr/local/bin` supports existing desktop profiles. The system unit is
-[`d211-cellular.service`](../packaging/d211-cellular.service). It requires an
+Install `cellular-intel` for the Intel XMM7480. It provides one client,
+`/usr/bin/cellular`, and the disabled system unit
+[`cellular.service`](../packaging/cellular.service). The unit requires an
 explicit `/etc/cellular/enabled` marker, PCI endpoint `0000:01:00.0`, the
 device's activation ticket and a signed modem boot ticket. The staging tool
 does not create the marker or provision the modem.
+
+## Moving from a pre-release installation
+
+If you tested `cellular-xmm7480`, finish any active call and stop and
+disable `d211-cellular.service` before replacing the old package. Back up
+`/var/lib/d211-cellular` on the same device. Restore its contents under
+`/var/lib/cellular`, preserving owners and permissions. Never merge data
+from different devices. The new package leaves existing state untouched.
+Check the saved data and IMS preferences before enabling the new unit.
+
+Update Phone and Mobile Data together. For a custom desktop profile, use
+`/usr/bin/cellular` and the paths below. The package leaves `/usr/local`
+to the administrator. Runtime files under `/run` are ephemeral.
 
 ## Local device inputs
 
@@ -36,7 +49,7 @@ inputs from that specific phone. Never commit or distribute them. The
 service does not issue tickets, retrieve activation material, unlock a SIM
 or write the modem's flash.
 
-Under `/var/lib/d211-cellular/` the expected inputs are as follows.
+Under `/var/lib/cellular/` the expected inputs are as follows.
 
 | Path | Purpose |
 | --- | --- |
@@ -93,11 +106,11 @@ take effect on the phone.
 | `cellular ims volte on` or `off` | Change the LTE voice preference |
 | `cellular ims wifi on` or `off` | Change the Wi-Fi Calling preference |
 
-The snapshot lives at `/run/d211-cellular/status.json`. The control socket
-at `/run/d211-cellular/control.sock` is mode 0660 for root and the desktop
+The snapshot lives at `/run/cellular/status.json`. The control socket
+at `/run/cellular/control.sock` is mode 0660 for root and the desktop
 account's primary group. Membership grants access to chargeable operations.
 Keep that group private. The user agent imports incoming messages from
-`/var/lib/d211-cellular/incoming-sms`. Keep the spool, call records, logs
+`/var/lib/cellular/incoming-sms`. Keep the spool, call records, logs
 and all subscriber information out of reports and public test fixtures.
 
 When mobile data is enabled, connectivity checks may resolve `example.com`

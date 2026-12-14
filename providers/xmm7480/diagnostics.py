@@ -39,7 +39,7 @@ def report(root=Path("/")):
     boot = bound and board.port_present(board.ROM)
     rpc = bound and board.port_present(board.RPC)
     phase = "runtime" if rpc else "rom" if boot else "unavailable"
-    run = root / "run/d211-cellular"
+    run = root / "run/cellular"
     control = _present(run / "control.sock", stat.S_ISSOCK)
     try:
         pcm = any("Baseband" in line and "playback" in line and "capture" in line

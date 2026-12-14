@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 
-DNS_STATE = Path("/run/d211-pdp-dns.json")
+DNS_STATE = Path("/run/cellular/pdp-dns.json")
 # CommCenter used this default for D211's internet PDP when the modem reported
 # ipv4mtu=0 and the carrier bundle supplied no override.
 INTERNET_MTU = 1450
@@ -198,7 +198,7 @@ def test_https(dev, addr, timeout=12, classify_timeout=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("/run/d211-pdp.json"))
+    parser.add_argument("--config", type=Path, default=Path("/run/cellular/pdp.json"))
     parser.add_argument("--check", action="store_true", help="only validate the PDP input")
     parser.add_argument("--probe-link", action="store_true",
                         help="check the existing cellular path without changing routes or DNS")

@@ -15,7 +15,7 @@ import time
 
 import board
 
-DIRECTORY = Path("/var/lib/d211-cellular/firmware")
+DIRECTORY = Path("/var/lib/cellular/firmware")
 DEVICE = board.ROM
 MIB = 1024 * 1024
 WRITE_SIZE = MIB // 2

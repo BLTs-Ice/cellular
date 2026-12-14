@@ -20,8 +20,8 @@ cd strongswan-6.2.0
 timeout -k 5 10 python3 -IBS "$script/adapt-ike.py"
 export CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fno-omit-frame-pointer"
 export LDFLAGS="-Wl,-z,relro,-z,now"
-timeout -k 5 95 ./configure --prefix=/opt/d211-ims/ike --sysconfdir=/run/d211-ims/ike/etc \
-  --localstatedir=/run/d211-ims/ike/var --with-piddir=/run/d211-ims/ike \
+timeout -k 5 95 ./configure --prefix=/opt/d211-ims/ike --sysconfdir=/run/cellular/ims/ike/etc \
+  --localstatedir=/run/cellular/ims/ike/var --with-piddir=/run/cellular/ims/ike \
   --disable-ikev1 --disable-resolve --disable-updown --disable-attr \
   --disable-scripts --disable-pki --disable-xauth-generic --enable-monolithic \
   --enable-eap-identity --enable-eap-aka --enable-p-cscf --enable-vici \

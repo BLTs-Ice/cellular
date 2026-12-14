@@ -15,7 +15,7 @@ import diagnostics
 class DiagnosticsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.run_dir = self.root / "run/d211-cellular"
+        self.run_dir = self.root / "run/cellular"
         self.run_dir.mkdir(parents=True)
         self.snapshot = self.run_dir / "status.json"
         self.peer = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))

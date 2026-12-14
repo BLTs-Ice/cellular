@@ -19,7 +19,7 @@ import time
 from .pdn import PDNError, allowed_host
 
 OUT = Path(__file__).resolve().parents[1] / "out/ike"
-PRIVATE = Path("/run/d211-ims/ike")
+PRIVATE = Path("/run/cellular/ims/ike")
 VICI = PRIVATE / "client.vici"
 GATEWAY = "epdg.epc.mnc003.mcc286.pub.3gppnetwork.org"
 NAI = b"@nai.epc.mnc003.mcc286.3gppnetwork.org"
@@ -55,7 +55,7 @@ charon {
     }
     plugins {
         vici {
-            socket = unix:///run/d211-ims/ike/client.vici
+            socket = unix:///run/cellular/ims/ike/client.vici
         }
         p-cscf {
             enable {

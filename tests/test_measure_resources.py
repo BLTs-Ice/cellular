@@ -62,7 +62,7 @@ class ResourceTests(unittest.TestCase):
         self.assertNotIn("unit", row["labwc"])
 
     def test_cgroup_includes_workers_and_hidden_pss_is_unknown(self):
-        folder = self.cgroups / "d211-cellular.service"
+        folder = self.cgroups / "cellular.service"
         self.write(folder / "cpu.stat", "usage_usec 50123\nuser_usec 12")
         self.write(folder / "cgroup.procs", "76\n")
         self.write(folder / "child/cgroup.procs", "77\n")

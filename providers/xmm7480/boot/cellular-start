@@ -75,7 +75,7 @@ if __name__ == "__main__":
     os.environ.clear()
     os.environ["PATH"] = "/usr/bin:/bin"
     try:
-        with open("/run/d211-cellular-start.lock", "a") as lock:
+        with open("/run/cellular/start.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             start(bool(sys.argv[1:]))
     except Exception as error:
