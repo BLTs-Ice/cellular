@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) struct Worker {
+    pub subscriber: Subscription,
     child: Child,
     pub control: Channel,
     cards: [Option<Channel>; 2],
@@ -9,20 +10,23 @@ pub(super) struct Worker {
 }
 impl Worker {
     pub fn start(
-        id: [u8; 15],
+        id: Subscription,
         pdn: Option<Bearer>,
         wifi: Option<&(String, Ipv4Addr)>,
     ) -> Result<Self> {
         let (control, remote) = Channel::pair()?;
         let (card, sim) = Channel::pair()?;
         let (ike, eap) = Channel::pair()?;
-        let mut hello = id.to_vec();
+        let mut hello = identity_header(&id);
         match (pdn, wifi) {
             (Some(b), None) => {
                 hello.push(0);
                 hello.extend(b.encode());
             }
             (None, Some((name, ip))) => {
+                // The IKE adapter consumes this exact NAI once before asking
+                // the owner to authenticate. No identity in argv or the environment.
+                ike.send(id.nai().as_bytes())?;
                 hello.push(1);
                 hello.extend(ip.octets());
                 hello.extend(name.as_bytes());
@@ -36,6 +40,7 @@ impl Worker {
             &[remote.as_raw_fd(), sim.as_raw_fd(), eap.as_raw_fd()],
         )?;
         Ok(Self {
+            subscriber: id,
             child,
             control,
             cards: [wifi.map(|_| ike), Some(card)],
@@ -208,33 +213,42 @@ pub(super) fn reason(e: &anyhow::Error) -> String {
     }
     safe(&e.to_string()).into()
 }
+fn identity_header(id: &Subscription) -> Vec<u8> {
+    let mut header = vec![id.home.width, id.digits().len() as u8];
+    header.extend(id.digits());
+    header
+}
+
+fn read_header(data: &[u8]) -> Result<(Subscription, u8, &[u8])> {
+    let &[width, n, ref rest @ ..] = data else {
+        bail!("sip-identity")
+    };
+    let (digits, message) = rest.split_at_checked(n as usize).context("sip-identity")?;
+    let (&kind, payload) = message.split_first().context("invalid-link-parameters")?;
+    Ok((Subscription::new(digits, width)?, kind, payload))
+}
+
 fn session(control: &Channel) -> Result<String> {
     let sim = Channel::inherit(4)?;
     let ike = Channel::inherit(5)?;
-    let hello = control.receive(80, 3.)?;
-    ensure!(
-        hello.len() >= 16
-            && hello.starts_with(b"28603")
-            && hello[..15].iter().all(u8::is_ascii_digit),
-        "sip-identity"
-    );
-    let id = <&[u8; 15]>::try_from(&hello[..15])?;
+    let hello = control.receive(82, 3.)?;
+    let (id, kind, payload) = read_header(&hello)?;
     let mut tunnel = None;
     let mut mux = None;
-    let (local, peers) = match hello[15] {
+    let (local, peers) = match kind {
         0 => {
             drop(ike);
-            let b = Bearer::decode(&hello[16..])?;
+            let b = Bearer::decode(payload)?;
             link::isolate()?;
             let (guard, local, _) = link::open(&b, None)?;
             mux = Some(guard);
             (local, b.peers)
         }
-        1 if (21..=35).contains(&hello.len()) => {
-            let ip = Ipv4Addr::from(<[u8; 4]>::try_from(&hello[16..20])?);
-            let name = std::str::from_utf8(&hello[20..])?;
+        1 if (5..=19).contains(&payload.len()) => {
+            let ip = Ipv4Addr::from(<[u8; 4]>::try_from(&payload[..4])?);
+            let name = std::str::from_utf8(&payload[4..])?;
             ensure!(link::wifi_link()? == (name.to_owned(), ip), "wifi-no-link");
-            let t = wifi::Tunnel::connect(name, id, &ike)?;
+            let t = wifi::Tunnel::connect(name, &id, &ike)?;
             let result = (t.local, t.peers.clone());
             tunnel = Some(t);
             result
@@ -242,7 +256,7 @@ fn session(control: &Channel) -> Result<String> {
         _ => bail!("invalid-link-parameters"),
     };
     let mut access = sip::Route { local, mux, tunnel };
-    sip::register(&mut access, &peers, id, &sim, control)
+    sip::register(&mut access, &peers, &id, &sim, control)
 }
 
 pub(crate) fn run_worker() -> Result<()> {
@@ -254,6 +268,30 @@ pub(crate) fn run_worker() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn header_preserves_sim_width_and_rejects_partial_identities() -> Result<()> {
+        for width in [2, 3] {
+            let source = Subscription::new(b"001070000000000", width)?;
+            let mut hello = identity_header(&source);
+            for size in 0..=hello.len() {
+                assert!(read_header(&hello[..size]).is_err());
+            }
+            hello.extend([1, 5, 6]);
+            let (decoded, kind, payload) = read_header(&hello)?;
+            assert!(source == decoded);
+            assert_eq!(kind, 1);
+            assert_eq!(payload, [5, 6]);
+            hello[0] = 4;
+            assert!(read_header(&hello).is_err());
+            hello[0] = width;
+            hello[2] = 0xff;
+            assert!(read_header(&hello).is_err());
+            hello[1] = 255;
+            assert!(read_header(&hello).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn reports_never_relay_free_text() {
         for raw in [

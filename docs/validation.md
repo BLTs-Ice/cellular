@@ -10,6 +10,16 @@ owner published idle state, accepted local control requests, rejected a
 second owner, cleaned up its socket and restarted. Two synthetic SIP peers
 negotiated AMR-WB and exercised cancellation before answer.
 
+### SIM and network selection
+
+Offline tests on aarch64 exercised two- and three-digit network codes,
+leading zeroes, a SIM change within one home network, distinct subscriber
+identities, roaming and incomplete registration records. Synthetic SIP
+registrations used the native library. A challenge from a different home
+domain and a Wi-Fi tunnel to a different gateway were both rejected.
+The tests also kept IMS and MMS bearers out of Internet APN selection.
+These checks neither place a call nor establish carrier entitlement.
+
 The following hardware results predate the Rust port. They apply to the
 indicated board, provider and transport.
 
@@ -92,8 +102,8 @@ inbox path configured. It leaves previously queued records untouched.
 
 ## Earlier prototype
 
-The earlier D211 system used a separate transport and a provisioned SIM on
-network 286-03. Two consecutive calls shared the same Wi-Fi registration.
+The earlier D211 system used a separate transport and one provisioned SIM.
+Two consecutive calls shared the same Wi-Fi registration.
 Both callers confirmed clear speech. When Wi-Fi was deliberately disabled
 during an answered call, LTE setup took **559 ms outgoing** and **851 ms
 incoming**. Both calls remained connected. These times measure bearer setup.

@@ -17,21 +17,14 @@ use vici::Api;
 
 const PRIVATE: &str = "/run/cellular/ims/ike";
 const VICI: &str = "/run/cellular/ims/ike/client.vici";
-const GATEWAY: &str = "epdg.epc.mnc003.mcc286.pub.3gppnetwork.org";
 const PROFILE: &str = "d211-wifi";
 const CHILD: &str = "ims-tunnel";
 const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 const CONF: &str = include_str!("charon.conf");
 
-fn profile(id: &[u8; 15], peer: Ipv4Addr) -> Result<Value> {
-    ensure!(
-        dns::global(peer) && id.starts_with(b"28603") && id.iter().all(u8::is_ascii_digit),
-        "wifi-profile"
-    );
-    let nai = format!(
-        "0{}@nai.epc.mnc003.mcc286.3gppnetwork.org",
-        std::str::from_utf8(id)?
-    );
+fn profile(id: &Subscription, peer: Ipv4Addr) -> Result<Value> {
+    ensure!(dns::global(peer), "wifi-profile");
+    let nai = id.nai();
     Ok(json!({(PROFILE):{
         "version":2,"local_addrs":[LOCAL.to_string()],"remote_addrs":[peer.to_string()],
         "send_certreq":"yes","encap":"yes","mobike":"no","fragmentation":"yes","keyingtries":1,
@@ -39,7 +32,7 @@ fn profile(id: &[u8; 15], peer: Ipv4Addr) -> Result<Value> {
         "proposals":["aes256gcm16-aes128gcm16-prfsha384-prfsha256-ecp256-modp2048",
             "aes256-aes128-sha256-sha384-sha1-prfsha256-prfsha384-prfsha1-ecp256-modp2048"],
         "vips":["::"],"local":{"auth":"eap-aka","id":nai,"eap_id":nai},
-        "remote":{"auth":"eap-aka","id":format!("@{GATEWAY}")},
+        "remote":{"auth":"eap-aka","id":format!("@{}",id.home.gateway())},
         "children":{(CHILD):{"mode":"tunnel","local_ts":["dynamic"],"remote_ts":["::/0"],"reqid":211,
             "esp_proposals":["aes256gcm16-aes128gcm16","aes256-aes128-sha256-sha1"],
             "start_action":"none","close_action":"none","dpd_action":"clear","rekey_time":0,"life_time":0}}
@@ -181,7 +174,7 @@ fn trust(api: &mut Api) -> Result<()> {
     ensure!(count > 0, "wifi-no-trust");
     Ok(())
 }
-fn active(sas: &[Value]) -> Result<Ipv6Addr> {
+fn active(sas: &[Value], gateway: &str) -> Result<Ipv6Addr> {
     for entry in sas {
         let ike = &entry[PROFILE];
         if ike["state"] != "ESTABLISHED" {
@@ -190,7 +183,7 @@ fn active(sas: &[Value]) -> Result<Ipv6Addr> {
         ensure!(
             ike["remote-id"]
                 .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(GATEWAY)),
+                .is_some_and(|s| s.eq_ignore_ascii_case(gateway)),
             "wifi-wrong-gateway"
         );
         if !ike["child-sas"].as_object().is_some_and(|m| {
@@ -255,13 +248,15 @@ pub(in crate::service::ims) struct Tunnel {
     pub peers: Vec<Ipv6Addr>,
     relay: relay::Relay,
     gw: Gateway,
+    gateway: String,
     next: f64,
     paused: Option<f64>,
     failed: Option<f64>,
 }
 impl Tunnel {
-    pub fn connect(dev: &str, id: &[u8; 15], ike: &Channel) -> Result<Self> {
-        let address = dns::gateway(dev)?;
+    pub fn connect(dev: &str, id: &Subscription, ike: &Channel) -> Result<Self> {
+        let gateway = id.home.gateway();
+        let address = dns::gateway(dev, &gateway)?;
         let air = relay::air(dev, address)?;
         let (read, send) = Channel::pair()?;
         let (charon, mut api) = Charon::start(ike, &send)?;
@@ -291,7 +286,7 @@ impl Tunnel {
         if result.is_err() {
             bail!(gw.air.issue().unwrap_or_else(|| diagnosis.reason()));
         }
-        let local = active(&gw.api.sas()?)?;
+        let local = active(&gw.api.sas()?, &gateway)?;
         let peers = collect(&read)?;
         let relay = relay::handoff(local)?;
         Ok(Self {
@@ -299,6 +294,7 @@ impl Tunnel {
             peers,
             relay,
             gw,
+            gateway,
             next: now() + 6.,
             paused: None,
             failed: None,
@@ -320,7 +316,13 @@ impl Tunnel {
             self.next = now() + 6.;
             if self.gw.air.failed()
                 || self.relay.failed()
-                || self.gw.api.sas().and_then(|v| active(&v)).ok() != Some(self.local)
+                || self
+                    .gw
+                    .api
+                    .sas()
+                    .and_then(|v| active(&v, &self.gateway))
+                    .ok()
+                    != Some(self.local)
             {
                 // Link-down notification can race the owner's handover request.
                 self.failed = Some(now() + 2.5);
@@ -335,21 +337,37 @@ mod tests {
     #[test]
     fn trusted_gateway_and_installed_child_required() {
         assert!(CONF.contains(&format!("unix://{VICI}")));
-        let mut sas = json!({(PROFILE):{"state":"ESTABLISHED","remote-id":GATEWAY,
+        let id = Subscription::new(b"001070000000000", 2).unwrap();
+        let gateway = id.home.gateway();
+        let mut sas = json!({(PROFILE):{"state":"ESTABLISHED","remote-id":gateway,
             "child-sas":{"1":{"name":CHILD,"mode":"TUNNEL","state":"INSTALLED"}},
             "local-vips":["fe80::1","2001:db8::2"]}});
-        assert_eq!(active(&[sas.clone()]).unwrap().to_string(), "2001:db8::2");
+        assert_eq!(
+            active(std::slice::from_ref(&sas), &gateway)
+                .unwrap()
+                .to_string(),
+            "2001:db8::2"
+        );
+        let other = Subscription::new(b"999432000000000", 3).unwrap();
+        assert!(active(std::slice::from_ref(&sas), &other.home.gateway()).is_err());
+        let p = profile(&other, "1.2.3.4".parse().unwrap()).unwrap();
+        assert_eq!(
+            p[PROFILE]["remote"]["id"],
+            format!("@{}", other.home.gateway())
+        );
+        assert_eq!(p[PROFILE]["local"]["eap_id"], other.nai());
+        assert_ne!(p[PROFILE]["local"]["id"], id.nai());
         sas[PROFILE]["child-sas"]["1"]["state"] = json!("INSTALLING");
-        assert!(active(&[sas.clone()]).is_err());
+        assert!(active(std::slice::from_ref(&sas), &gateway).is_err());
         sas[PROFILE]["remote-id"] = json!("example.invalid");
         assert_eq!(
-            active(&[sas]).unwrap_err().to_string(),
+            active(&[sas], &gateway).unwrap_err().to_string(),
             "wifi-wrong-gateway"
         );
         for ip in ["127.0.0.1", "192.168.0.1", "224.0.0.1", "100.64.0.1"] {
-            assert!(profile(b"286030000000000", ip.parse().unwrap()).is_err());
+            assert!(profile(&id, ip.parse().unwrap()).is_err());
         }
-        let p = profile(b"286030000000000", "1.2.3.4".parse().unwrap()).unwrap();
+        let p = profile(&id, "1.2.3.4".parse().unwrap()).unwrap();
         assert_eq!(p[PROFILE]["remote"]["auth"], "eap-aka");
     }
 }

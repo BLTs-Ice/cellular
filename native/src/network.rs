@@ -1,6 +1,7 @@
 //! Configure only the confirmed internet bearer on WWAN MUX 0. Leave USB
 //! SSH and Wi-Fi routes alone, and remember which DNS entries we added.
 use crate::{
+    apn::Apn,
     ari::{word, Frame},
     prepare::PDP,
     sys::*,
@@ -11,10 +12,6 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, net::Ipv4Addr, path::Path};
 
 const DNS: &str = "/run/cellular/pdp-dns.json";
-pub fn internet(apn: &[u8]) -> bool {
-    let end = apn.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-    apn[..end].eq_ignore_ascii_case(b"internet")
-}
 fn usable(a: Ipv4Addr) -> bool {
     !a.is_unspecified()
         && !a.is_loopback()
@@ -42,8 +39,8 @@ fn servers(f: &Frame) -> Option<Vec<Ipv4Addr>> {
         .map(|i| ipv4(&pco[360 + i * 24..384 + i * 24]))
         .collect()
 }
-pub fn activation(f: &Frame) -> Option<Value> {
-    if f.key != (3, 769) || !f.instance() || !internet(f.get(6)) || f.num(4) != Some(0) {
+pub fn activation(f: &Frame, apn: &Apn) -> Option<Value> {
+    if f.key != (3, 769) || !f.instance() || !apn.matches(f.get(6)) || f.num(4) != Some(0) {
         return None;
     }
     let cid = f.num(2).filter(|&v| v != u32::MAX)?;
@@ -392,7 +389,13 @@ mod tests {
                 field(22, pco),
             ],
         };
-        let mut record = activation(&f).unwrap();
+        let apn = Apn::parse("internet")?;
+        let mut record = activation(&f, &apn).unwrap();
+        let alt = Apn::parse("example.data")?;
+        assert!(activation(&f, &alt).is_none());
+        f.fields[4] = field(6, b"example.data\0".to_vec());
+        assert!(activation(&f, &alt).is_some());
+        assert!(activation(&f, &apn).is_none());
         assert_eq!(
             config(&record)?,
             ("10.0.0.1".to_owned(), vec!["10.0.0.1".to_owned()])
@@ -400,7 +403,7 @@ mod tests {
         record["if_id"] = json!(1);
         assert!(config(&record).is_err());
         f.fields[4] = field(6, b"ims\0".to_vec());
-        assert!(activation(&f).is_none());
+        assert!(activation(&f, &apn).is_none());
         Ok(())
     }
 }

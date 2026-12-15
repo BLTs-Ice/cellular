@@ -10,7 +10,7 @@ root-owned and read-only to other users. Finish stripping and other processing
 before calculating the manifest, or disable post-processing for this package.
 
 The target needs IOSM with the XMM7480 ROM port, WWAN links, a matching
-device tree, iproute2, kmod, systemd, NetworkManager, curl and the
+device tree, iproute2, kmod, systemd, NetworkManager, mobile-broadband-provider-info, curl and the
 runtime libraries from the build. IMS also needs XFRM, ESP for IPv4 and IPv6,
 the XFRM statistics interface and a supported audio path. The D211 media worker
 expects the `tablet` session at UID 1000 with D-Bus and PulseAudio-compatible
@@ -62,6 +62,51 @@ Keep firmware directories private to root (0700) and private files at 0600.
 The modem verifies its firmware. A boot failure is a reason to check the
 board, kernel and local provisioning. Do not substitute another device's
 files. Use a separate recovery path until the full service has been tested.
+
+## SIM and network selection
+
+The signed files belong to the phone. The service obtains the home MCC and
+MNC from the active SIM's IMSI and the MNC length reported by EF_AD. It keeps
+leading zeroes when looking up the network. A missing or invalid length
+blocks new Internet and IMS sessions. The service never guesses the length
+from a country, phone number or serving network. A change of subscriber
+invalidates the previous APN and IMS session, even on the same network.
+Data and IMS preferences are device settings. Turn them off before swapping
+cards if the next subscription should stay offline.
+
+For mobile data the service reads
+`/usr/share/mobile-broadband-provider-info/apns-conf.xml` from the
+[system database](https://gitlab.gnome.org/GNOME/mobile-broadband-provider-info).
+It considers enabled, general-purpose data entries for the exact MCC and
+MNC. It prefers `internet` only when the database lists it for that network.
+Otherwise a single eligible APN is required. The service never cycles through
+alternatives or supplies database passwords. APNs requiring credentials and
+automatic MVNO matching are unsupported. Plan-specific settings can differ
+even within a single network.
+
+If your provider confirms a different Internet APN without credentials, use
+an optional root-owned regular file `/etc/cellular/apns.json` with mode
+`0600`. Each key is the exact home code printed by `cellular sim`. The
+following example uses a synthetic test network.
+
+```json
+{"001-07":"data.example"}
+```
+
+The override applies to the next Internet connection. Keep credentials and
+subscriber identifiers out of this file. MMS, IMS and emergency APNs cannot
+be used as Internet overrides.
+
+The voice service derives the standard IMS domain, EAP identity and ePDG
+name from the SIM using [3GPP TS 23.003](https://www.etsi.org/deliver/etsi_ts/123000_123099/123003/18.06.00_60/ts_123003v180600p.pdf).
+The APN database supplies no entitlement or operator-specific IMS settings.
+This provider uses USIM-based identities. It does not import separate ISIM
+identities, negotiate operator entitlement or implement a custom gateway
+directory. VoLTE requires a matching home LTE registration. Wi-Fi calling
+can register without cellular coverage and still requires a provisioned SIM
+and a verified gateway. Both features start disabled. For an IMS call,
+supply the full international number starting with `+` and the country
+code. Short codes and emergency calling are unsupported.
 
 ## Verify the image
 

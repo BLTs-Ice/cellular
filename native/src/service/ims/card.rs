@@ -2,22 +2,11 @@
 //! network challenge. No APDU interface, identities or credentials in status.
 use super::*;
 
-pub(super) fn subscription(f: &Frame) -> Result<[u8; 15]> {
-    let raw = f.get(15);
-    ensure!(
-        f.distinct() && f.num(3) == Some(5) && raw.len() >= 9 && raw[0] == 8 && raw[1] & 15 == 9,
-        "sip-identity"
-    );
-    let mut id = [0u8; 15];
-    for (c, n) in id
-        .iter_mut()
-        .zip(raw[1..9].iter().flat_map(|&b| [b & 15, b >> 4]).skip(1))
-    {
-        ensure!(n < 10, "sip-identity");
-        *c = b'0' + n;
-    }
-    ensure!(id.starts_with(b"28603"), "sip-identity");
-    Ok(id)
+pub(super) fn subscription(port: &mut impl Radio) -> Result<Subscription> {
+    let f = port.request((11, 258), vec![int(1, 0)], 8.)?;
+    // No IMS attempt was made. A locked or temporarily unreadable SIM
+    // should not latch a permanent rejection for a later valid card.
+    telephony::subscription(port, &f).context("usim-unavailable")
 }
 
 fn answer(f: &Frame) -> Result<Vec<u8>> {
@@ -58,6 +47,8 @@ impl Service {
     pub(super) fn accept_challenge(&mut self, channel: &Channel, msg: &[u8]) -> Result<()> {
         let output = (|| {
             ensure!(msg.len() == 32 && self.access_ready(), "usim-inactive");
+            self.confirm_ims_card()?;
+            ensure!(self.access_ready(), "usim-inactive");
             let fields = vec![
                 int(1, 0),
                 int(3, 1),
@@ -93,11 +84,14 @@ mod tests {
             key: (11, 514),
             seq: 0,
             trx: 0,
-            fields: vec![int(3, 5), field(15, [8, 0x29, 0x68, 0x30, 0, 0, 0, 0, 0])],
+            fields: vec![int(3, 5), field(15, [8, 0x09, 0x10, 0x70, 0, 0, 0, 0, 0])],
         };
-        assert_eq!(&subscription(&f).unwrap(), b"286030000000000");
-        f.fields[1].data[1] = 0x99;
-        assert!(subscription(&f).is_err());
+        assert_eq!(
+            Subscription::from_sim(&f, &[0, 0, 0, 2]).unwrap().digits(),
+            b"001070000000000"
+        );
+        f.fields[1].data[1] = 0xf9;
+        assert!(Subscription::from_sim(&f, &[0, 0, 0, 2]).is_err());
         f.fields = ints(&[(1, 0), (3, 1), (4, 0), (8, 1), (10, 1), (12, 1)]);
         for t in [9, 11, 13] {
             f.fields.push(field(t, [16; 17]));

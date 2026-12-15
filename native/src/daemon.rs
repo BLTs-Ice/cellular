@@ -1,6 +1,8 @@
 //! Single owner of the Intel modem and its IMS sessions.
 mod alphabet;
+mod apn;
 mod ari;
+mod carrier;
 mod firmware;
 mod integrity;
 mod network;

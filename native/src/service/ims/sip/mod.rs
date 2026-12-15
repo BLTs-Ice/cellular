@@ -234,16 +234,11 @@ fn protected(
 pub(super) fn register(
     route: &mut Route,
     peers: &[Ipv6Addr],
-    id: &[u8; 15],
+    id: &Subscription,
     card: &Channel,
     control: &Channel,
 ) -> Result<String> {
-    ensure!(
-        id.starts_with(b"28603")
-            && id.iter().all(u8::is_ascii_digit)
-            && (1..=2).contains(&peers.len()),
-        "sip-identity"
-    );
+    ensure!((1..=2).contains(&peers.len()), "sip-identity");
     xfrm_ready()?;
     let mut client = Client::new(Path::new("/usr/lib/cellular"), route.local, peers[0], id)?;
     let c = initial(&mut client)?;
@@ -268,13 +263,43 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")),
             "2001:db8::40".parse().unwrap(),
             "2001:db8::41".parse().unwrap(),
-            b"286030000000000",
+            &Subscription::new(b"001070000000000", 2).unwrap(),
         )
         .unwrap()
     }
     pub(super) fn challenge() -> String {
-        format!("SIP/2.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"ims.mnc003.mcc286.3gppnetwork.org\", nonce=\"{}\", algorithm=AKAv1-MD5, qop=\"auth,auth-int\"\r\nSecurity-Server: ipsec-3gpp; q=0.9; alg=hmac-sha-1-96; ealg=aes-cbc; prot=esp; mod=trans; spi-c=18342; spi-s=22167; port-c=15122; port-s=15124\r\n\r\n",STANDARD.encode([1;32]))
+        format!("SIP/2.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"ims.mnc007.mcc001.3gppnetwork.org\", nonce=\"{}\", algorithm=AKAv1-MD5, qop=\"auth,auth-int\"\r\nSecurity-Server: ipsec-3gpp; q=0.9; alg=hmac-sha-1-96; ealg=aes-cbc; prot=esp; mod=trans; spi-c=18342; spi-s=22167; port-c=15122; port-s=15124\r\n\r\n",STANDARD.encode([1;32]))
     }
+    #[test]
+    fn native_registration_binds_the_selected_home_network() -> Result<()> {
+        let fixture = "ims.mnc007.mcc001.3gppnetwork.org";
+        for (digits, width, realm) in [
+            ("001420000000000", 2, "ims.mnc042.mcc001.3gppnetwork.org"),
+            ("001420000000000", 3, "ims.mnc420.mcc001.3gppnetwork.org"),
+            ("999432000000000", 3, "ims.mnc432.mcc999.3gppnetwork.org"),
+            ("00101000000000", 2, "ims.mnc001.mcc001.3gppnetwork.org"),
+        ] {
+            let id = Subscription::new(digits.as_bytes(), width)?;
+            let mut c = Client::new(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                "2001:db8::40".parse()?,
+                "2001:db8::41".parse()?,
+                &id,
+            )?;
+            let initial = c.initial()?;
+            assert_eq!(c.realm, realm);
+            let wire = std::str::from_utf8(&initial)?;
+            assert!(wire.contains(&format!("{digits}@{realm}")));
+            assert!(!wire.contains(fixture));
+            assert!(Message::parse(challenge().as_bytes())?
+                .challenge(&mut c)
+                .is_err());
+            let expected = challenge().replace(fixture, realm);
+            Message::parse(expected.as_bytes())?.challenge(&mut c)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_one_attempt_and_registration_lifecycle() {
         let mut c = client();
@@ -282,7 +307,7 @@ mod tests {
         assert!(initial.len() + 48 <= 1280);
         let request = Message::parse(&initial).unwrap();
         assert!(request.one("contact").unwrap().contains("mmtel"));
-        assert!(!request.one("contact").unwrap().contains("286030000000000"));
+        assert!(!request.one("contact").unwrap().contains("001070000000000"));
         assert!(c.initial().is_err());
         let ch = Message::parse(challenge().as_bytes())
             .unwrap()
@@ -320,7 +345,7 @@ mod tests {
     #[test]
     fn native_rejects_wrong_realm_unsupported_method_or_invalid_security() {
         for (key, replacement) in [
-            ("mcc286", "mcc999"),
+            ("mcc001", "mcc999"),
             ("AKAv1-MD5", "other"),
             ("aes-cbc", "unknown"),
             ("15122", "22"),

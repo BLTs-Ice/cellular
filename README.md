@@ -52,7 +52,7 @@ The D211 prototype used a different kernel transport. It carried mobile data on 
 
 A live Wi-Fi call continued over LTE in both call directions. LTE setup took 559 ms for the outgoing test and 851 ms for the incoming test. These are path setup times. Both listeners reported uninterrupted speech. With only 3G available the call dropped. No 3G voice transfer is implemented.
 
-The IMS profile targets network **286-03**. Service depends on the SIM, operator provisioning, network coverage and a compatible kernel. Other operators need their own validated profiles. The Intel profiles do not apply to Qualcomm phones.
+The service reads the home network from the active SIM. It selects an Internet APN from the system's mobile broadband database and derives the standard IMS domain and Wi-Fi calling gateway separately. See [SIM and network selection](docs/integration.md#sim-and-network-selection) for limitations and local APN overrides. An operator must provision the line for voice service. The earlier calls used one subscription and do not establish compatibility with other networks. The Intel profiles apply only to Intel modems.
 
 ## Build and test without a phone
 

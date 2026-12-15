@@ -38,11 +38,14 @@ static status_t d211_usim(simaka_card_t *card, identification_t *id,
     if (fd < 0 || !id || id->get_type(id) != ID_RFC822_ADDR)
         return FAILED;
     chunk_t nai = id->get_encoding(id);
-    const char *realm = "@nai.epc.mnc003.mcc286.3gppnetwork.org";
-    if (nai.len != 16 + strlen(realm) || memcmp(nai.ptr, "028603", 6) ||
-        memcmp(nai.ptr + 16, realm, strlen(realm))) return FAILED;
-    for (size_t i = 6; i < 16; i++)
-        if (nai.ptr[i] < '0' || nai.ptr[i] > '9') return FAILED;
+    /* The service sends the expected SIM-derived identity over this
+     * private one-use channel. Check the complete NAI, including the realm. */
+    unsigned char expected[96];
+    ssize_t n = recv(fd, expected, sizeof(expected), MSG_DONTWAIT | MSG_TRUNC);
+    bool match = n > 0 && (size_t)n <= sizeof(expected) &&
+                 (size_t)n == nai.len && nai.ptr && !memcmp(nai.ptr, expected, nai.len);
+    explicit_bzero(expected, sizeof(expected));
+    if (!match) return FAILED;
 
     memcpy(msg, rand, 16);
     memcpy(msg + 16, autn, 16);

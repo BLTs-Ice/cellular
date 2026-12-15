@@ -2,6 +2,7 @@
 //! One owner thread serializes all modem requests, including the optional
 //! Wi-Fi to EPS handover. Workers have their own anonymous namespaces.
 use super::*;
+use crate::carrier::Subscription;
 use std::{
     net::{Ipv4Addr, Ipv6Addr},
     os::fd::RawFd,
@@ -72,6 +73,9 @@ impl Ims {
             p.observe(f);
         }
     }
+    pub(super) fn forget_pdn(&mut self) {
+        self.pdn = None;
+    }
     pub(super) fn moving(&self) -> bool {
         self.transfer_at.is_some()
     }
@@ -110,6 +114,10 @@ impl Service {
             && self.state["modem"] == true
             && self.state["activation"] == "active"
             && !self.radio.roaming
+            && self.ims.worker.as_ref().is_none_or(|w| {
+                self.radio
+                    .permits_ims(w.subscriber.home, self.ims.access == Some(Access::Lte))
+            })
             && self.radio.activation.unwrap_or(0) == 0
     }
     fn lte_available(&self) -> bool {
@@ -117,7 +125,7 @@ impl Service {
         let d = &self.data;
         self.have_modem()
             && self.radio.ps_home
-            && self.radio.tt_lte
+            && self.radio.lte()
             && s["lte"] == true
             && s["rat"] == "4G"
             && s["registered"] == true
@@ -193,17 +201,50 @@ impl Service {
             ims.link_since = t;
         }
     }
+    pub(super) fn retire_ims_card(&mut self) {
+        // The identifiers of the old SIM may already have been reused.
+        // Discard the association locally, without a STOP on the new SIM.
+        self.ims.pdn = None;
+        self.cleanup_ims("state-changed");
+        self.ims.policy.change_sim();
+        self.state["ims_blocked"] = self.ims.policy.blocked();
+        self.ims.probe_at = 0.;
+    }
+    fn confirm_ims_card(&mut self) -> Result<()> {
+        let current = card::subscription(self)?;
+        self.bind_card(&current)?;
+        ensure!(
+            self.ims
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.subscriber == current),
+            "sip-identity"
+        );
+        Ok(())
+    }
     fn begin_ims(&mut self, path: Access) -> Result<()> {
         if path == Access::Lte {
             link::check_parent()?;
         }
-        let id = card::subscription(&self.request((11, 258), vec![int(1, 0)], 8.)?)?;
+        let id = card::subscription(self)?;
+        self.bind_card(&id)?;
+        ensure!(
+            self.radio.permits_ims(id.home, path == Access::Lte),
+            "state-changed"
+        );
         let pdn = if path == Access::Lte {
             Some(self.start_pdn(false)?)
         } else {
             None
         };
-        ensure!(self.access_ready(), "state-changed");
+        if pdn.is_some() {
+            // An EPS attach can take long enough for the SIM to change.
+            self.bind_card_after_attach()?;
+        }
+        ensure!(
+            self.access_ready() && self.radio.permits_ims(id.home, path == Access::Lte),
+            "state-changed"
+        );
         self.ims.worker = Some(worker::Worker::start(id, pdn, self.ims.bound.as_ref())?);
         Ok(())
     }
@@ -216,6 +257,7 @@ impl Service {
                 && RUNNING.load(Ordering::Relaxed),
             "state-changed"
         );
+        self.confirm_ims_card()?;
         link::check_parent()?;
         self.ims.watcher = None;
         self.ims.channel()?.send(b"pause")?;
@@ -226,6 +268,7 @@ impl Service {
         self.state["ims_pending"] = json!("volte");
         self.publish()?;
         let bearer = self.start_pdn(true)?;
+        self.confirm_ims_card()?;
         self.ims
             .channel()?
             .send(&[&b"eps "[..], &bearer.encode()].concat())?;

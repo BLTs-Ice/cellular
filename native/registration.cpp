@@ -19,12 +19,12 @@ struct Session {
     int mediaPort = 0;
     bool userCall = false;
     std::string target;
-    Session(std::string peer, std::string local, std::string imsi) {
-        if (imsi.size() != 15 || imsi.find_first_not_of("0123456789") != std::string::npos ||
-            !(imsi.starts_with("28603") || imsi.starts_with("00101")) ||
+    Session(std::string peer, std::string local, std::string imsi, unsigned width) {
+        if ((width != 2 && width != 3) || imsi.size() <= 3 + width || imsi.size() > 15 ||
+            imsi.starts_with("000") || imsi.find_first_not_of("0123456789") != std::string::npos ||
             util::CanonicalIp6(local) != local || util::CanonicalIp6(peer) != peer)
             throw std::invalid_argument("profile");
-        ctx.id = aka::MakeIdentity(imsi, imsi.substr(0,3), imsi.substr(3,2));
+        ctx.id = aka::MakeIdentity(imsi, imsi.substr(0,3), imsi.substr(3,width));
         ctx.local = sa.local = local;
         sa.pcscf = peer;
         ctx.userAgent.clear();
@@ -104,8 +104,9 @@ std::string expiry(std::string value, int seconds) {
 }
 }
 #define API extern "C" __attribute__((visibility("default")))
-API Session* d211_new(const char* peer, const char* local, const char* imsi) noexcept {
-    try { return new Session(peer, local, imsi); } catch (...) { return nullptr; }
+API Session* d211_new_plmn(const char* peer, const char* local, const char* imsi, unsigned width) noexcept {
+    if (!peer || !local || !imsi) return nullptr;
+    try { return new Session(peer, local, imsi, width); } catch (...) { return nullptr; }
 }
 API void d211_free(Session* s) noexcept { delete s; }
 API int d211_initial(Session* s, char* buf, size_t size) noexcept {

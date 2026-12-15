@@ -24,7 +24,7 @@ impl Service {
         Ok(())
     }
 
-    fn clear_link(&mut self, forget: bool) -> Result<()> {
+    pub(super) fn clear_link(&mut self, forget: bool) -> Result<()> {
         self.health.reset();
         self.state["reachable"] = Value::Null;
         if forget {
@@ -135,7 +135,7 @@ impl Service {
     }
 
     fn request_context(&mut self) -> Result<u32> {
-        let fields = self.data.start_fields();
+        let fields = self.data.start_fields()?;
         let reply = self.request((3, 258), fields, 25.)?;
         if reply.require(3)? != 0 {
             bail!(Rejected);
@@ -155,10 +155,10 @@ impl Service {
             mode.get(1).len() == 24 && word(mode.get(1), 8)? == 1,
             "not in normal mode"
         );
-        ensure!(
-            self.request((11, 258), vec![int(1, 0)], 12.)?.require(3)? == 5,
-            "SIM not ready"
-        );
+        let sim = self.request((11, 258), vec![int(1, 0)], 12.)?;
+        ensure!(sim.require(3)? == 5, "SIM not ready");
+        let card = telephony::subscription(self, &sim).context(notice!("sim_network"))?;
+        self.bind_card(&card)?;
         self.ask((1, 18), subscription(INDICATIONS))?;
         if self.radio.activation != Some(0) {
             let status = self.activate()?;
@@ -184,7 +184,23 @@ impl Service {
             reg = self.ask((7, 283), vec![int(1, 0)])?;
         }
         ensure!(reg.require(13)? == 0, "home network required");
-        self.radio.ps_home = true;
+        self.bind_card_after_attach()?;
+        ensure!(
+            self.radio.ps_home && !self.radio.roaming,
+            "home network required"
+        );
+        let apn = crate::apn::Apn::for_home(card.home).map_err(|_| notice!("data_apn"))?;
+        if self.data.uncertain || self.data.starting.is_some() {
+            ensure!(
+                self.data.apn.as_ref() == Some(&apn),
+                notice!("previous_unknown")
+            );
+        } else {
+            if self.data.apn.as_ref() != Some(&apn) {
+                self.data.cancel_v4();
+            }
+            self.data.apn = Some(apn);
+        }
         Ok(())
     }
 
@@ -241,7 +257,15 @@ impl Service {
             }
             bail!("activation not confirmed");
         }
-        ensure!(!self.data.other.contains(&id), "bearer ownership conflict");
+        self.bind_card_after_attach()?;
+        ensure!(
+            self.radio.ps_home && !self.radio.roaming,
+            "home network required"
+        );
+        ensure!(
+            !self.data.other.contains(&id) && self.data.active.contains_key(&id),
+            "bearer ownership conflict"
+        );
         let reply = self.ask((3, 264), ints(&[(1, 0), (3, id), (4, 0)]))?;
         ensure!(
             reply.require(3)? == 0 && !self.data.other.contains(&id),

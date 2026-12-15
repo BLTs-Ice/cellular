@@ -13,7 +13,7 @@ type Toggle = unsafe extern "C" fn(Session, i32) -> i32;
 
 struct Api {
     _library: Library,
-    new: unsafe extern "C" fn(Text, Text, Text) -> Session,
+    new: unsafe extern "C" fn(Text, Text, Text, u32) -> Session,
     free: unsafe extern "C" fn(Session),
     initial: Build,
     renew: Build,
@@ -45,7 +45,7 @@ impl Api {
         unsafe {
             let lib = Library::new(pkg.join("out/voice/libd211ims.so"))?;
             Ok(Self {
-                new: *lib.get(b"d211_new")?,
+                new: *lib.get(b"d211_new_plmn")?,
                 free: *lib.get(b"d211_free")?,
                 initial: *lib.get(b"d211_initial")?,
                 renew: *lib.get(b"d211_renew")?,
@@ -70,12 +70,13 @@ pub(crate) fn check_library(pkg: &Path) -> Result<()> {
 pub(super) struct Client {
     api: Api,
     session: Session,
+    pub realm: String,
     pub local: Ipv6Addr,
     pub peer: Ipv6Addr,
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        // SAFETY: unique successful d211_new, freed exactly once before dlclose.
+        // SAFETY: unique successful d211_new_plmn, freed exactly once before dlclose.
         unsafe {
             (self.api.free)(self.session);
         }
@@ -89,27 +90,31 @@ fn build(size: usize, f: impl FnOnce(Buffer, usize) -> i32) -> Result<Vec<u8>> {
     Ok(data)
 }
 impl Client {
-    pub fn new(pkg: &Path, local: Ipv6Addr, peer: Ipv6Addr, id: &[u8; 15]) -> Result<Self> {
+    pub fn new(pkg: &Path, local: Ipv6Addr, peer: Ipv6Addr, id: &Subscription) -> Result<Self> {
         ensure!(
-            local != peer
-                && unicast(local)
-                && unicast(peer)
-                && id.starts_with(b"28603")
-                && id.iter().all(u8::is_ascii_digit),
+            local != peer && unicast(local) && unicast(peer),
             "sip-identity"
         );
         let api = Api::load(pkg)?;
         let args = [
             CString::new(peer.to_string())?,
             CString::new(local.to_string())?,
-            CString::new(id)?,
+            CString::new(id.digits())?,
         ];
-        // SAFETY: arguments are NUL-terminated and copied by d211_new. All
+        // SAFETY: arguments are NUL-terminated and copied by d211_new_plmn. All
         // subsequent calls use this owned non-null session and checked buffers.
-        let session = unsafe { (api.new)(args[0].as_ptr(), args[1].as_ptr(), args[2].as_ptr()) };
+        let session = unsafe {
+            (api.new)(
+                args[0].as_ptr(),
+                args[1].as_ptr(),
+                args[2].as_ptr(),
+                u32::from(id.home.width),
+            )
+        };
         ensure!(!session.is_null(), "sip-identity");
         Ok(Self {
             api,
+            realm: id.home.realm(),
             session,
             local,
             peer,

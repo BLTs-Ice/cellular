@@ -1,6 +1,6 @@
 //! Ownership of the internet context survives RPC reconnects. A late STOP
 //! response must not retire a different session, even after a CID is reused.
-use crate::{ari::*, network, sys::*};
+use crate::{apn::Apn, ari::*, network, sys::*};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -49,7 +49,8 @@ pub struct Session {
     pub reused: bool,
     pub stop_pending: Option<u32>,
     pub waiting_rat: bool,
-    pub tt_umts: bool,
+    pub home_umts: bool,
+    pub apn: Option<Apn>,
     pub timed_out: bool,
     pub dual: bool,
     pub rejected: bool,
@@ -87,6 +88,20 @@ impl Session {
         self.dual = false;
         self.rejected = false;
         self.retry_v4 = None;
+    }
+    pub fn discard_profile(&mut self) {
+        self.cancel_v4();
+        self.apn = None;
+        self.active.clear();
+        self.accepted = None;
+        self.starting = None;
+        self.stop_pending = None;
+        self.connected = 0.;
+        self.home_umts = false;
+        self.retry_delay = 5;
+        self.retry_at = 0.;
+        // Keep uncertain START and pending STOP barriers until resolved by
+        // the modem or a new RPC generation. Never retry them on a SIM swap.
     }
     pub fn closing(&self) -> bool {
         !self.book["pending"].is_null()
@@ -192,13 +207,18 @@ impl Session {
                 }
                 return;
             }
-            if !network::internet(f.get(6)) {
+            let Some(apn) = self.apn.as_ref().filter(|apn| apn.matches(f.get(6))) else {
                 self.other.insert(id);
-            }
+                if Some(id) == self.accepted {
+                    self.cancel_v4();
+                }
+                return;
+            };
+            let activation = network::activation(f, apn);
             if Some(id) == self.accepted {
                 self.cancel_v4();
             }
-            if let Some(v) = network::activation(f) {
+            if let Some(v) = activation {
                 self.active.insert(id, v);
                 if self.stop_pending == Some(id) {
                     self.stop_pending = None;
@@ -219,13 +239,14 @@ impl Session {
                 .as_object()
                 .is_some_and(|m| !m.values().any(|v| v.is_null() || *v == id))
     }
-    pub fn start_fields(&mut self) -> Vec<Field> {
+    pub fn start_fields(&mut self) -> Result<Vec<Field>> {
+        let apn = self.apn.as_ref().context("missing data APN")?.field();
         let ipv4 = self.retry_v4.is_some();
         self.cancel_v4();
-        self.dual = !ipv4 && self.tt_umts;
+        self.dual = !ipv4 && self.home_umts;
         let mut fields = vec![
             int(1, 0),
-            field(4, b"internet\0".to_vec()),
+            field(4, apn),
             int(5, if ipv4 { 1 } else { 3 }),
             int(8, 1),
         ];
@@ -233,7 +254,7 @@ impl Session {
             fields.push(int(12, 1));
         }
         fields.extend(ints(&[(20, 1), (23, 1), (31, 0)]));
-        fields
+        Ok(fields)
     }
     pub fn retry(&mut self) {
         if self.connected > 0.0 && now() - self.connected >= 120.0 {
@@ -345,7 +366,9 @@ mod tests {
     #[test]
     fn ipv4_retry_only_after_recognized_rejection_and_only_once() -> Result<()> {
         let mut s = Session::new(json!([1, 2, 3]), json!({}))?;
-        s.tt_umts = true;
+        assert!(s.start_fields().is_err());
+        s.apn = Some(Apn::parse("bearer.example")?);
+        s.home_umts = true;
         s.accepted = Some(0);
         s.starting = Some(0);
         let mut fields = ints(&[(1, 0), (2, 0), (4, 1), (17, u32::MAX)]);
@@ -361,14 +384,14 @@ mod tests {
             fields,
         };
         for i in 0..rejected.fields.len() {
-            s.start_fields();
+            s.start_fields()?;
             let mut other = rejected.clone();
             other.fields[i].data[0] ^= 1;
             s.observe_data(&other, None);
             assert!(!s.rejected);
         }
         s.other.clear();
-        s.start_fields();
+        s.start_fields()?;
         s.observe_data(&rejected, None);
         assert!(s.rejected && s.dual && s.may_recycle(0));
         s.retry_v4 = Some(now());
@@ -376,14 +399,15 @@ mod tests {
             key: (3, 258),
             seq: 1,
             trx: 0,
-            fields: s.start_fields(),
+            fields: s.start_fields()?,
         };
+        assert_eq!(start.get(4), b"bearer.example\0");
         assert_eq!(start.num(5), Some(1));
         assert_eq!(start.num(12), None);
         assert!(!s.dual && s.retry_v4.is_none() && !s.rejected);
         s.observe_data(&rejected, None);
         assert!(!s.rejected);
-        start.fields = s.start_fields();
+        start.fields = s.start_fields()?;
         assert_eq!(start.num(5), Some(3));
         assert_eq!(start.num(12), Some(1));
         assert!(s.dual);

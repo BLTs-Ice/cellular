@@ -97,9 +97,9 @@ API int d211_step(Session* s, int op, const char* arg, size_t n) noexcept {
         s->pending.clear();
         std::string_view t(arg, n);
         switch (op) {
-            case 1: {  // only explicit dial of a normalized Turkish subscriber number
-                if (s->voice || s->userCall || t.size() != 13 || !t.starts_with("+90") ||
-                    std::string_view("2345").find(t[3]) == std::string_view::npos ||
+            case 1: {  // Only explicit subscriber calls in international format.
+                if (s->voice || s->userCall || t.size() < 8 || t.size() > 16 ||
+                    !t.starts_with('+') || t[1] == '0' ||
                     t.substr(1).find_first_not_of("0123456789") != std::string_view::npos) return -1;
                 s->userCall = true;
                 s->target = imsd::msg::RuriFor(t, s->ctx.id.domain);

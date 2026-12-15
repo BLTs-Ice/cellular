@@ -1,23 +1,19 @@
 use super::*;
 
+/// The caller supplies an international number. A subscriber's home
+/// network does not determine the destination's country code.
+pub(super) fn subscriber_number(value: &[u8]) -> bool {
+    value.strip_prefix(b"+").is_some_and(|digits| {
+        (7..=15).contains(&digits.len())
+            && digits[0] != b'0'
+            && digits.iter().all(u8::is_ascii_digit)
+    })
+}
+
 fn destination(raw: &str) -> Result<String> {
     let n = telephony::dial_number(raw)?;
-    let d = match n.len() {
-        10 => Some(n.as_str()),
-        11 => n.strip_prefix('0'),
-        12 => n.strip_prefix("90"),
-        13 => n.strip_prefix("+90"),
-        14 => n.strip_prefix("0090"),
-        _ => None,
-    }
-    .context(notice!("bad_number"))?;
-    ensure!(
-        d.len() == 10
-            && d.bytes().all(|b| b.is_ascii_digit())
-            && matches!(d.as_bytes()[0], b'2'..=b'5'),
-        notice!("bad_number")
-    );
-    Ok(format!("+90{d}"))
+    ensure!(subscriber_number(n.as_bytes()), notice!("bad_number"));
+    Ok(n)
 }
 
 fn progress(v: &Value) -> Result<Value> {
@@ -235,6 +231,8 @@ impl Service {
             ["dial", number] => {
                 ensure!(!self.occupied(), notice!("control_busy"));
                 let number = destination(number)?;
+                self.confirm_ims_card().context(notice!("sim_network"))?;
+                ensure!(self.access_ready(), notice!("no_call"));
                 self.ims
                     .channel()?
                     .send(format!("dial {number}").as_bytes())?;
@@ -248,6 +246,10 @@ impl Service {
                     !answer || call.unwrap()["state"] == "incoming",
                     notice!("no_call")
                 );
+                if answer {
+                    self.confirm_ims_card().context(notice!("sim_network"))?;
+                    ensure!(self.access_ready(), notice!("no_call"));
+                }
                 self.ims.channel()?.send(op.as_bytes())?;
                 self.ims_event(if answer { "connecting" } else { "ending" }, "", "")?;
             }
@@ -304,22 +306,18 @@ mod tests {
     use super::*;
     #[test]
     fn dial_plan_and_safe_stats() {
-        for s in [
-            "5000000000",
-            "05000000000",
-            "905000000000",
-            "00905000000000",
-            "+905000000000",
-        ] {
-            assert_eq!(destination(s).unwrap(), "+905000000000");
-        }
+        assert_eq!(destination("+1 (202) 555-0123").unwrap(), "+12025550123");
+        assert_eq!(destination("+44 20 7946 0123").unwrap(), "+442079460123");
         for s in [
             "112",
             "911",
             "00",
-            "0500000000#",
-            "+10000000001",
-            "09000000000",
+            "5551234",
+            "020 7946 0100",
+            "+112",
+            "+0123456789",
+            "+1234567#",
+            "+1234567890123456",
         ] {
             assert!(destination(s).is_err());
         }

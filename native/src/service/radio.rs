@@ -1,4 +1,70 @@
 use super::*;
+use crate::carrier::{Plmn, Subscription};
+
+// The registration record identifies the serving operator numerically.
+// Its MNC does not tell us how many digits the SIM uses.
+#[derive(Copy, Clone)]
+pub(super) struct Serving {
+    mcc: u16,
+    mnc: u16,
+    rat: u32,
+}
+impl Serving {
+    fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() != 12 || word(raw, 4).ok()? != 0 {
+            return None;
+        }
+        let mcc = u16::from_le_bytes([raw[0], raw[1]]);
+        let mnc = u16::from_le_bytes([raw[2], raw[3]]);
+        let rat = word(raw, 8).ok()?;
+        ((1..=999).contains(&mcc) && mnc <= 999 && (1..=3).contains(&rat)).then_some(Self {
+            mcc,
+            mnc,
+            rat,
+        })
+    }
+}
+impl RadioState {
+    pub(super) fn lte(&self) -> bool {
+        self.ps_home && self.serving.is_some_and(|s| s.rat == 3)
+    }
+    pub(super) fn permits_ims(&self, home: Plmn, lte: bool) -> bool {
+        if self.roaming || (lte && !self.lte()) {
+            return false;
+        }
+        // Wi-Fi calling also works without a packet registration. While
+        // registered, a different PLMN must never select an IMS identity.
+        !self.ps_home
+            || self
+                .serving
+                .is_some_and(|s| s.mcc == home.mcc && s.mnc == home.mnc)
+    }
+
+    fn registration(&mut self, f: &Frame) -> bool {
+        let (ps, plmn, roaming) = if f.key.1 == 539 {
+            (6, 11, 13)
+        } else {
+            (5, 10, 12)
+        };
+        if f.num(1) != Some(0) || !f.distinct() || f.num(ps).is_none() {
+            self.ps_home = false;
+            self.serving = None;
+            self.roaming = true;
+            return false;
+        }
+        let registered = f.num(ps) == Some(0);
+        let home = registered && f.num(roaming) == Some(0);
+        self.serving = home.then(|| Serving::decode(f.get(plmn))).flatten();
+        self.ps_home = home && self.serving.is_some();
+        if registered {
+            self.roaming = !self.ps_home;
+        }
+        if f.key.1 == 769 {
+            self.poll = 0.;
+        }
+        self.serving.is_some_and(|s| s.rat == 2)
+    }
+}
 
 impl Radio for Service {
     fn port(&mut self) -> Result<&mut Port> {
@@ -42,25 +108,9 @@ impl Radio for Service {
                 }
             }
             (7, 539 | 769) => {
-                let (ps, plmn, roaming) = if f.key.1 == 539 {
-                    (6, 11, 13)
-                } else {
-                    (5, 10, 12)
-                };
-                let id = f.get(plmn);
-                let home = f.num(ps) == Some(0) && f.num(roaming) == Some(0);
-                let tt = id.starts_with(&[0x1e, 1, 3, 0]);
-                let matches = tt && id.len() == 12 && word(id, 4)? == 0;
-                self.radio.tt_lte = matches && word(id, 8)? == 3;
-                self.data.tt_umts = matches && f.num(1) == Some(0) && home && word(id, 8)? == 2;
-                if !self.data.tt_umts {
+                self.data.home_umts = self.radio.registration(f);
+                if !self.data.home_umts {
                     self.data.cancel_v4();
-                }
-                if f.num(ps) == Some(0) {
-                    self.radio.roaming = !home || !tt;
-                }
-                if f.key.1 == 769 {
-                    self.radio.poll = 0.;
                 }
             }
             (8, 770) => self.rat_mode(f.get(2))?,
@@ -163,10 +213,97 @@ impl Service {
         Ok(())
     }
 
+    // Guard every long-running activation and SIM challenge. Only the
+    // event loop may retire a worker, outside its own challenge handler.
+    pub(super) fn bind_card(&mut self, sim: &Subscription) -> Result<()> {
+        let key = sim.card_key();
+        if self
+            .subscriber
+            .as_ref()
+            .is_some_and(|previous| *previous != key)
+        {
+            self.radio.poll = 0.;
+            self.radio.ps_home = false;
+            self.radio.serving = None;
+            self.radio.card_changed = true;
+            self.ims.forget_pdn();
+            bail!(notice!("sim_network"));
+        }
+        self.subscriber = Some(key);
+        Ok(())
+    }
+
+    pub(super) fn bind_card_after_attach(&mut self) -> Result<()> {
+        let frame = self.request((11, 258), vec![int(1, 0)], 8.)?;
+        let current = telephony::subscription(self, &frame).context(notice!("sim_network"))?;
+        self.bind_card(&current)
+    }
+
+    pub(super) fn observe_card(&mut self, current: Option<&Subscription>) -> Result<()> {
+        let next = current.map(Subscription::card_key);
+        if self.subscriber == next {
+            return Ok(());
+        }
+        if self.subscriber.is_some() {
+            self.retire_ims_card();
+            // Never claim a late indication or send a STOP under a different SIM.
+            self.data.discard_profile();
+            self.clear_link(true)?;
+            self.end_recovery()?;
+            self.radio.ps_home = false;
+            self.radio.serving = None;
+            self.state["registered"] = json!(false);
+            self.state["rat"] = json!("");
+            self.radio.poll = now() + 1.;
+        }
+        self.subscriber = next;
+        self.radio.card_changed = false;
+        Ok(())
+    }
+
+    fn refresh_card(&mut self) -> Result<()> {
+        if self.radio.card_changed {
+            return self.observe_card(None);
+        }
+        if self.state["data"] != true
+            && (self.subscriber.is_none()
+                || (self.state["data_wanted"] != true
+                    && self.data.starting.is_none()
+                    && !self.data.uncertain
+                    && self.ims.access.is_none()
+                    && self.state["ims_volte"] != true
+                    && self.state["ims_wifi"] != true))
+        {
+            return Ok(());
+        }
+        // A timed out SIM read alone is not evidence of a replacement.
+        let Ok(frame) = self.request((11, 258), vec![int(1, 0)], 8.) else {
+            return Ok(());
+        };
+        if frame.distinct() {
+            match frame.num(3) {
+                Some(5) => {
+                    if let Some(known) = &self.subscriber {
+                        if matches!(known.same_subscriber(&frame), Ok(false)) {
+                            // Retire even if the replacement SIM has no EF_AD.
+                            self.observe_card(None)?;
+                        }
+                    } else if let Ok(card) = telephony::subscription(self, &frame) {
+                        self.observe_card(Some(&card))?;
+                    }
+                }
+                Some(_) => self.observe_card(None)?,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh(&mut self) -> Result<()> {
         self.radio.poll = now() + 15.;
         let reg = self.ask((7, 283), vec![int(1, 0)])?;
-        self.radio.ps_home = reg.require(6)? == 0 && reg.num(13) == Some(0);
+        // observe() processes both registration replies and indications.
+        reg.require(6)?;
         self.state["registered"] = json!(reg.num(6) == Some(0) || reg.num(3) == Some(0));
         let mode = self.ask((8, 259), vec![int(1, 0)])?;
         self.rat_mode(mode.get(3))?;
@@ -187,6 +324,7 @@ impl Service {
             self.data.waiting_rat =
                 (rat == 2 && self.state["umts"] != true) || (rat == 3 && self.state["lte"] != true);
         }
+        self.refresh_card()?;
         if now() - self.radio.signal_time > 60. {
             update(&mut self.state, json!({"bars":0,"signal":0}));
         }
@@ -287,5 +425,85 @@ impl Service {
             nap(0.1);
         }
         Ok(format!("call={id}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(reply: bool, home: Plmn, rat: u32, roaming: u32) -> Frame {
+        let mut network = home.mcc.to_le_bytes().to_vec();
+        network.extend(home.mnc.to_le_bytes());
+        network.extend([0; 4]);
+        network.extend(rat.to_le_bytes());
+        let k = u16::from(reply);
+        Frame {
+            key: (7, if reply { 539 } else { 769 }),
+            seq: 0,
+            trx: 0,
+            fields: vec![
+                int(1, 0),
+                int(5 + k, 0),
+                field(10 + k, network),
+                int(12 + k, roaming),
+            ],
+        }
+    }
+
+    #[test]
+    fn home_network_must_match_for_lte_and_registered_wifi() -> Result<()> {
+        let a = Subscription::new(b"001070000000000", 2)?.home;
+        let b = Subscription::new(b"999432000000000", 3)?.home;
+        let mut radio = RadioState::default();
+        assert!(radio.permits_ims(a, false));
+        assert!(!radio.permits_ims(a, true));
+        for (home, other) in [(a, b), (b, a)] {
+            for reply in [false, true] {
+                assert!(!radio.registration(&record(reply, home, 3, 0)));
+                assert!(radio.lte());
+                assert!(radio.permits_ims(home, true));
+                assert!(radio.permits_ims(home, false));
+                assert!(!radio.permits_ims(other, true));
+                assert!(!radio.permits_ims(other, false));
+                assert!(radio.registration(&record(reply, home, 2, 0)));
+                assert!(!radio.permits_ims(home, true));
+                assert!(radio.permits_ims(home, false));
+                assert!(!radio.registration(&record(reply, home, 2, 1)));
+                assert!(!radio.permits_ims(home, false));
+                assert!(!radio.permits_ims(home, true));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_or_duplicate_registration_cannot_reuse_previous_lte() -> Result<()> {
+        let home = Subscription::new(b"001070000000000", 2)?.home;
+        let mut radio = RadioState::default();
+        let valid = record(true, home, 3, 0);
+        let mut malformed = vec![record(true, home, 4, 0)];
+        for offset in [0, 2, 4, 8] {
+            let mut bad = valid.clone();
+            bad.fields[2].data[offset..offset + 2].fill(0xff);
+            malformed.push(bad);
+        }
+        let mut duplicate = valid.clone();
+        duplicate.fields.push(int(13, 0));
+        malformed.push(duplicate);
+        let mut wrong_sim = valid.clone();
+        wrong_sim.fields[0] = int(1, 1);
+        malformed.push(wrong_sim);
+        let mut short = valid.clone();
+        short.fields[2].data.pop();
+        malformed.push(short);
+        for bad in malformed {
+            radio.registration(&valid);
+            assert!(!radio.registration(&bad));
+            assert!(!radio.lte());
+            assert!(!radio.permits_ims(home, true));
+            assert!(!radio.permits_ims(home, false));
+        }
+        Ok(())
     }
 }

@@ -40,13 +40,7 @@ impl Dialog {
         let mut received = None;
         match op {
             Op::Dial => {
-                ensure!(
-                    data.len() == 13
-                        && data.starts_with(b"+90")
-                        && matches!(data[3], b'2'..=b'5')
-                        && data[1..].iter().all(u8::is_ascii_digit),
-                    "ims-number"
-                );
+                ensure!(super::super::control::subscriber_number(data), "ims-number");
                 self.number = std::str::from_utf8(data)?.to_owned();
                 self.direction = "outgoing";
             }
@@ -447,7 +441,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")),
             ip.parse().unwrap(),
             "2001:db8::41".parse().unwrap(),
-            b"286030000000000",
+            &Subscription::new(b"001070000000000", 2).unwrap(),
         )
         .unwrap();
         c.initial().unwrap();
@@ -459,8 +453,8 @@ mod tests {
         c.transport(true).unwrap();
         c.register(false).unwrap();
         c.profile([
-            "sip:+905000000000@test.invalid;user=phone".into(),
-            "tel:+905000000000".into(),
+            "sip:+12025550123@test.invalid;user=phone".into(),
+            "tel:+12025550123".into(),
             "<sip:proxy.test;lr>".into(),
         ])
         .unwrap();
@@ -484,9 +478,9 @@ mod tests {
             let (mut a, mut b) = (client("2001:db8::40"), client("2001:db8::42"));
             let (mut left, mut right) = (Dialog::default(), Dialog::default());
             assert!(left.actions(&mut a, Op::Dial, b"112").is_err());
-            let start = left.actions(&mut a, Op::Dial, b"+905000000000").unwrap();
-            let invite = packet(&start, b"INVITE sip:+905000000000@");
-            assert!(!String::from_utf8_lossy(&invite).contains("286030000000000"));
+            let start = left.actions(&mut a, Op::Dial, b"+12025550123").unwrap();
+            let invite = packet(&start, b"INVITE sip:+12025550123@");
+            assert!(!String::from_utf8_lossy(&invite).contains("001070000000000"));
             let incoming = right.actions(&mut b, Op::Receive, &invite).unwrap();
             assert_eq!(right.state, "incoming");
             let ring = packet(&incoming, b"SIP/2.0 180");

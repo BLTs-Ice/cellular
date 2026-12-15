@@ -312,6 +312,45 @@ mod tests {
         Ok(serde_json::from_str(&line)?)
     }
     #[test]
+    fn sim_swap_drops_previous_bearer_even_with_the_same_apn_and_plmn() -> Result<()> {
+        use crate::{apn::Apn, carrier::Subscription};
+        let (_tmp, mut s) = owner()?;
+        let first = Subscription::new(b"001070000000000", 2)?;
+        let second = Subscription::new(b"001070000000001", 2)?;
+        assert_eq!(first.home, second.home);
+        s.bind_card(&first)?;
+        s.data.apn = Some(Apn::parse("data.example")?);
+        s.data.active.insert(1, json!({"cid":1}));
+        s.data.starting = Some(1);
+        s.data.retry_v4 = Some(30.);
+        s.data.accepted = Some(1);
+        s.state["data"] = json!(true);
+        s.state["data_wanted"] = json!(true);
+        s.observe_card(Some(&first))?;
+        assert!(s.data.apn.is_some());
+        assert!(s.bind_card(&second).is_err());
+        assert!(!s.radio.ps_home);
+        s.observe_card(Some(&second))?;
+        assert!(s.data.apn.is_none());
+        assert!(s.data.active.is_empty());
+        assert!(s.data.retry_v4.is_none());
+        assert!(s.data.starting.is_none() && s.data.accepted.is_none());
+        assert_eq!(s.state["data"], false);
+        assert_eq!(s.state["data_wanted"], true);
+        s.bind_card(&second)?;
+        assert!(s.bind_card(&first).is_err());
+        s.data.uncertain = true;
+        s.data.book = json!({"pending":{"cid":3, "confirmed":false}});
+        s.observe_card(None)?;
+        assert!(s.data.uncertain && s.data.closing());
+        assert!(s.subscriber.is_none());
+        s.publish()?;
+        let status = fs::read_to_string(s.run.join("status.json"))?;
+        assert!(!status.contains("00107") && !status.contains("data.example"));
+        Ok(())
+    }
+
+    #[test]
     fn command_requires_one_complete_line() -> Result<()> {
         let (_tmp, mut s) = owner()?;
         for invalid in [

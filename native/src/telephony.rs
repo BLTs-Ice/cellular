@@ -1,6 +1,6 @@
 //! The private control channel may return numbers. The world-readable
 //! status file only receives a call ID and its state.
-use crate::{ari::*, notice::notice, sms, sys::wall_time};
+use crate::{ari::*, carrier::Subscription, notice::notice, sms, sys::wall_time};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -236,7 +236,7 @@ fn read_sim(port: &mut impl Radio, id: u16) -> Option<Vec<u8>> {
             ],
         )
         .ok()?;
-    if word(reply.get(3), 0).ok()? != 0 {
+    if !reply.distinct() || word(reply.get(3), 0).ok()? != 0 {
         return None;
     }
     let data = reply.get(4);
@@ -244,27 +244,14 @@ fn read_sim(port: &mut impl Radio, id: u16) -> Option<Vec<u8>> {
     Some(data.get(4..4 + len)?.to_vec())
 }
 
-fn operator(imsi: &[u8], admin: &[u8]) -> Option<String> {
-    let n = if admin.get(3).is_some_and(|b| b & 15 == 3) {
-        6
-    } else {
-        5
-    };
-    let digits: String = imsi
-        .get(1..)?
-        .iter()
-        .flat_map(|b| [b & 15, b >> 4])
-        .skip(1)
-        .filter(|n| *n <= 9)
-        .take(n)
-        .map(|b| (b'0' + b) as char)
-        .collect();
-    (digits.len() == n).then(|| format!("{}-{}", &digits[..3], &digits[3..]))
+pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {
+    let admin = read_sim(port, 0x6fad).context("sip-identity")?;
+    Subscription::from_sim(f, &admin)
 }
 
 pub fn sim(port: &mut impl Radio) -> Result<String> {
     let f = port.request((11, 258), vec![int(1, 0)], 12.0)?;
-    let admin = read_sim(port, 0x6fad).unwrap_or_default();
+    let home = subscription(port, &f).ok().map(|s| s.home.key());
     let spn = read_sim(port, 0x6f46).unwrap_or_default();
     let show = |tag| word(f.get(tag), 0).map_or_else(|_| "-".to_owned(), |n| n.to_string());
     let mut out = format!(
@@ -281,7 +268,7 @@ pub fn sim(port: &mut impl Radio) -> Result<String> {
         " init_cause={} sim_cause={} operator={}",
         show(27),
         show(28),
-        operator(f.get(15), &admin).unwrap_or_else(|| "-".to_owned())
+        home.as_deref().unwrap_or("-")
     ));
     let name: String = spn
         .iter()
@@ -458,7 +445,7 @@ mod service_tests {
                 vec![
                     int(3, 5),
                     int(4, 3),
-                    field(15, [8, 0x29, 0x68, 0x30, 0x11, 0x11, 0x11, 0x11, 0x11]),
+                    field(15, [8, 0x09, 0x10, 0x70, 0x11, 0x11, 0x11, 0x11, 0x11]),
                     field(21, [3, 3, 10, 10]),
                 ],
                 vec![int(3, 0), field(4, [4, 0, 0, 0, 0, 0, 0, 2])],
@@ -468,7 +455,7 @@ mod service_tests {
         };
         let report = sim(&mut fake)?;
         assert!(
-            report.contains("operator=286-03")
+            report.contains("operator=001-07")
                 && !report.contains("11111")
                 && report.contains("spn=Test")
         );

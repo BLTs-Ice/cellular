@@ -29,10 +29,10 @@ pub(super) fn global(ip: Ipv4Addr) -> bool {
         || (a == 192 && b == 0 && c == 0 && !matches!(ip.octets()[3], 9 | 10))
         || (a == 192 && b == 88 && c == 99))
 }
-fn question(nonce: [u8; 2]) -> Vec<u8> {
+fn question(nonce: [u8; 2], gateway: &str) -> Vec<u8> {
     let mut q = nonce.to_vec();
     q.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    for s in GATEWAY.split('.') {
+    for s in gateway.split('.') {
         q.push(s.len() as u8);
         q.extend(s.as_bytes());
     }
@@ -67,7 +67,7 @@ fn name_at(data: &[u8], mut off: usize) -> Result<(String, usize)> {
     }
     bail!("wifi-dns-format")
 }
-fn answers(data: &[u8], nonce: [u8; 2]) -> Result<Vec<Ipv4Addr>> {
+fn answers(data: &[u8], nonce: [u8; 2], gateway: &str) -> Result<Vec<Ipv4Addr>> {
     let word = |at: usize| -> Result<u16> {
         Ok(u16::from_be_bytes(
             data.get(at..at + 2)
@@ -82,7 +82,7 @@ fn answers(data: &[u8], nonce: [u8; 2]) -> Result<Vec<Ipv4Addr>> {
             && word(2)? & 0xfa0f == 0x8000
             && word(4)? == 1
             && n <= 64
-            && question == GATEWAY
+            && question == gateway
             && word(i)? == 1
             && word(i + 2)? == 1,
         "wifi-dns-invalid"
@@ -111,18 +111,18 @@ fn answers(data: &[u8], nonce: [u8; 2]) -> Result<Vec<Ipv4Addr>> {
     }
     Ok(hosts)
 }
-fn resolve(dev: &str, dns: Ipv4Addr) -> Result<Ipv4Addr> {
+fn resolve(dev: &str, dns: Ipv4Addr, gateway: &str) -> Result<Ipv4Addr> {
     let id = random::<2>()?;
     let s = bound(dev, dns, 53)?;
-    s.send(&question(id))?;
+    s.send(&question(id, gateway))?;
     let mut buf = [0; 4096];
     let n = s.recv(&mut buf)?;
-    answers(&buf[..n], id)?
+    answers(&buf[..n], id, gateway)?
         .first()
         .copied()
         .context("wifi-no-gateway")
 }
-pub(super) fn gateway(dev: &str) -> Result<Ipv4Addr> {
+pub(super) fn gateway(dev: &str, target: &str) -> Result<Ipv4Addr> {
     for s in query(
         &["/usr/bin/nmcli", "-g", "IP4.DNS", "device", "show", dev],
         5,
@@ -134,7 +134,7 @@ pub(super) fn gateway(dev: &str) -> Result<Ipv4Addr> {
             continue;
         };
         if !(ip.is_unspecified() || ip.is_multicast() || ip.is_loopback()) {
-            if let Ok(peer) = resolve(dev, ip) {
+            if let Ok(peer) = resolve(dev, ip, target) {
                 return Ok(peer);
             }
         }
@@ -147,7 +147,8 @@ mod tests {
     #[test]
     fn only_matching_public_epdg_records() {
         let nonce = [1, 2];
-        let mut answer = question(nonce);
+        let target = "epdg.epc.mnc001.mcc001.pub.3gppnetwork.org";
+        let mut answer = question(nonce, target);
         answer[2] = 0x81;
         answer[7] = 2;
         for addr in [[127, 0, 0, 1], [1, 2, 3, 4]] {
@@ -155,15 +156,16 @@ mod tests {
             answer.extend(addr);
         }
         assert_eq!(
-            answers(&answer, nonce).unwrap(),
+            answers(&answer, nonce, target).unwrap(),
             vec![Ipv4Addr::new(1, 2, 3, 4)]
         );
         for n in 0..answer.len() {
-            assert!(answers(&answer[..n], nonce).is_err());
+            assert!(answers(&answer[..n], nonce, target).is_err());
         }
-        assert!(answers(&answer, [1, 3]).is_err());
+        assert!(answers(&answer, [1, 3], target).is_err());
+        assert!(answers(&answer, nonce, "epdg.epc.mnc007.mcc001.pub.3gppnetwork.org").is_err());
         answer[12] = 192;
         answer[13] = 12;
-        assert!(answers(&answer, nonce).is_err());
+        assert!(answers(&answer, nonce, target).is_err());
     }
 }

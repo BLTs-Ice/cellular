@@ -20,6 +20,7 @@ pub(super) struct Gate {
     pub hold: bool,
     pub after: f64,
     failures: u8,
+    transport_hold: bool,
 }
 impl Gate {
     pub fn ready(self, t: f64) -> bool {
@@ -32,37 +33,37 @@ impl Gate {
         };
     }
     pub fn failed(&mut self, reason: &str, release: &str, t: f64) {
-        self.hold |= matches!(
-            reason,
-            "usim-denied"
-                | "usim-network-auth"
-                | "usim-unsupported"
-                | "usim-input"
-                | "usim-rejected"
-                | "usim-bad-response"
-                | "sip-identity"
-                | "sip-realm"
-                | "sip-403"
-                | "protected-403"
-                | "protected-401"
-                | "sip-security"
-                | "sip-auth-method"
-                | "wifi-certificate"
-                | "wifi-identity"
-                | "wifi-wrong-gateway"
-                | "wifi-peer-bad-msk"
-                | "wifi-peer-eap-failure"
-                | "wifi-peer-reject-first"
-                | "wifi-peer-reject-later"
-                | "wifi-auth-refused"
-                | "wifi-no-trust"
-                | "wifi-peer-no-proof"
-                | "wifi-peer-no-id"
-                | "wifi-profile"
-                | "cid-conflict"
-                | "response-invalid"
-                | "mux-in-use"
-        ) || matches!(release, "unconfirmed" | "ownership-lost");
+        self.transport_hold |= matches!(reason, "cid-conflict" | "response-invalid" | "mux-in-use")
+            || matches!(release, "unconfirmed" | "ownership-lost");
+        self.hold |= self.transport_hold
+            || matches!(
+                reason,
+                "usim-denied"
+                    | "usim-network-auth"
+                    | "usim-unsupported"
+                    | "usim-input"
+                    | "usim-rejected"
+                    | "usim-bad-response"
+                    | "sip-identity"
+                    | "sip-realm"
+                    | "sip-403"
+                    | "protected-403"
+                    | "protected-401"
+                    | "sip-security"
+                    | "sip-auth-method"
+                    | "wifi-certificate"
+                    | "wifi-identity"
+                    | "wifi-wrong-gateway"
+                    | "wifi-peer-bad-msk"
+                    | "wifi-peer-eap-failure"
+                    | "wifi-peer-reject-first"
+                    | "wifi-peer-reject-later"
+                    | "wifi-auth-refused"
+                    | "wifi-no-trust"
+                    | "wifi-peer-no-proof"
+                    | "wifi-peer-no-id"
+                    | "wifi-profile"
+            );
         self.failures = (self.failures + 1).min(8);
         let floor = if matches!(reason, "sip-throttle" | "sip-503" | "protected-503") {
             600
@@ -94,6 +95,15 @@ impl Policy {
         match access {
             Access::Lte => &mut self.lte,
             Access::Wifi => &mut self.wifi,
+        }
+    }
+    pub fn change_sim(&mut self) {
+        // A new SIM has its own provisioning, but cannot restore ownership
+        // of a modem context whose release was never confirmed.
+        for gate in [&mut self.lte, &mut self.wifi] {
+            if !gate.transport_hold {
+                gate.reset();
+            }
         }
     }
     pub fn blocked(&self) -> Value {
@@ -130,7 +140,10 @@ mod tests {
         p.lte.failed("state-changed", "ownership-lost", 604.);
         assert_eq!(p.blocked(), json!(["volte", "wificalling"]));
         assert_eq!(p.choose(20000., true, true), None);
+        p.change_sim();
+        assert_eq!(p.blocked(), json!(["volte"]));
+        assert_eq!(p.choose(20001., true, true), Some(Access::Wifi));
         p.lte.reset();
-        assert_eq!(p.choose(20001., true, true), Some(Access::Lte));
+        assert_eq!(p.choose(20002., false, true), Some(Access::Lte));
     }
 }

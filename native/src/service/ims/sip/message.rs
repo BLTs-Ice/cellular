@@ -142,10 +142,7 @@ impl Message {
             data = &data[m.get(0).unwrap().end()..];
         }
         let get = |key: &str| fields.get(key).copied().unwrap_or("");
-        ensure!(
-            get("realm").eq_ignore_ascii_case("ims.mnc003.mcc286.3gppnetwork.org"),
-            "sip-realm"
-        );
+        ensure!(get("realm").eq_ignore_ascii_case(&c.realm), "sip-realm");
         ensure!(
             get("algorithm").eq_ignore_ascii_case("akav1-md5"),
             "sip-aka-algorithm"

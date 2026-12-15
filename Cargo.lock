@@ -54,6 +54,7 @@ dependencies = [
  "libc",
  "libloading",
  "plist",
+ "quick-xml",
  "regex",
  "serde_json",
  "sha2",
