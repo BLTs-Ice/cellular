@@ -77,6 +77,8 @@ Keep the display on, Wi-Fi down, the same brightness (2047 of 2047 here)
 and the same USB connection. Check the foreground session before starting.
 Use a trusted SSH alias that routes exclusively over the USB cable. The
 [collector](../tools/measure-resources) runs from stdin without installing files.
+This optional historical benchmark requires a test image with Python 3.
+The cellular package does not install or invoke the collector.
 
 ```sh
 set -o pipefail

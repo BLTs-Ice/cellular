@@ -1,0 +1,291 @@
+use super::*;
+
+impl Radio for Service {
+    fn port(&mut self) -> Result<&mut Port> {
+        self.port.as_mut().context(notice!("modem_not_connected"))
+    }
+    fn observe(&mut self, f: &Frame) -> Result<()> {
+        match f.key {
+            (2, 786 | 787) => {
+                if self.radio.dtmf.len() == 64 {
+                    self.radio.dtmf.pop_front();
+                }
+                self.radio.dtmf.push_back(f.key.1);
+            }
+            (2, 772 | 774 | 775 | 783) => {
+                if let Some(event) = telephony::update(&mut self.calls, f) {
+                    self.call_state();
+                    self.emit(&event);
+                    self.publish()?;
+                }
+            }
+            (3, 515 | 769 | 770) => {
+                self.data.observe_stop(&self.run.join("pdp-stop.json"), f)?;
+                if f.key.1 != 515 {
+                    self.data.observe_data(f, self.saved_cid());
+                }
+            }
+            (4, 769) => {
+                // Delivery is acknowledged only once the file AND directory
+                // are on disk. The user agent can rescan after any disconnect.
+                if let Ok(name) = sms::save(&self.storage.join("incoming-sms"), f, Some(self.gid)) {
+                    let tipd = f.get(2).first().copied().unwrap_or(0);
+                    let mode = f
+                        .get(8)
+                        .get(..4)
+                        .and_then(|s| s.try_into().ok())
+                        .unwrap_or_default();
+                    self.radio.sms.push_back((tipd, mode));
+                    self.emit(&json!({"event":"sms","record":name}));
+                } else {
+                    eprintln!("cellular inbox unavailable, delivery not acknowledged");
+                }
+            }
+            (7, 539 | 769) => {
+                let (ps, plmn, roaming) = if f.key.1 == 539 {
+                    (6, 11, 13)
+                } else {
+                    (5, 10, 12)
+                };
+                let id = f.get(plmn);
+                let home = f.num(ps) == Some(0) && f.num(roaming) == Some(0);
+                let tt = id.starts_with(&[0x1e, 1, 3, 0]);
+                let matches = tt && id.len() == 12 && word(id, 4)? == 0;
+                self.radio.tt_lte = matches && word(id, 8)? == 3;
+                self.data.tt_umts = matches && f.num(1) == Some(0) && home && word(id, 8)? == 2;
+                if !self.data.tt_umts {
+                    self.data.cancel_v4();
+                }
+                if f.num(ps) == Some(0) {
+                    self.radio.roaming = !home || !tt;
+                }
+                if f.key.1 == 769 {
+                    self.radio.poll = 0.;
+                }
+            }
+            (8, 770) => self.rat_mode(f.get(2))?,
+            (9, 772) => {
+                let strength = f.get(2).first().copied().unwrap_or(0);
+                let top = word(f.get(4), 0).ok().filter(|&n| n != 0).unwrap_or(96);
+                let share = if strength == 255 {
+                    0.
+                } else {
+                    (f64::from(strength) / f64::from(top)).min(1.)
+                };
+                let bars = if share >= 0.55 {
+                    4
+                } else if share >= 0.35 {
+                    3
+                } else if share >= 0.2 {
+                    2
+                } else {
+                    i32::from(share > 0.)
+                };
+                self.radio.signal_time = now();
+                self.state["signal"] = json!((share * 100.).round_ties_even() as u32);
+                self.state["bars"] = json!(bars);
+            }
+            (33, 769 | 771) => {
+                if let Some(status) = f.num(2) {
+                    self.radio.pri_status = Some(status);
+                }
+            }
+            (63, 775) => {
+                if let &[state] = f.get(1) {
+                    self.radio.activation = Some(state);
+                    if let Ok(v) = word(f.get(8), 4) {
+                        self.radio.loaded = Some(v != 0);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.ims.observe(f);
+        Ok(())
+    }
+}
+
+impl Service {
+    pub(super) fn until(&mut self, seconds: f64, done: impl Fn(&Service) -> bool) -> Result<()> {
+        let end = now() + seconds;
+        while !done(self) {
+            match self.receive(end) {
+                Err(e) if timed_out(&e) => break,
+                other => {
+                    other?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn activate(&mut self) -> Result<&'static str> {
+        let ticket = match prepare::ticket() {
+            Ok(v) => v,
+            Err(e) if e.is::<std::io::Error>() => return Ok("no-ticket"),
+            Err(_) => return Ok("invalid-ticket"),
+        };
+        self.ask((63, 263), vec![tv(1, [1], 0)])?.require(1)?;
+        self.until(3., |s| matches!(s.radio.activation, Some(0 | 1)))?;
+        if self.radio.activation != Some(0) {
+            self.request((63, 264), vec![tv(1, ticket, 0)], 10.)?
+                .require(1)?;
+            self.until(5., |s| s.radio.activation == Some(0))?;
+        }
+        Ok(match self.radio.activation {
+            Some(0) => "active",
+            Some(1) => "restricted",
+            Some(2) => "not-ready",
+            _ => "unknown",
+        })
+    }
+
+    fn rat_mode(&mut self, data: &[u8]) -> Result<()> {
+        if data.len() < 12 {
+            return Ok(());
+        }
+        let enabled = [
+            word(data, 0)? != 0,
+            word(data, 4)? != 0,
+            word(data, 8)? != 0,
+        ];
+        let [gsm, umts, lte] = enabled;
+        for (idx, name) in ["2G", "3G", "4G"].iter().enumerate() {
+            if self.state["rat"] == *name && !enabled[idx] {
+                self.state["rat"] = json!("");
+                self.radio.poll = 0.;
+            }
+        }
+        update(
+            &mut self.state,
+            json!({"gsm_active":gsm,"umts_active":umts,"lte_active":lte,
+            "max_active":if gsm{rat_limit(umts,lte)}else{"custom"}}),
+        );
+        Ok(())
+    }
+
+    pub(super) fn refresh(&mut self) -> Result<()> {
+        self.radio.poll = now() + 15.;
+        let reg = self.ask((7, 283), vec![int(1, 0)])?;
+        self.radio.ps_home = reg.require(6)? == 0 && reg.num(13) == Some(0);
+        self.state["registered"] = json!(reg.num(6) == Some(0) || reg.num(3) == Some(0));
+        let mode = self.ask((8, 259), vec![int(1, 0)])?;
+        self.rat_mode(mode.get(3))?;
+        let plmn = reg.get(11);
+        let rat = if plmn.len() == 12 && self.radio.ps_home {
+            word(plmn, 8)?
+        } else {
+            0
+        };
+        let name = match rat {
+            1 if self.state["gsm_active"] == true => "2G",
+            2 if self.state["umts_active"] == true => "3G",
+            3 if self.state["lte_active"] == true => "4G",
+            _ => "",
+        };
+        self.state["rat"] = json!(name);
+        if self.data.waiting_rat && !name.is_empty() {
+            self.data.waiting_rat =
+                (rat == 2 && self.state["umts"] != true) || (rat == 3 && self.state["lte"] != true);
+        }
+        if now() - self.radio.signal_time > 60. {
+            update(&mut self.state, json!({"bars":0,"signal":0}));
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_rat(&mut self) -> Result<()> {
+        let (umts, lte) = (self.state["umts"] == true, self.state["lte"] == true);
+        if self.port.is_none()
+            || (self.state["gsm_active"] == true
+                && self.state["umts_active"] == umts
+                && self.state["lte_active"] == lte)
+        {
+            return Ok(());
+        }
+        let flags = [1, 1, u32::from(umts), u32::from(lte), 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        self.state["rat"] = json!("");
+        self.radio.poll = 0.;
+        let reply = self.request((8, 258), vec![int(1, 0), field(3, flags)], 10.)?;
+        ensure!(reply.require(3)? == 1, notice!("rat_refused"));
+        let status = self.ask((8, 259), vec![int(1, 0)])?;
+        let data = status.get(3);
+        self.rat_mode(data)?;
+        ensure!(
+            data.len() >= 12
+                && word(data, 0)? == 1
+                && word(data, 4)? == u32::from(umts)
+                && word(data, 8)? == u32::from(lte),
+            notice!("rat_unconfirmed")
+        );
+        self.radio.ps_home = false;
+        self.data.waiting_rat = true;
+        self.end_recovery()?;
+        self.health.reset();
+        self.state["reachable"] = Value::Null;
+        Ok(())
+    }
+    pub(super) fn set_rat(&mut self, umts: bool, lte: bool) -> Result<()> {
+        update(
+            &mut self.state,
+            json!({"umts":umts,"lte":lte,"max":rat_limit(umts,lte)}),
+        );
+        self.message("radio_error", notice!(""));
+        self.save_prefs()?;
+        if self.port.is_some() {
+            self.busy("applying_rat")?;
+            if let Err(e) = self.apply_rat() {
+                self.message("radio_error", describe(&e));
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn ack_sms(&mut self) -> Result<()> {
+        while let Some((tipd, mode)) = self.radio.sms.pop_front() {
+            self.port()?.send(
+                (4, 260),
+                vec![
+                    int(1, 0),
+                    field(3, [tipd]),
+                    int(4, 0),
+                    field(5, vec![0; 177]),
+                    field(6, mode),
+                ],
+                None,
+            )?;
+        }
+        Ok(())
+    }
+    fn dtmf_ack(&mut self, mid: u16) -> Result<()> {
+        self.until(2., |s| s.radio.dtmf.contains(&mid))?;
+        if let Some(i) = self.radio.dtmf.iter().position(|&n| n == mid) {
+            self.radio.dtmf.drain(..=i);
+        }
+        Ok(())
+    }
+    pub(super) fn dtmf(&mut self, raw: &str) -> Result<String> {
+        let digits = telephony::tones(raw)?;
+        let id = telephony::select(&self.calls, None, &["active"])
+            .map_err(|_| notice!("no_active_call"))?;
+        self.radio.dtmf.clear();
+        for digit in digits.bytes() {
+            let result = self
+                .ask((2, 265), vec![int(1, 0), field(3, [id]), field(4, [digit])])?
+                .require(5)?;
+            ensure!(result == 0, notice!("dtmf_failed", result));
+            self.dtmf_ack(786)?;
+            nap(0.25);
+            let stop = self
+                .ask((2, 266), vec![int(1, 0), field(3, [id])])?
+                .require(4)?;
+            ensure!(stop == 0, notice!("dtmf_failed", stop));
+            self.dtmf_ack(787)?;
+            nap(0.1);
+        }
+        Ok(format!("call={id}"))
+    }
+}

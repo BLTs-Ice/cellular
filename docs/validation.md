@@ -1,7 +1,19 @@
 # Validation record
 
-The public driver and the earlier prototype use different modem transports.
-Results below apply to the indicated board and transport.
+## Native provider
+
+The Rust client and service passed an offline test on aarch64 with the
+Omarchy A `60f317b` userspace and no Python interpreter. The test verified
+the manifest, loaded the native SIP library, ran the media self-test and
+checked that installation left activation off. With no devices exposed, the
+owner published idle state, accepted local control requests, rejected a
+second owner, cleaned up its socket and restarted. Two synthetic SIP peers
+negotiated AMR-WB and exercised cancellation before answer.
+
+The following hardware results predate the Rust port. They apply to the
+indicated board, provider and transport.
+
+## Earlier device results
 
 | Test | Public driver, D211 | Earlier D211 prototype |
 | --- | --- | --- |

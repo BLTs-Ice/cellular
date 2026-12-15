@@ -1,0 +1,365 @@
+//! Root owner. Only this event loop reads the RPC port. Child processes
+//! never inherit it; they request SIM operations over a one-use local socket.
+use crate::{
+    ari::*,
+    network,
+    notice::{notice, Notice},
+    packet::{self, Session, Stop},
+    prepare,
+    settings::settings,
+    sms,
+    sys::*,
+    telephony::{self, Calls},
+};
+use anyhow::{bail, ensure, Context, Result};
+use cellular::{
+    board::{Board, RPC},
+    RUN, STATE,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    fs::{self, File},
+    io::Write,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    path::{Path, PathBuf},
+    process::Child,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+mod data;
+mod health;
+pub(crate) mod ims;
+mod radio;
+mod region;
+mod socket;
+
+static RUNNING: AtomicBool = AtomicBool::new(true);
+extern "C" fn shutdown(_: libc::c_int) {
+    RUNNING.store(false, Ordering::Relaxed);
+}
+fn rat_limit(umts: bool, lte: bool) -> &'static str {
+    match (umts, lte) {
+        (false, false) => "2g",
+        (true, false) => "3g",
+        (true, true) => "4g",
+        _ => "custom",
+    }
+}
+fn generation_of(port: &Port) -> Result<Value> {
+    packet::generation(&port.file)
+}
+fn update(v: &mut Value, patch: Value) {
+    if let Value::Object(fields) = patch {
+        v.as_object_mut().expect("status object").extend(fields);
+    }
+}
+
+#[derive(Default)]
+struct RadioState {
+    activation: Option<u8>,
+    loaded: Option<bool>,
+    probed: bool,
+    pri_status: Option<u32>,
+    ps_home: bool,
+    tt_lte: bool,
+    roaming: bool,
+    signal_time: f64,
+    poll: f64,
+    dtmf: VecDeque<u16>,
+    sms: VecDeque<(u8, [u8; 4])>,
+}
+pub struct Service {
+    board: Board,
+    run: PathBuf,
+    storage: PathBuf,
+    gid: u32,
+    port: Option<Port>,
+    radio: RadioState,
+    data: Session,
+    state: Value,
+    written: Value,
+    adopt: bool,
+    calls: Calls,
+    subscribers: Vec<UnixStream>,
+    sms_ref: u8,
+    retry: f64,
+    region_at: f64,
+    region_tries: u8,
+    preparing: Option<Child>,
+    boot_retry: f64,
+    boot_delay: u32,
+    health: health::Health,
+    ims: ims::Ims,
+}
+
+impl Service {
+    fn new(
+        board: Board,
+        run: PathBuf,
+        storage: PathBuf,
+        gid: u32,
+        supported: bool,
+    ) -> Result<Self> {
+        let prefs =
+            cellular::board::snapshot(&storage.join("settings.json")).unwrap_or_else(|_| json!({}));
+        let (umts, lte) = (prefs["umts"] != false, prefs["lte"] != false);
+        let mut state = json!({
+            "hardware":false,"modem":false,"registered":false,"data":false,
+            "data_wanted":prefs["data"]==true,"reachable":null,
+            "busy":"","error":"","rat":"","bars":0,"signal":0,
+            "lte":lte,"umts":umts,"max":rat_limit(umts,lte),
+            "lte_active":null,"umts_active":null,"gsm_active":null,"max_active":null,
+            "radio_error":"","activation":"","busy_code":"","busy_arg":[],
+            "error_code":"","error_arg":[],"radio_error_code":"","radio_error_arg":[],
+            "call":"idle","call_id":null
+        });
+        let stop = run.join("pdp-stop.json");
+        let book = if stop.try_exists()? {
+            private_json(&stop)?
+        } else {
+            json!({})
+        };
+        let ims = ims::Ims::new(supported, &storage, &mut state);
+        Ok(Self {
+            board,
+            run,
+            storage,
+            gid,
+            port: None,
+            radio: RadioState::default(),
+            data: Session {
+                book,
+                retry_delay: 5,
+                ..Session::default()
+            },
+            state,
+            written: Value::Null,
+            adopt: prefs.get("data").is_none(),
+            calls: Calls::new(),
+            subscribers: Vec::new(),
+            sms_ref: 0,
+            retry: 0.0,
+            region_at: 0.,
+            region_tries: 0,
+            preparing: None,
+            boot_retry: 0.,
+            boot_delay: 60,
+            health: health::Health::default(),
+            ims,
+        })
+    }
+
+    fn publish(&mut self) -> Result<()> {
+        let p = self.board.detect();
+        self.state["hardware"] = json!(p.is_some());
+        self.state["capabilities"] = p
+            .map(|v| v.capabilities(self.ims.supported && !self.radio.roaming))
+            .unwrap_or_else(|| json!({"networks":[],"volte":false,"wifi_calling":false}));
+        if self.written != self.state {
+            write_json(&self.run.join("status.json"), &self.state, 0o644)?;
+            self.written = self.state.clone();
+        }
+        Ok(())
+    }
+    fn message(&mut self, key: &str, msg: Notice) {
+        self.state[key] = json!(msg.to_string());
+        self.state[format!("{key}_code")] = json!(msg.code);
+        self.state[format!("{key}_arg")] = json!(msg.args);
+    }
+    fn error(&mut self, err: &anyhow::Error) {
+        // Never echo arbitrary modem input, credentials or network addresses.
+        self.message("error", describe(err));
+    }
+    fn busy(&mut self, code: &'static str) -> Result<()> {
+        self.message("busy", notice!(code));
+        self.publish()
+    }
+    fn emit(&mut self, v: &Value) {
+        let line = format!("{v}\n");
+        self.subscribers
+            .retain_mut(|c| c.write_all(line.as_bytes()).is_ok());
+    }
+    fn call_state(&mut self) {
+        let current = telephony::current(&self.calls);
+        self.state["call"] = current.map_or_else(|| json!("idle"), |v| v["state"].clone());
+        self.state["call_id"] = current.map_or(Value::Null, |v| v["id"].clone());
+    }
+    fn save_prefs(&self) -> Result<()> {
+        let mut prefs = json!({"umts":self.state["umts"],"lte":self.state["lte"]});
+        if !self.adopt {
+            prefs["data"] = self.state["data_wanted"].clone();
+        }
+        write_json(&self.storage.join("settings.json"), &prefs, 0o644)
+    }
+    fn wanted(&mut self, on: bool) -> Result<()> {
+        self.adopt = false;
+        if !on {
+            self.end_recovery()?;
+        }
+        self.state["data_wanted"] = json!(on);
+        self.save_prefs()?;
+        self.publish()
+    }
+    fn detach(&mut self) {
+        self.port = None;
+        self.data.stop_owner = false;
+        self.radio = RadioState::default();
+        self.health.reset();
+        self.retry = now() + 3.;
+        self.calls.clear();
+        update(
+            &mut self.state,
+            json!({"modem":false,"registered":false,"data":false,"reachable":null,
+            "bars":0,"signal":0,"rat":"","call":"idle","call_id":null,
+            "gsm_active":null,"lte_active":null,"umts_active":null,"max_active":null}),
+        );
+    }
+    fn cold_start(&mut self) -> Result<()> {
+        let failure = if let Some(child) = &mut self.preparing {
+            let Some(status) = child.try_wait()? else {
+                return Ok(());
+            };
+            self.preparing = None;
+            self.retry = 0.;
+            if status.success() && self.board.present(RPC) {
+                self.boot_delay = 60;
+                self.message("error", notice!(""));
+                return self.busy("");
+            }
+            notice!(
+                "prepare_failed_retry",
+                status.code().unwrap_or(-1),
+                self.boot_delay
+            )
+        } else {
+            if self.port.is_some()
+                || self.adopt
+                || self.state["data_wanted"] != true
+                || self.data.closing()
+                || self.data.uncertain
+                || self.data.starting.is_some()
+                || now() < self.boot_retry
+                || Path::new(RPC).exists()
+                || Path::new(prepare::PDP).exists()
+                || Path::new(prepare::PENDING).exists()
+                || self.board.detect().is_none()
+                || prepare::busy()
+            {
+                return Ok(());
+            }
+            match command(&["/usr/lib/cellular/cellulard", "--prepare"], 420).spawn() {
+                Ok(child) => {
+                    self.preparing = Some(child);
+                    self.message("error", notice!(""));
+                    return self.busy("preparing");
+                }
+                Err(_) => notice!("prepare_error_retry", self.boot_delay),
+            }
+        };
+        self.boot_retry = now() + f64::from(self.boot_delay);
+        self.boot_delay = (self.boot_delay * 2).min(1800);
+        if self.state["data_wanted"] == true {
+            self.message("error", failure);
+        }
+        self.busy("")
+    }
+    fn attach(&mut self) -> Result<()> {
+        if self.port.is_some() || self.preparing.is_some() || now() < self.retry {
+            return Ok(());
+        }
+        self.retry = now() + 3.;
+        if !self.board.present(RPC) || prepare::busy() {
+            return Ok(());
+        }
+        let port = Port::new(self.board.open(RPC)?)?;
+        let generation = generation_of(&port)?;
+        if self.data.generation != generation {
+            self.data = Session::new(generation, self.data.book.clone())?;
+        }
+        self.port = Some(port);
+        self.radio = RadioState::default();
+        ensure!(
+            self.ask((1, 269), vec![])?.require(1)? == 4,
+            notice!("modem_not_ready")
+        );
+        self.ask((1, 18), subscription(INDICATIONS))?;
+        let activation = self.activate().unwrap_or("error");
+        self.state["activation"] = json!(activation);
+        if !matches!(activation, "no-ticket" | "invalid-ticket") {
+            settings(self, false);
+        }
+        self.port()?.send((9, 258), ints(&[(1, 0), (2, 1)]), None)?;
+        let id = self.saved_cid().filter(|_| !self.data.closing());
+        if let Some(id) = id {
+            if self.data.connected == 0. {
+                self.data.connected = now();
+            }
+            self.data.seen.insert(id);
+            if self.adopt {
+                self.wanted(true)?;
+            }
+        }
+        self.state["modem"] = json!(true);
+        self.state["data"] = json!(id.is_some());
+        self.message("error", notice!(""));
+        if self.data.closing() {
+            if let Some(n) = packet::cid(&self.data.book["pending"]["cid"]) {
+                self.data.seen.insert(n);
+            }
+            self.finish_stop()?;
+        } else if id.is_some() && self.state["data_wanted"] != true && !self.adopt {
+            self.data_off(Stop::User)?;
+        }
+        self.refresh()?;
+        if let Err(e) = self.apply_rat() {
+            if e.is::<Rejected>() || e.is::<Notice>() {
+                self.message("radio_error", describe(&e));
+            } else {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn describe(err: &anyhow::Error) -> Notice {
+    err.downcast_ref::<Notice>().cloned().unwrap_or_else(|| {
+        let text = if timed_out(err) {
+            "Modem request timed out"
+        } else if err.is::<Rejected>() {
+            "Modem request rejected"
+        } else {
+            "Mobile service unavailable"
+        };
+        notice!("unexpected", text)
+    })
+}
+
+pub fn serve(board: Board, supported: bool) -> Result<()> {
+    let (_, gid) = socket::tablet_ids()?;
+    let mut svc = Service::new(
+        board,
+        PathBuf::from(RUN),
+        PathBuf::from(STATE),
+        gid,
+        supported,
+    )?;
+    // SAFETY: this handler only changes the lock-free shutdown flag.
+    unsafe {
+        libc::signal(libc::SIGTERM, shutdown as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, shutdown as *const () as libc::sighandler_t);
+    }
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(svc.run.join("owner.lock"))?;
+    lock.try_lock()?;
+    let path = svc.run.join("control.sock");
+    unlink(&path)?;
+    let server = socket::listen(&path, gid)?;
+    let result = svc.event_loop(&server);
+    svc.close_ims();
+    let _ = unlink(path);
+    result
+}

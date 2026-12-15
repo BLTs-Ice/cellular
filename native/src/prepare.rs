@@ -1,0 +1,114 @@
+//! Cold preparation runs under its own lock. It never starts a data
+//! session. The owner re-reads the user's latest data choice afterwards.
+use crate::{ari::*, firmware, settings::settings, sys::*};
+use anyhow::{ensure, Result};
+use cellular::{
+    board::{Board, PCI, ROM, RPC},
+    RUN, STATE,
+};
+use std::{
+    fs::{File, OpenOptions},
+    path::Path,
+};
+
+pub const LOCK: &str = "/run/cellular/start.lock";
+pub const PDP: &str = "/run/cellular/pdp.json";
+pub const PENDING: &str = "/run/cellular/pdp-reconnect.json";
+
+pub fn busy() -> bool {
+    match File::open(LOCK) {
+        Ok(f) => f.try_lock().is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+pub fn ticket() -> Result<Vec<u8>> {
+    let data = private_file(&Path::new(STATE).join("activation-ticket.der"), 2048)?;
+    let mut manifest = (data.len() as u16).to_le_bytes().to_vec();
+    manifest.extend_from_slice(&data);
+    manifest.resize(2050, 0);
+    Ok(manifest)
+}
+
+fn until(end: f64, mut condition: impl FnMut() -> Result<bool>) -> Result<()> {
+    while !condition()? {
+        ensure!(now() < end, "modem readiness timeout");
+        nap(0.25);
+    }
+    Ok(())
+}
+
+fn ready(port: &mut impl Radio) -> Result<()> {
+    ensure!(
+        port.ask((1, 269), vec![])?.require(1)? == 4,
+        "modem not ready"
+    );
+    let mode = port.ask((1, 271), vec![])?;
+    ensure!(
+        mode.get(1).len() == 24 && word(mode.get(1), 8)? == 1,
+        "modem is not in normal mode"
+    );
+    ensure!(
+        port.request((11, 258), vec![int(1, 0)], 12.0)?.require(3)? == 5,
+        "SIM not ready"
+    );
+    port.ask((1, 18), subscription(&[(7, 769), (3, 769)]))?;
+    let manifest = ticket()?;
+    port.ask((63, 263), vec![tv(1, [1], 0)])?;
+    port.request((63, 264), vec![tv(1, manifest, 0)], 10.0)?
+        .require(1)?;
+    settings(port, true);
+    let mut reg = port.ask((7, 283), vec![int(1, 0)])?;
+    if reg.require(6)? == 3 {
+        ensure!(
+            port.ask((7, 280), ints(&[(1, 0), (3, 0)]))?.require(3)? == 0,
+            "automatic attach refused"
+        );
+    }
+    let end = now() + 55.0;
+    while reg.require(6)? != 0 {
+        ensure!(
+            matches!(reg.require(6)?, 3 | 10) && now() < end,
+            "registration failed"
+        );
+        nap(1.0);
+        reg = port.ask((7, 283), vec![int(1, 0)])?;
+    }
+    ensure!(reg.require(13)? == 0, "home network required");
+    Ok(())
+}
+
+pub fn prepare(board: &Board) -> Result<()> {
+    let lock = OpenOptions::new().append(true).create(true).open(LOCK)?;
+    lock.try_lock()?;
+    ensure!(
+        Path::new(RUN).is_dir() && board.detect().is_some(),
+        "unknown device"
+    );
+    let driver = Path::new(PCI).join("driver");
+    if !driver.exists() {
+        run(&["/usr/bin/modprobe", "iosm"], 15)?;
+        until(now() + 10.0, || Ok(driver.exists()))?;
+    }
+    ensure!(board.bound(), "unexpected PCI driver");
+    ensure!(!Path::new(PENDING).exists(), "stale packet session");
+    if board.present(RPC) {
+        return Ok(());
+    }
+    ensure!(!Path::new(PDP).exists(), "stale packet session");
+    until(
+        now() + 10.0,
+        || Ok(board.present(ROM) || board.present(RPC)),
+    )?;
+    if !board.present(RPC) {
+        firmware::boot(board)?;
+    }
+    let end = now() + 145.0;
+    until(end, || Ok(board.present(RPC)))?;
+    let mut port = Port::new(board.open(RPC)?)?;
+    until(end, || Ok(port.ask((1, 269), vec![])?.require(1)? == 4))?;
+    until(end, || {
+        Ok(port.request((11, 258), vec![int(1, 0)], 12.0)?.require(3)? == 5)
+    })?;
+    ready(&mut port)
+}

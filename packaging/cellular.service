@@ -9,7 +9,7 @@ ConditionPathExists=/sys/bus/pci/devices/0000:01:00.0
 [Service]
 Type=simple
 Environment=PATH=/usr/bin:/bin
-ExecStart=/usr/bin/python3 -IBS /usr/lib/cellular/d211ims/runtime.py
+ExecStart=/usr/lib/cellular/cellulard
 Restart=on-failure
 RestartSec=15
 KillMode=mixed

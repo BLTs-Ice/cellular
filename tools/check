@@ -11,6 +11,7 @@ for script in tools/{check-stage,package,build,fetch-sources} packaging/arch/PKG
   bash -n "$script"
 done
 timeout -k 3 10 tools/check-kernel
+timeout -k 5 360 cargo test --frozen --all-targets --jobs "${JOBS:-4}" --target-dir out/target
 timeout -k 5 90 python3 -m unittest discover -s tests
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -33,10 +34,10 @@ fi
 grep -q 'Refusing a provisioned system' "$tmp/activation"
 unlink "$tmp/etc/cellular/enabled"
 cd "$tmp/usr/lib/cellular"
-printf '%s\n' '# fixture' >> providers/xmm7480/telephony.py
-if timeout -k 3 10 fakeroot -- python3 -IBS d211ims/runtime.py --check >"$tmp/result" 2>&1; then
+printf '%s\n' '# fixture' >> devices/d211/modem.json
+if timeout -k 3 10 ./cellulard --check >"$tmp/result" 2>&1; then
   echo 'Missing integrity check' >&2
   exit 1
 fi
-grep -q 'different-owner-build' "$tmp/result"
+grep -q 'provider hash mismatch' "$tmp/result"
 echo 'Staging and integrity checks passed.'

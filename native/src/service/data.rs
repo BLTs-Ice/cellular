@@ -1,0 +1,316 @@
+use super::*;
+
+impl Service {
+    pub(super) fn saved(&self) -> Option<Value> {
+        self.port.as_ref()?;
+        packet::saved(&self.run.join("pdp.json"), &self.data.generation)
+    }
+    pub(super) fn saved_cid(&self) -> Option<u32> {
+        packet::cid(&self.saved()?["cid"])
+    }
+
+    pub(super) fn end_recovery(&mut self) -> Result<()> {
+        self.data.timed_out = false;
+        self.data.cancel_v4();
+        if self.data.book["health_recycled"] == true
+            || self.data.book["activation_recycled"] == true
+        {
+            let mut b = self.data.book.clone();
+            b["health_recycled"] = json!(false);
+            b["activation_recycled"] = json!(false);
+            self.data.journal(&self.run.join("pdp-stop.json"), b)?;
+        }
+        self.data.recovering = false;
+        Ok(())
+    }
+
+    fn clear_link(&mut self, forget: bool) -> Result<()> {
+        self.health.reset();
+        self.state["reachable"] = Value::Null;
+        if forget {
+            unlink(self.run.join("pdp.json"))?;
+        }
+        if self.board.detect().is_some() {
+            network::clear();
+        }
+        self.state["data"] = json!(false);
+        Ok(())
+    }
+    pub(super) fn finish_stop(&mut self) -> Result<()> {
+        self.clear_link(true)?;
+        self.data.stop_pending = None;
+        if self.data.confirmed() {
+            if self.data.rejected
+                && self.data.book["activation_recycled"] == true
+                && packet::cid(&self.data.book["pending"]["cid"]) == self.data.accepted
+                && self.state["data_wanted"] == true
+            {
+                self.data.cancel_v4();
+                self.data.retry_v4 = Some(now() + 12.);
+            }
+            let mut b = self.data.book.clone();
+            b["pending"] = Value::Null;
+            self.data.journal(&self.run.join("pdp-stop.json"), b)?;
+            self.message("error", notice!(""));
+        } else {
+            self.message("error", notice!("waiting_previous_close"));
+        }
+        Ok(())
+    }
+    pub(super) fn data_off(&mut self, why: Stop) -> Result<()> {
+        if self.ims.access == Some(ims::Access::Lte) {
+            self.close_ims();
+        }
+        if why != Stop::Activation {
+            self.data.cancel_v4();
+        }
+        if self.preparing.is_some() {
+            update(&mut self.state, json!({"data":false,"reachable":null}));
+            return Ok(());
+        }
+        if self.port.is_none() {
+            return self.clear_link(false);
+        }
+        if self.data.closing() {
+            return self.finish_stop();
+        }
+        let Some(id) = self.data.starting.or_else(|| self.saved_cid()) else {
+            return self.clear_link(true);
+        };
+        let seq = self.port()?.seq;
+        let trx = self
+            .data
+            .intent(&self.run.join("pdp-stop.json"), seq, id, why)?;
+        self.busy("closing")?;
+        let result = self.stop_packet(id, trx);
+        self.finish_stop()?;
+        if self.data.closing() {
+            bail!(notice!("waiting_previous_close"));
+        }
+        result
+    }
+    fn stop_packet(&mut self, id: u32, trx: u16) -> Result<()> {
+        self.port()?.send(
+            (3, 259),
+            ints(&[(1, 0), (3, id), (5, 0), (6, 255)]),
+            Some(trx),
+        )?;
+        let end = now() + 15.;
+        while !self.data.confirmed() {
+            let f = self.receive(end)?;
+            ensure!(f.trx != trx || f.key != (1, 15), notice!("stop_refused"));
+        }
+        Ok(())
+    }
+    pub(super) fn check_stopped(&mut self) -> Result<()> {
+        if self.data.closing() {
+            if self.port.is_some() && self.data.confirmed() {
+                self.finish_stop()?;
+            }
+            return Ok(());
+        }
+        let Some(id) = self.data.stop_pending.take() else {
+            return Ok(());
+        };
+        if self.saved_cid() != Some(id) {
+            return Ok(());
+        }
+        // An old unsolicited stop for a reused CID is ambiguous. Do not
+        // tear down a bearer carrying traffic for a new session.
+        if self.data.reused && self.state["data"] == true && self.state["data_wanted"] == true {
+            match network::probe() {
+                Ok(0) => return Ok(()),
+                Err(_) => {
+                    self.data.stop_pending = Some(id);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.data.recovering = self.state["data_wanted"] == true;
+        self.clear_link(true)?;
+        self.data.retry();
+        self.message("error", notice!("session_closed"));
+        Ok(())
+    }
+
+    fn request_context(&mut self) -> Result<u32> {
+        let fields = self.data.start_fields();
+        let reply = self.request((3, 258), fields, 25.)?;
+        if reply.require(3)? != 0 {
+            bail!(Rejected);
+        }
+        let id = reply.require(5)?;
+        ensure!(id != u32::MAX, "invalid context");
+        Ok(id)
+    }
+
+    fn internet_ready(&mut self) -> Result<()> {
+        ensure!(
+            self.ask((1, 269), vec![])?.require(1)? == 4,
+            notice!("modem_not_ready")
+        );
+        let mode = self.ask((1, 271), vec![])?;
+        ensure!(
+            mode.get(1).len() == 24 && word(mode.get(1), 8)? == 1,
+            "not in normal mode"
+        );
+        ensure!(
+            self.request((11, 258), vec![int(1, 0)], 12.)?.require(3)? == 5,
+            "SIM not ready"
+        );
+        self.ask((1, 18), subscription(INDICATIONS))?;
+        if self.radio.activation != Some(0) {
+            let status = self.activate()?;
+            self.state["activation"] = json!(status);
+            if !matches!(status, "invalid-ticket" | "no-ticket") {
+                settings(self, false);
+            }
+        }
+        let mut reg = self.ask((7, 283), vec![int(1, 0)])?;
+        if reg.require(6)? == 3 {
+            ensure!(
+                self.ask((7, 280), ints(&[(1, 0), (3, 0)]))?.require(3)? == 0,
+                "attach refused"
+            );
+        }
+        let end = now() + 55.;
+        while reg.require(6)? != 0 {
+            ensure!(
+                matches!(reg.require(6)?, 3 | 10) && now() < end,
+                "not registered"
+            );
+            nap(1.);
+            reg = self.ask((7, 283), vec![int(1, 0)])?;
+        }
+        ensure!(reg.require(13)? == 0, "home network required");
+        self.radio.ps_home = true;
+        Ok(())
+    }
+
+    fn establish(&mut self) -> Result<Value> {
+        self.internet_ready()?;
+        let mut previous = std::mem::take(&mut self.data.timed_out);
+        if self.data.uncertain {
+            // Only a single unambiguous Internet activation can resolve a
+            // lost START response. Do not send a duplicate on timeout.
+            ensure!(self.data.active.len() == 1, notice!("previous_unknown"));
+            self.data.starting = self.data.active.keys().next().copied();
+            self.data.uncertain = false;
+        }
+        if self.data.starting.is_none() {
+            self.data.accepted = None;
+            self.data.other.clear();
+            self.data.active.clear();
+            self.data.stopped.clear();
+            previous = false;
+            match self.request_context() {
+                Ok(id) => {
+                    self.data.starting = Some(id);
+                    self.data.accepted = Some(id);
+                }
+                Err(e) => {
+                    self.data.uncertain = !e.is::<Rejected>();
+                    return Err(e);
+                }
+            }
+        }
+        let id = self.data.starting.context("missing context")?;
+        self.until(20., |s| {
+            s.data.active.contains_key(&id) || s.data.stopped.contains(&id)
+        })?;
+        if previous && !self.data.active.contains_key(&id) {
+            self.until(0.3, |_| false)?;
+        }
+        if self.data.stopped.contains(&id) && !self.data.active.contains_key(&id) {
+            self.data.starting = None;
+            bail!(notice!("closed_while_connecting"));
+        }
+        if !self.data.active.contains_key(&id) {
+            if self.data.may_recycle(id)
+                && self.saved().is_none()
+                && self.radio.ps_home
+                && self.state["data_wanted"] == true
+            {
+                if previous {
+                    self.data.recovering = true;
+                    self.data_off(Stop::Activation)?;
+                    bail!(notice!("activation_missing"));
+                }
+                self.data.timed_out = true;
+            }
+            bail!("activation not confirmed");
+        }
+        ensure!(!self.data.other.contains(&id), "bearer ownership conflict");
+        let reply = self.ask((3, 264), ints(&[(1, 0), (3, id), (4, 0)]))?;
+        ensure!(
+            reply.require(3)? == 0 && !self.data.other.contains(&id),
+            "binding refused"
+        );
+        let record = self
+            .data
+            .active
+            .get(&id)
+            .context(notice!("closed_while_connecting"))?
+            .clone();
+        write_json(&self.run.join("pdp.json"), &record, 0o600)?;
+        self.data.reused = !self.data.seen.insert(id);
+        self.data.starting = None;
+        Ok(record)
+    }
+
+    pub(super) fn data_on(&mut self) -> Result<()> {
+        if self.preparing.is_some() || self.data.waiting_rat || self.state["data"] == true {
+            return Ok(());
+        }
+        if self.port.is_none() {
+            ensure!(self.board.detect().is_some(), notice!("no_modem"));
+            ensure!(!prepare::busy(), notice!("busy_elsewhere"));
+            if self.board.present(RPC) {
+                self.retry = 0.;
+                self.attach()?;
+            } else {
+                return self.cold_start();
+            }
+            ensure!(self.port.is_some(), notice!("control_busy"));
+            if self.data.waiting_rat || self.state["data"] == true {
+                return Ok(());
+            }
+        }
+        ensure!(!self.data.closing(), notice!("waiting_previous_close"));
+        if let Some(time) = self.data.retry_v4.filter(|&v| v > now()) {
+            self.data.retry_at = self.data.retry_at.max(time);
+            return Ok(());
+        }
+        self.busy("connecting")?;
+        let record = match self.saved() {
+            Some(v) => v,
+            None => self.establish()?,
+        };
+        network::configure(&record).context(notice!("ip_failed"))?;
+        self.data.connected = now();
+        self.health.reset();
+        self.state["data"] = json!(true);
+        self.state["reachable"] = Value::Null;
+        self.message("error", notice!(""));
+        Ok(())
+    }
+    pub(super) fn retry_data(&mut self) -> Result<()> {
+        if self.port.is_none()
+            || self.data.closing()
+            || !self.radio.ps_home
+            || self.data.waiting_rat
+            || self.state["data"] == true
+            || self.state["data_wanted"] != true
+            || now() < self.data.retry_at
+            || (self.data.uncertain && self.data.active.is_empty())
+        {
+            return Ok(());
+        }
+        if let Err(e) = self.data_on() {
+            self.data.retry();
+            self.error(&e);
+        }
+        self.busy("")
+    }
+}

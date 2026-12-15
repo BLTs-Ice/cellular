@@ -1,0 +1,40 @@
+[package]
+name = "cellular-intel"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "cellular"
+path = "native/src/lib.rs"
+
+[[bin]]
+name = "cellular"
+path = "native/src/client.rs"
+
+[[bin]]
+name = "cellulard"
+path = "native/src/daemon.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+hex = "0.4"
+libc = "0.2"
+libloading = "0.8"
+plist = { version = "1", default-features = false }
+regex = { version = "1", default-features = false, features = ["std"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

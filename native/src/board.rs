@@ -1,0 +1,282 @@
+//! Keep the board/PCI match, port ownership checks and hardware diagnostics
+//! together. A device with the same WWAN node names is not sufficient.
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+pub const PCI: &str = "/sys/bus/pci/devices/0000:01:00.0";
+pub const PCM: &str = "/proc/device-tree/sound/baseband";
+pub const ROM: &str = "/dev/wwan0xmmboot0";
+pub const RPC: &str = "/dev/wwan0xmmrpc0";
+
+#[derive(Debug, Clone)]
+pub struct Profile {
+    pub compatible: String,
+    pub networks: Vec<String>,
+    pub ims: bool,
+    pub voice_pcm: bool,
+    pub pri: String,
+}
+
+impl Profile {
+    fn load(path: &Path, name: &str, pci: &Path) -> Option<Self> {
+        let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let ims = v["ims"].as_bool()?;
+        let voice_pcm = v["voice_pcm"].as_bool()?;
+        let pri = v["pri"].as_str()?;
+        let networks = v["networks"].as_array()?;
+        if v["compatible"] != name
+            || v["provider"] != "xmm7480"
+            || v["vendor"] != "0x8086"
+            || v["device"] != "0x7480"
+            || v["vendor"] != fs::read_to_string(pci.join("vendor")).ok()?.trim()
+            || v["device"] != fs::read_to_string(pci.join("device")).ok()?.trim()
+            || (ims && !voice_pcm)
+            || !(1..=3).contains(&networks.len())
+            || networks[..] != ["2g", "3g", "4g"][..networks.len()]
+            || !pri
+                .strip_prefix("overrides_D")?
+                .split("_D")
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        Some(Self {
+            compatible: name.to_owned(),
+            networks: networks
+                .iter()
+                .map(|n| n.as_str().unwrap().to_owned())
+                .collect(),
+            ims,
+            voice_pcm,
+            pri: pri.to_owned(),
+        })
+    }
+
+    pub fn capabilities(&self, available: bool) -> Value {
+        let voice = available && self.ims && self.voice_pcm;
+        json!({"networks": self.networks, "volte": voice && self.networks.iter().any(|n| n == "4g"),
+               "wifi_calling": voice})
+    }
+}
+
+pub struct Board {
+    root: PathBuf,
+    pub package: PathBuf,
+}
+
+impl Board {
+    pub fn system(package: PathBuf) -> Self {
+        Self {
+            root: "/".into(),
+            package,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name.trim_start_matches('/'))
+    }
+
+    pub fn detect(&self) -> Option<Profile> {
+        let compatible = fs::read(self.path("/proc/device-tree/compatible")).ok()?;
+        for raw in compatible.split(|&b| b == 0) {
+            let name = std::str::from_utf8(raw).ok()?;
+            let Some(board) = name.strip_prefix("apple,") else {
+                continue;
+            };
+            if board.is_empty()
+                || !board
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            {
+                continue;
+            }
+            let file = self.package.join("devices").join(board).join("modem.json");
+            if file.is_file() {
+                return Profile::load(&file, name, &self.path(PCI));
+            }
+        }
+        None
+    }
+
+    pub fn bound(&self) -> bool {
+        self.path(PCI)
+            .join("driver/module")
+            .canonicalize()
+            .ok()
+            .as_ref()
+            == Some(&self.path("/sys/module/iosm"))
+    }
+
+    fn port_number(&self, port: &str) -> Option<u64> {
+        if !matches!(port, ROM | RPC) || !self.bound() {
+            return None;
+        }
+        let name = Path::new(port).file_name()?;
+        let node = self
+            .path("/sys/class/wwan")
+            .join(name)
+            .canonicalize()
+            .ok()?;
+        if !node.starts_with(self.path(PCI).canonicalize().ok()?) {
+            return None;
+        }
+        let dev = fs::read_to_string(node.join("dev")).ok()?;
+        let (major, minor) = dev.trim().split_once(':')?;
+        Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?))
+    }
+
+    fn matches(&self, path: &str, meta: &fs::Metadata) -> bool {
+        meta.file_type().is_char_device() && Some(meta.rdev()) == self.port_number(path)
+    }
+
+    pub fn present(&self, port: &str) -> bool {
+        self.path(port)
+            .symlink_metadata()
+            .is_ok_and(|m| self.matches(port, &m))
+    }
+
+    pub fn open(&self, port: &str) -> Result<File> {
+        ensure!(
+            self.detect().is_some() && self.present(port),
+            "unrecognized XMM7480 endpoint"
+        );
+        let flags = libc::O_NOFOLLOW | if port == RPC { libc::O_NONBLOCK } else { 0 };
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(flags)
+            .open(self.path(port))?;
+        ensure!(
+            self.matches(port, &f.metadata()?),
+            "XMM7480 endpoint changed"
+        );
+        Ok(f)
+    }
+
+    pub fn report(&self) -> Value {
+        let profile = self.detect();
+        let bound = profile.is_some() && self.bound();
+        let phase = if bound && self.present(RPC) {
+            "runtime"
+        } else if bound && self.present(ROM) {
+            "rom"
+        } else {
+            "unavailable"
+        };
+        let run = self.path(crate::RUN);
+        let control = run
+            .join("control.sock")
+            .metadata()
+            .is_ok_and(|m| m.file_type().is_socket());
+        let pcm = fs::read_to_string(self.path("/proc/asound/pcm")).unwrap_or_default();
+        let duplex = pcm.lines().any(|line| {
+            ["Baseband", "playback", "capture"]
+                .iter()
+                .all(|w| line.contains(w))
+        });
+        json!({
+            "board": profile.as_ref().map_or("unsupported-or-undetected", |p| &p.compatible),
+            "networks": profile.map(|p| p.networks).unwrap_or_default(),
+            "iosm": bound, "port": phase, "duplex_baseband_pcm": duplex,
+            "xfrm": self.path("/proc/net/xfrm_stat").is_file(),
+            "tun": self.path("/dev/net/tun").metadata().is_ok_and(|m| m.file_type().is_char_device()),
+            "enabled_marker": self.path("/etc/cellular/enabled").is_file(),
+            "control_socket": control,
+            "service": if control {safe_status(&run.join("status.json"))} else {json!({})}
+        })
+    }
+}
+
+pub fn snapshot(path: &Path) -> Result<Value> {
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(input.metadata()?.is_file(), "invalid status file");
+    let mut data = Vec::new();
+    input
+        .take((crate::LIMIT + 1) as u64)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() <= crate::LIMIT, "oversize status");
+    let v: Value = serde_json::from_slice(&data).context("invalid snapshot")?;
+    ensure!(v.is_object(), "invalid status");
+    Ok(v)
+}
+
+// The diagnostic is safe to attach to a bug report. Never copy arbitrary
+// snapshot fields or open the service socket, microphone, SIM or ticket.
+fn safe_status(path: &Path) -> Value {
+    let mut safe = json!({});
+    if let Ok(status) = snapshot(path) {
+        for key in [
+            "modem",
+            "registered",
+            "data",
+            "reachable",
+            "ims_volte",
+            "ims_wifi",
+        ] {
+            if status[key].is_boolean() {
+                safe[key] = status[key].clone();
+            }
+        }
+        if matches!(status["rat"].as_str(), Some("2G" | "3G" | "4G")) {
+            safe["rat"] = status["rat"].clone();
+        }
+        if matches!(status["ims"].as_str(), Some("volte" | "wificalling")) {
+            safe["ims"] = status["ims"].clone();
+        }
+    }
+    safe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn require_matching_endpoint_and_filter_status() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let b = Board {
+            root: tmp.path().to_owned(),
+            package: env!("CARGO_MANIFEST_DIR").into(),
+        };
+        for dir in [PCI, "/proc/device-tree", crate::RUN, "/sys/module/iosm"] {
+            fs::create_dir_all(b.path(dir))?;
+        }
+        let pci = b.path(PCI);
+        fs::write(pci.join("vendor"), "0x8086\n")?;
+        fs::write(pci.join("device"), "0x7480\n")?;
+        for name in ["d201", "d211", "d221"] {
+            fs::write(
+                b.path("/proc/device-tree/compatible"),
+                format!("apple,{name}\0apple,t8015\0"),
+            )?;
+            let p = b.detect().unwrap();
+            assert_eq!(p.ims, name == "d211");
+            assert_eq!(p.capabilities(true)["volte"], name == "d211");
+        }
+        let run = b.path(crate::RUN);
+        let _sock = UnixListener::bind(run.join("control.sock"))?;
+        fs::write(
+            run.join("status.json"),
+            r#"{"data":true,"modem":"secret","imei":4,"rat":"3G","ims":"other"}"#,
+        )?;
+        assert_eq!(b.report()["service"], json!({"data":true,"rat":"3G"}));
+        fs::create_dir(pci.join("driver"))?;
+        symlink(b.path("/sys/module/iosm"), pci.join("driver/module"))?;
+        assert!(b.bound());
+        assert!(!b.present(ROM));
+        fs::write(pci.join("vendor"), "0x14e4")?;
+        assert!(b.detect().is_none());
+        assert!(!b.report()["iosm"].as_bool().unwrap());
+        assert!(b.open(RPC).is_err());
+        Ok(())
+    }
+}

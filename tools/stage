@@ -27,22 +27,21 @@ def stage(dest):
         if node.is_symlink():
             raise ValueError("refusing redirected destination")
     lib.mkdir(mode=0o755, parents=True)
-    for pattern in ("providers/xmm7480/*.py", "providers/xmm7480/boot/*.py",
-                    "d211ims/*.py", "devices/*/modem.json", "out/ike/vici/*.py"):
-        for path in sorted(TOP.glob(pattern)):
-            copy(path, lib/path.relative_to(TOP))
+    for path in sorted(TOP.glob("devices/*/modem.json")):
+        copy(path, lib/path.relative_to(TOP))
+    binaries = TOP/"out/target/release"
+    copy(binaries/"cellulard", lib/"cellulard", 0o755)
     for name in ("out/voice/libvo-amrwbenc.so.0", "out/voice/libd211ims.so",
                  "out/voice/d211-ims-media", "out/ike/charon", "out/ike/lib/libcharon.so.0",
-                 "out/ike/lib/libsimaka.so.0", "out/ike/lib/libstrongswan.so.0",
-                 "providers/xmm7480/boot/cellular-start"):
+                 "out/ike/lib/libsimaka.so.0", "out/ike/lib/libstrongswan.so.0"):
         copy(TOP/name, lib/name, 0o755)
     licenses = dest/"usr/share/licenses/cellular"
     for name in ("LICENSE", "LICENSE.ike", "LICENSE.phone", "out/voice/COPYING",
                  "out/voice/COPYING.amrwb", "out/voice/NOTICE.amrwb", "out/voice/imsd.commit",
-                 "out/ike/COPYING", "out/ike/vici/LICENSE", "packaging/sources.sha256",
+                 "out/ike/COPYING", "packaging/sources.sha256",
                  "packaging/voice.sha256"):
         copy(TOP/name, licenses/name)
-    copy(TOP/"tools/cellular", dest/"usr/bin/cellular", 0o755)
+    copy(binaries/"cellular", dest/"usr/bin/cellular", 0o755)
     unit = "cellular.service"
     copy(TOP/"packaging"/unit, dest/"usr/lib/systemd/system"/unit)
     files = sorted(p for p in lib.rglob("*") if p.is_file())

@@ -1,0 +1,545 @@
+//! Per-dialog state. A successful outbound INVITE response or an explicit
+//! local answer is required before handing any media to the audio helper.
+use super::*;
+use media::{Leg, Media};
+use std::net::UdpSocket;
+
+#[repr(i32)]
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Op {
+    Dial = 1,
+    Receive,
+    Answer,
+    Hangup,
+    Timeout,
+    Tone,
+    Subscribe = 8,
+}
+enum Action {
+    Send(Vec<u8>),
+    Reply(Vec<u8>),
+    State(&'static str),
+    Deadline(u32),
+    Audio(Leg),
+    StopAudio,
+    Digit(Vec<u8>),
+    Deleted,
+}
+#[derive(Default)]
+struct Dialog {
+    direction: &'static str,
+    number: String,
+    id: String,
+    state: &'static str,
+    code: u16,
+    accepted: bool,
+    answered: bool,
+}
+impl Dialog {
+    fn actions(&mut self, c: &mut Client, op: Op, data: &[u8]) -> Result<Vec<Action>> {
+        let mut received = None;
+        match op {
+            Op::Dial => {
+                ensure!(
+                    data.len() == 13
+                        && data.starts_with(b"+90")
+                        && matches!(data[3], b'2'..=b'5')
+                        && data[1..].iter().all(u8::is_ascii_digit),
+                    "ims-number"
+                );
+                self.number = std::str::from_utf8(data)?.to_owned();
+                self.direction = "outgoing";
+            }
+            Op::Answer => {
+                ensure!(
+                    self.direction == "incoming" && self.state == "incoming",
+                    "ims-state"
+                );
+                self.accepted = true;
+            }
+            Op::Receive => {
+                let msg = Message::parse(data)?;
+                let id = msg.one("call-id")?;
+                let seq = msg.one("cseq")?;
+                if let Some(code) = msg.status() {
+                    if seq.ends_with(" INVITE") && self.id == id {
+                        self.code = code;
+                    }
+                } else {
+                    let words: Vec<_> = msg.start.split(' ').collect();
+                    ensure!(
+                        matches!(words.as_slice(),[method,target,"SIP/2.0"] if !method.is_empty()
+                        && method.bytes().all(|b|b.is_ascii_uppercase()) && !target.is_empty()
+                        && target.bytes().all(|b|b>32)),
+                        "ims-invalid"
+                    );
+                }
+                received = Some(msg);
+            }
+            Op::Tone => ensure!(
+                (1..=32).contains(&data.len())
+                    && data.iter().all(|b| b"0123456789*#ABCD".contains(b)),
+                "ims-tones"
+            ),
+            _ => {}
+        }
+        let mut actions = Vec::new();
+        for n in 0..c.step(op as i32, data)? {
+            let bytes = c.action(n)?;
+            let arg = &bytes[1..];
+            let operation = match bytes[0] {
+                b'S' => {
+                    if arg.starts_with(b"INVITE ") {
+                        ensure!(
+                            self.direction == "outgoing"
+                                && !self.number.is_empty()
+                                && arg
+                                    .starts_with(format!("INVITE sip:{}@", self.number).as_bytes()),
+                            "ims-number"
+                        );
+                        self.id = Message::parse(arg)?.one("call-id")?.to_owned();
+                    }
+                    Action::Send(arg.to_vec())
+                }
+                b'R' => Action::Reply(arg.to_vec()),
+                b'E' => {
+                    let state = match arg {
+                        b"dialing" => "dialing",
+                        b"ringing" => "alerting",
+                        b"incoming" => "incoming",
+                        b"active" => "active",
+                        b"terminated" => "ended",
+                        _ => bail!("ims-state"),
+                    };
+                    if state == "incoming" && self.direction.is_empty() {
+                        self.direction = "incoming";
+                        let caller = c.action(-1)?;
+                        let raw = std::str::from_utf8(&caller[1..]).unwrap_or("");
+                        let d = raw.strip_prefix('+').unwrap_or(raw);
+                        if (3..=20).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()) {
+                            self.number = raw.to_string();
+                        }
+                        self.id = received
+                            .as_ref()
+                            .context("ims-state")?
+                            .one("call-id")?
+                            .to_owned();
+                    }
+                    if state == "active" {
+                        self.answered = match self.direction {
+                            "incoming" => self.accepted,
+                            "outgoing" => (200..300).contains(&self.code),
+                            _ => false,
+                        };
+                    } else if state == "ended" {
+                        self.answered = false;
+                    }
+                    self.state = state;
+                    Action::State(state)
+                }
+                b'M' => Action::Audio(Leg::parse(arg, c.local, c.peer).context("ims-media-sdp")?),
+                b'T' => Action::Deadline(std::str::from_utf8(arg)?.parse::<u32>()?.clamp(1, 95)),
+                b'F' => Action::StopAudio,
+                b'K' => Action::Digit(arg.to_vec()),
+                b'D' => Action::Deleted,
+                b'-' => continue,
+                _ => bail!("ims-media-sdp"),
+            };
+            actions.push(operation);
+        }
+        ensure!(
+            self.answered || !actions.iter().any(|a| matches!(a, Action::Audio(_))),
+            "ims-not-answered"
+        );
+        Ok(actions)
+    }
+}
+fn renew_after(seconds: u32) -> Result<f64> {
+    ensure!((60..=864000).contains(&seconds), "ims-expiry");
+    Ok(f64::from((seconds / 2).min(1800)))
+}
+fn rtp(local: Ipv6Addr) -> Result<UdpSocket> {
+    Ok(flow::bound(local, RTP_PORT, socket2::Type::DGRAM)?.into())
+}
+#[derive(Default)]
+struct Current {
+    dialog: Dialog,
+    media: Media,
+    leg: Option<Leg>,
+    rtp: Option<UdpSocket>,
+    reply: Option<flow::Source>,
+    timer: f64,
+    deadline: f64,
+    started: bool,
+    done: bool,
+    hanging: bool,
+}
+struct Live<'a> {
+    c: &'a mut Client,
+    flow: &'a mut Flow,
+    route: &'a mut Route,
+    control: &'a Channel,
+    call: Current,
+    renew_at: f64,
+    renewal: Option<(Message, f64)>,
+    result: &'static str,
+}
+impl Live<'_> {
+    fn status(&self) -> Result<()> {
+        let call = &self.call;
+        let [tx, rx, mic, ear, lost] = call.media.stats;
+        self.control.tell(json!({"kind":"progress","result":self.result,
+            "codec":call.leg.as_ref().map_or("",|l|l.codec.as_str()),"response":call.dialog.code,
+            "tx":tx,"rx":rx,"mic":mic,"ear":ear,"lost":lost,"exit":call.media.code,"reverse":self.flow.closures}))
+    }
+    fn event(&self, state: &str) -> Result<()> {
+        let d = &self.call.dialog;
+        if d.direction.is_empty() {
+            return Ok(());
+        }
+        self.control
+            .tell(json!({"kind":"call","state":state,"direction":d.direction,"number":d.number}))
+    }
+    fn audio(&mut self, leg: Leg) -> Result<()> {
+        let call = &mut self.call;
+        ensure!(call.dialog.answered && !call.hanging, "ims-not-answered");
+        if call.media.active() && call.leg.as_ref() == Some(&leg) {
+            return Ok(());
+        }
+        call.media.stop();
+        if self.route.mux.is_some() {
+            link::batch(&format!(
+                "route replace {}/128 dev {} src {}\n",
+                leg.peer,
+                link::DEV,
+                self.c.local
+            ))
+            .context("ims-route")?;
+        }
+        let sock = call.rtp.as_ref().context("ims-media-socket")?;
+        sock.connect((leg.peer, leg.port))?;
+        call.media.start(sock, &leg)?;
+        call.leg = Some(leg);
+        self.result = "media";
+        Ok(())
+    }
+    fn perform(&mut self, op: Op, bytes: &[u8]) -> Result<()> {
+        let actions = self.call.dialog.actions(self.c, op, bytes)?;
+        if op == Op::Dial {
+            self.call.started = true;
+            self.call.deadline = now() + 75.;
+            self.result = "dialing";
+            self.event("dialing")?;
+        }
+        let changed = !actions.is_empty() || op != Op::Receive;
+        for a in actions {
+            match a {
+                Action::Send(msg) => self.flow.send(&msg)?,
+                Action::Reply(msg) => self.flow.respond(
+                    &msg,
+                    if op == Op::Receive {
+                        self.flow.source
+                    } else {
+                        self.call.reply
+                    },
+                )?,
+                Action::Deadline(t) => self.call.timer = now() + f64::from(t),
+                Action::Audio(l) => self.audio(l)?,
+                Action::StopAudio => self.call.media.stop(),
+                Action::Digit(v) => self.call.media.digits(&v)?,
+                Action::State(s) => {
+                    match s {
+                        "active" => {
+                            self.call.timer = 0.;
+                            self.call.deadline = 0.;
+                        }
+                        "incoming" => {
+                            self.call.started = true;
+                            self.call.deadline = now() + 75.;
+                            self.result = s;
+                        }
+                        "alerting" => self.result = s,
+                        "ended" => self.call.media.stop(),
+                        _ => {}
+                    }
+                    self.event(s)?;
+                }
+                Action::Deleted => self.call.done = true,
+            }
+        }
+        if changed {
+            self.status()?;
+        }
+        Ok(())
+    }
+    fn hangup(&mut self) -> Result<()> {
+        if self.call.hanging {
+            return Ok(());
+        }
+        self.call.hanging = true;
+        self.call.media.stop();
+        if self.call.started && !self.call.done {
+            self.event("ending")?;
+            self.perform(Op::Hangup, b"")?;
+        }
+        self.call.deadline = now() + 11.;
+        Ok(())
+    }
+    fn handover(&mut self, raw: &[u8]) -> Result<()> {
+        ensure!(
+            self.route.tunnel.is_some()
+                && self.route.mux.is_none()
+                && self.call.dialog.answered
+                && !self.call.hanging
+                && !self.call.done,
+            "ims-state"
+        );
+        let bearer = Bearer::decode(raw)?;
+        let leg = link::Existing {
+            local: self.c.local,
+            proxy: self.c.peer,
+            media: self.call.leg.as_ref().map(|l| l.peer),
+        };
+        let (guard, _, mode) = link::open(&bearer, Some(leg))?;
+        self.route.mux = Some(guard);
+        self.control
+            .tell(json!({"kind":"handover","result":mode}))?;
+        self.route.tunnel = None;
+        Ok(())
+    }
+    fn control(&mut self) -> Result<bool> {
+        let Some(b) = self.control.read(128)? else {
+            return Ok(true);
+        };
+        match b.as_slice() {
+            b"" | b"close" => {
+                self.hangup()?;
+                return Ok(false);
+            }
+            b"pause" => self.route.tunnel.as_mut().context("ims-state")?.pause(),
+            b"answer" if self.call.dialog.state == "incoming" => self.perform(Op::Answer, b"")?,
+            b"hang-up" if self.call.started => self.hangup()?,
+            v if v.starts_with(b"eps ") => self.handover(&v[4..])?,
+            v if !self.call.started && v.starts_with(b"dial ") => {
+                self.perform(Op::Dial, &v[5..])?
+            }
+            v if self.call.dialog.answered && v.starts_with(b"dtmf ") => {
+                self.perform(Op::Tone, &v[5..])?
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+    fn incoming(&mut self, packet: &[u8]) -> Result<()> {
+        let msg = Message::parse(packet)?;
+        if let Some((req, _)) = &self.renewal {
+            if let Some(code) = msg.matches(req)? {
+                if code < 200 {
+                    return Ok(());
+                }
+                ensure!(code == 200, "ims-refresh");
+                self.renew_at = boot_time() + renew_after(msg.lifetime(req)?)?;
+                self.renewal = None;
+                return self.control.tell(json!({"kind":"renewed"}));
+            }
+        }
+        if msg.status().is_none()
+            && ((msg.start.starts_with("INVITE ") && !self.call.started)
+                || msg.one("call-id")? == self.call.dialog.id)
+        {
+            self.call.reply = self.flow.source;
+        }
+        self.perform(Op::Receive, packet)
+    }
+    fn run(&mut self) -> Result<()> {
+        self.perform(Op::Subscribe, b"")?;
+        self.control.tell(json!({"kind":"ready"}))?;
+        let mut report = boot_time() + 1.;
+        while self.control()? {
+            if let Some(t) = &mut self.route.tunnel {
+                t.monitor()?;
+            }
+            if self.call.done {
+                self.call = Current::default();
+                self.c.reset()?;
+                self.call.rtp = Some(rtp(self.c.local)?);
+                self.result = "waiting";
+                self.status()?;
+                self.control.tell(json!({"kind":"ready"}))?;
+                continue;
+            }
+            if self.call.timer > 0. && now() >= self.call.timer {
+                self.call.timer = 0.;
+                self.perform(Op::Timeout, b"")?;
+                continue;
+            }
+            if self.call.started && self.call.deadline > 0. && now() >= self.call.deadline {
+                if self.call.hanging {
+                    break;
+                }
+                if !self.call.dialog.answered {
+                    self.hangup()?;
+                    continue;
+                }
+            }
+            self.call.media.check()?;
+            let t = boot_time();
+            if let Some((_, end)) = &self.renewal {
+                ensure!(t < *end, "ims-refresh");
+            } else if !self.call.started && t >= self.renew_at {
+                let data = self.c.renew()?;
+                self.renewal = Some((Message::parse(&data)?, t + 10.));
+                self.flow.send(&data)?;
+            }
+            if t >= report {
+                self.status()?;
+                report = t + if self.call.started { 2. } else { 20. };
+            }
+            let end = now() + if self.call.started { 0.18 } else { 3. };
+            if let Some(msg) = self.flow.receive(end, Some(self.control.as_raw_fd()))? {
+                self.incoming(&msg)?;
+            }
+        }
+        Ok(())
+    }
+}
+pub(super) fn serve(
+    c: &mut Client,
+    flow: &mut Flow,
+    route: &mut Route,
+    control: &Channel,
+    reply: &Message,
+    valid: u32,
+) -> Result<()> {
+    flow.listen(c)?;
+    c.profile(reply.profile()?)?;
+    let call = Current {
+        rtp: Some(rtp(c.local)?),
+        ..Current::default()
+    };
+    let mut live = Live {
+        c,
+        flow,
+        route,
+        control,
+        call,
+        renew_at: boot_time() + renew_after(valid)?,
+        renewal: None,
+        result: "waiting",
+    };
+    let result = live.run();
+    if result.is_err() {
+        let _ = live.hangup();
+    }
+    live.call.media.stop();
+    if live.call.started {
+        let _ = live.event("ended");
+    }
+    let _ = live.status();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn client(ip: &str) -> Client {
+        let mut c = Client::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            ip.parse().unwrap(),
+            "2001:db8::41".parse().unwrap(),
+            b"286030000000000",
+        )
+        .unwrap();
+        c.initial().unwrap();
+        let challenge = Message::parse(super::super::tests::challenge().as_bytes())
+            .unwrap()
+            .challenge(&mut c)
+            .unwrap();
+        c.setup(&challenge, &[0; 41]).unwrap();
+        c.transport(true).unwrap();
+        c.register(false).unwrap();
+        c.profile([
+            "sip:+905000000000@test.invalid;user=phone".into(),
+            "tel:+905000000000".into(),
+            "<sip:proxy.test;lr>".into(),
+        ])
+        .unwrap();
+        c
+    }
+    fn packet(actions: &[Action], prefix: &[u8]) -> Vec<u8> {
+        actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Send(b) | Action::Reply(b) if b.starts_with(prefix) => Some(b.clone()),
+                _ => None,
+            })
+            .expect("expected SIP packet")
+    }
+    fn has_media(a: &[Action]) -> bool {
+        a.iter().any(|v| matches!(v, Action::Audio(_)))
+    }
+    #[test]
+    fn two_offline_endpoints_no_audio_before_answer() {
+        for accept in [false, true] {
+            let (mut a, mut b) = (client("2001:db8::40"), client("2001:db8::42"));
+            let (mut left, mut right) = (Dialog::default(), Dialog::default());
+            assert!(left.actions(&mut a, Op::Dial, b"112").is_err());
+            let start = left.actions(&mut a, Op::Dial, b"+905000000000").unwrap();
+            let invite = packet(&start, b"INVITE sip:+905000000000@");
+            assert!(!String::from_utf8_lossy(&invite).contains("286030000000000"));
+            let incoming = right.actions(&mut b, Op::Receive, &invite).unwrap();
+            assert_eq!(right.state, "incoming");
+            let ring = packet(&incoming, b"SIP/2.0 180");
+            let alert = left.actions(&mut a, Op::Receive, &ring).unwrap();
+            assert_eq!(left.state, "alerting");
+            assert!(
+                !left.answered
+                    && !right.answered
+                    && !has_media(&start)
+                    && !has_media(&incoming)
+                    && !has_media(&alert)
+            );
+            if !accept {
+                let cancel = packet(&left.actions(&mut a, Op::Hangup, b"").unwrap(), b"CANCEL");
+                assert!(!has_media(
+                    &right.actions(&mut b, Op::Receive, &cancel).unwrap()
+                ));
+                assert!(!left.answered && !right.answered);
+                continue;
+            }
+            for action in alert {
+                if let Action::Send(v) = action {
+                    if v.starts_with(b"PRACK ") {
+                        let ok = packet(
+                            &right.actions(&mut b, Op::Receive, &v).unwrap(),
+                            b"SIP/2.0 200",
+                        );
+                        left.actions(&mut a, Op::Receive, &ok).unwrap();
+                    }
+                }
+            }
+            let accept = right.actions(&mut b, Op::Answer, b"").unwrap();
+            let ok = packet(&accept, b"SIP/2.0 200");
+            let connected = left.actions(&mut a, Op::Receive, &ok).unwrap();
+            assert!(left.answered && right.answered && has_media(&accept) && has_media(&connected));
+            assert!(connected
+                .iter()
+                .any(|v| matches!(v,Action::Audio(l) if l.codec=="AMR-WB" && l.peer==b.local)));
+            right
+                .actions(&mut b, Op::Receive, &packet(&connected, b"ACK "))
+                .unwrap();
+            let bye = packet(&left.actions(&mut a, Op::Hangup, b"").unwrap(), b"BYE ");
+            let end = right.actions(&mut b, Op::Receive, &bye).unwrap();
+            assert_eq!(right.state, "ended");
+            assert!(!right.answered && !left.answered);
+            assert!(!packet(&end, b"SIP/2.0 200").is_empty());
+        }
+    }
+    #[test]
+    fn bounded_renewal() {
+        assert!(renew_after(59).is_err());
+        assert!(renew_after(864001).is_err());
+        assert_eq!(renew_after(60).unwrap(), 30.);
+        assert_eq!(renew_after(86400).unwrap(), 1800.);
+    }
+}

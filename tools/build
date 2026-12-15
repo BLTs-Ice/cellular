@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Offline native build. Only the named, hash-checked open source archives
-# enter this build. The radio and any provisioned device files stay untouched.
+# Offline native build with locked crates and verified source archives.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 inputs=$(realpath "${2:-$top/sources}")
@@ -11,6 +10,8 @@ if [[ ! -f $voice/streams.cpp || ! -f $inputs/imsd.tar ]]; then
 fi
 voice=$(realpath "$voice")
 cd "$top"
+export CARGO_NET_OFFLINE=true
+timeout -k 5 360 cargo build --frozen --release --bins --jobs "${JOBS:-4}" --target-dir out/target
 (cd "$inputs"; sha256sum --check "$top/packaging/sources.sha256")
 (cd "$voice"; sha256sum --check "$top/packaging/voice.sha256")
 work=$(mktemp -d "${TMPDIR:-/tmp}/xmm-build.XXXXXXXX")
@@ -23,4 +24,4 @@ tools/build-amr "$inputs/vo-amrwbenc-0.1.3.tar.gz" "$work/amr"
 tools/build-media "$work/engine" "$top/out/voice" "$voice"
 tools/build-ike "$inputs/ike" "$work/ike"
 tools/stage-ike "$work/ike"
-echo "Offline media and IMS build complete."
+echo "Offline cellular, media and IMS build complete."

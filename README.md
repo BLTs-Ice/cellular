@@ -14,8 +14,10 @@ The suite and Cellular ship separately. You can build and test this provider wit
 
 ## Installing the service
 
-The `cellular-intel` package provides `/usr/bin/cellular` and a disabled
-`cellular.service`. Its persistent state lives in `/var/lib/cellular` and the
+The `cellular-intel` package provides a Rust client at `/usr/bin/cellular`
+and a disabled `cellular.service` running `/usr/lib/cellular/cellulard`.
+Both run without Python on the device. The service keeps persistent state in
+`/var/lib/cellular` and the
 control socket in `/run/cellular`. See the [integration guide](docs/integration.md)
 for provisioning and upgrades from the pre-release package.
 
@@ -37,6 +39,9 @@ XR userspace support is pending.
 
 ## What has been tested
 
+The field results below describe earlier builds. The [validation record](docs/validation.md)
+separates the native provider checks from the earlier device tests.
+
 | Board | Model | Hardware profile | Evidence |
 | --- | --- | --- | --- |
 | [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data, 3G voice and modem-level SMS on the public driver |
@@ -51,7 +56,7 @@ The IMS profile targets network **286-03**. Service depends on the SIM, operator
 
 ## Build and test without a phone
 
-Use a fresh Linux checkout with Python 3.11 or newer, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, fakeroot, tar, gzip and bzip2. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.
+Use a fresh Linux checkout with Rust 1.89 or newer, Cargo, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, tar, gzip and bzip2. The build host uses Python 3.11 or newer for preparation, staging and host checks. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.
 
 ```sh
 git clone https://github.com/BLTs-Ice/cellular.git
@@ -63,7 +68,9 @@ tools/check
 
 Only the clone and fetch steps require a network. The fetcher includes the nine shared audio files from [Phone](https://github.com/BLTs-Ice/phone/tree/6246e671cf0b47a09c2366ef20c949960b2755c9/voice). It verifies existing downloads on repeat runs. The build checks the [public input hashes](packaging/sources.sha256), the [audio source hashes](packaging/voice.sha256) and the strongSwan release signature. Offline packagers can use `tools/build /path/to/phone/voice /path/to/sources` with matching inputs.
 
-The tests use synthetic SIM, network, voice and SMS fixtures. They do not contact a carrier or open a microphone. Run `tools/cellular doctor` for a read-only local report or `cellular doctor` after packaging. It omits numbers, SIM data, network names and operator names.
+The fetcher also downloads the crates pinned by [Cargo.lock](Cargo.lock) for the build host. The build and tests use Cargo's frozen mode. Keep the same Cargo cache for all three commands.
+
+The tests use synthetic SIM, network, voice and SMS fixtures. They do not contact a carrier or open a microphone. Run `cellular doctor` after installation for a read-only local report. It omits numbers, SIM data, network names and operator names.
 
 To assemble an image overlay, choose a new staging directory.
 
@@ -91,9 +98,9 @@ The target still needs a compatible kernel, matching userspace libraries and its
 
 ## Architecture
 
-- [Board identification](providers/xmm7480/board.py) matches the device-tree compatible string and PCI vendor and device IDs. Each [board profile](devices) declares capabilities and the carrier bundle family.
-- [The XMM7480 provider](providers/xmm7480) handles WWAN boot, ARI, registration, packet service, SMS and circuit-switched call control.
-- [The IMS owner](d211ims) manages LTE and Wi-Fi registration, renewal, policy, SIP dialogs and call transfer. [Native components](native) provide media and SIM-backed authentication. The SIM stays on the device.
+- [Board identification](native/src/board.rs) matches the device-tree compatible string and PCI vendor and device IDs. Each [board profile](devices) declares capabilities and the carrier bundle family.
+- The [client](native/src/client.rs) and [owner](native/src/daemon.rs) use the existing local control protocol. The owner handles WWAN boot, ARI, registration, packet service, SMS and circuit-switched calls.
+- The [IMS service](native/src/service/ims) manages LTE and Wi-Fi registration, renewal, SIP dialogs and call transfer. It talks to the private strongSwan process over VICI and uses the native SIP and audio engines. Only the owner opens the modem control endpoint.
 - A board with another modem needs a provider for its own endpoints. Reuse the [Phone protocol](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md) and publish only the features that provider supports.
 
 ## Sources and licensing

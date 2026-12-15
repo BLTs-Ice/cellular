@@ -1,0 +1,310 @@
+//! Transfer only a locally provisioned, signed bundle over the temporary
+//! WWAN ROM port. The modem validates it. No flash or ticket creation path.
+use crate::ari::word;
+use crate::sys::{now, private_dir, private_file, wait};
+use anyhow::{bail, ensure, Context, Result};
+use cellular::{
+    board::{Board, ROM},
+    STATE,
+};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Read, Write},
+    os::fd::AsRawFd,
+    path::Path,
+};
+
+const MIB: usize = 1024 * 1024;
+const CHUNK: usize = MIB / 2;
+const IMAGES: &[&str] = &[
+    "SYS_SW.elf",
+    "2GFW.elf",
+    "3GFW.elf",
+    "TDSFW.elf",
+    "LTEFW.elf",
+    "RFFW.elf",
+    "Debug_info.elf",
+    "AudioFW.elf",
+];
+const BINARY: &[&str] = &[
+    "dynamic.nvm",
+    "static.nvm",
+    "prov.der",
+    "bbcfg.bin",
+    "calib.nvm",
+    "bbpac.der",
+];
+type Bundle = BTreeMap<&'static str, Vec<u8>>;
+
+fn envelope(data: &[u8], tag: &str) -> Result<()> {
+    let mut head = &data[..data.len().min(256)];
+    for part in ["comb", "fdrd", "IMG4", "IM4P", tag] {
+        let i = head
+            .windows(part.len())
+            .position(|v| v == part.as_bytes())
+            .context("missing factory envelope")?;
+        head = &head[i + part.len()..];
+    }
+    Ok(())
+}
+
+fn bundle(folder: &Path) -> Result<Bundle> {
+    private_dir(folder)?;
+    let ios = folder.join("ios");
+    private_dir(&ios)?;
+    let mut inputs = Bundle::new();
+    let mut remaining = 160 * MIB;
+    for &name in IMAGES
+        .iter()
+        .chain(BINARY)
+        .chain(&["bbticket.der", "psi_ram.bin", "ebl.bin"])
+    {
+        let tag = match name {
+            "calib.nvm" => Some("bbcl"),
+            "bbpac.der" => Some("bbpc"),
+            _ => None,
+        };
+        let path = tag.map_or_else(|| ios.join(name), |t| folder.join(t));
+        let limit = match name {
+            "bbticket.der" => 65535,
+            "psi_ram.bin" => MIB,
+            "ebl.bin" => 8 * MIB,
+            _ => 64 * MIB,
+        };
+        let mut data = private_file(&path, limit.min(remaining))?;
+        remaining -= data.len();
+        if let Some(tag) = tag {
+            envelope(&data, tag)?;
+        }
+        if BINARY.contains(&name) {
+            let n = data.len() as u32;
+            data.splice(0..0, 1u32.to_le_bytes().into_iter().chain(n.to_le_bytes()));
+        }
+        inputs.insert(name, data);
+    }
+    Ok(inputs)
+}
+
+struct Channel {
+    file: File,
+    buffer: Vec<u8>,
+    deadline: f64,
+}
+impl Channel {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        for chunk in bytes.chunks(CHUNK) {
+            ensure!(now() < self.deadline, "loader timeout");
+            ensure!(
+                self.file.write(chunk)? == chunk.len(),
+                "short WWAN boot write"
+            );
+        }
+        Ok(())
+    }
+    fn read(&mut self, count: usize) -> Result<Vec<u8>> {
+        while self.buffer.len() < count {
+            wait(self.file.as_raw_fd(), self.deadline.min(now() + 12.0))?;
+            let mut data = [0u8; 65536];
+            let n = self.file.read(&mut data)?;
+            ensure!(n > 0, "loader disconnected");
+            self.buffer.extend_from_slice(&data[..n]);
+        }
+        Ok(self.buffer.drain(..count).collect())
+    }
+    fn next(&mut self) -> Result<u16> {
+        let d = self.read(2)?;
+        Ok(u16::from_le_bytes([d[0], d[1]]))
+    }
+    fn command(&mut self, code: u16) -> Result<()> {
+        let mut buf = vec![0; 4];
+        buf.extend_from_slice(&code.to_le_bytes().repeat(2));
+        self.write(&buf)
+    }
+}
+
+type Layout = [usize; 3];
+// The first read has a zero offset. Derive the field order once and pin it.
+fn request<'a>(packet: &'a [u8], layout: &mut Option<Layout>) -> Result<(&'a str, usize, usize)> {
+    ensure!((13..=140).contains(&packet.len()), "invalid image request");
+    let fields = [
+        word(packet, 0)? as usize,
+        word(packet, 4)? as usize,
+        word(packet, 8)? as usize,
+    ];
+    let size = packet.len() - 12;
+    if layout.is_none() {
+        let index = fields
+            .iter()
+            .rposition(|&n| n == size)
+            .context("bad filename size")?;
+        let offset = (0..3)
+            .find(|&i| i != index && fields[i] == 0)
+            .context("no initial offset")?;
+        *layout = Some([offset, 3 - offset - index, index]);
+    }
+    let [off, count, len] = layout.unwrap().map(|i| fields[i]);
+    let name = std::str::from_utf8(&packet[12..])?.trim_end_matches('\0');
+    let limit = if name == "SYS_SW.elf" {
+        32 * MIB
+    } else {
+        8 * MIB
+    };
+    ensure!(
+        len == size
+            && (IMAGES.contains(&name) || BINARY.contains(&name))
+            && (1..=limit).contains(&count)
+            && off <= 64 * MIB - count,
+        "unexpected firmware read"
+    );
+    Ok((name, off, count))
+}
+
+fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
+    ch.write(&inputs["psi_ram.bin"])?;
+    match ch.next()? {
+        0x01ce => {
+            ch.command(0xee)?;
+            ch.read(0x4c)?; // the personalization challenge never leaves memory
+            let ticket = &inputs["bbticket.der"];
+            let mut d = (ticket.len() as u16).to_le_bytes().to_vec();
+            d.extend_from_slice(ticket);
+            ch.write(&d)?;
+            let n = word(&ch.read(8)?, 4)? as usize;
+            ensure!(n <= 1024, "invalid ticket response");
+            ch.read(n * 0x60)?;
+            ch.write(&0xec1u16.to_le_bytes())?;
+        }
+        0xdd01 => {}
+        _ => bail!("unknown loader mode"),
+    }
+    let loader = &inputs["ebl.bin"];
+    ch.command(2)?;
+    ensure!(ch.next()? == 0xaa00, "loader request rejected");
+    ch.write(&(loader.len() as u32).to_le_bytes())?;
+    ensure!(ch.next()? == 0xcccc, "loader length rejected");
+    ch.write(loader)?;
+    ch.write(&[loader.iter().fold(0, |a, b| a ^ b)])?;
+    ensure!(ch.read(2)?[1] == 0xa5, "loader rejected");
+    let mut started = false;
+    let mut layout = None;
+    let mut remaining = 256 * MIB;
+    for _ in 0..32768 {
+        let head = ch.read(8)?;
+        let (kind, n) = (word(&head, 0)?, word(&head, 4)? as usize);
+        ensure!(n <= 4096, "invalid loader packet");
+        let data = ch.read(n)?;
+        match kind {
+            1 if !started => {
+                let mut reply = [0u8; 24];
+                reply[0] = 2;
+                reply[4] = 16;
+                ch.write(&reply)?;
+                started = true;
+            }
+            3 if started => {
+                let (name, off, count) = request(&data, &mut layout)?;
+                ensure!(count <= remaining, "image transfer limit");
+                remaining -= count;
+                let image = &inputs[name];
+                for pos in (off..off + count).step_by(CHUNK) {
+                    let end = (pos + CHUNK).min(off + count);
+                    if end <= image.len() {
+                        ch.write(&image[pos..end])?;
+                    } else {
+                        let mut out = image[pos.min(image.len())..].to_vec();
+                        out.resize(end - pos, 0xff);
+                        ch.write(&out)?;
+                    }
+                }
+            }
+            4 if layout.is_some() && n >= 4 => {
+                ch.write(&5u64.to_le_bytes())?;
+                ensure!(word(&data, 0)? == 0x100, "signed firmware rejected");
+                return Ok(());
+            }
+            _ => bail!("invalid loader sequence"),
+        }
+    }
+    bail!("too many firmware requests")
+}
+
+pub fn boot(board: &Board) -> Result<()> {
+    let inputs = bundle(&Path::new(STATE).join("firmware"))?;
+    let file = board.open(ROM)?;
+    file.try_lock()?;
+    send(
+        &mut Channel {
+            file,
+            buffer: vec![],
+            deadline: now() + 100.0,
+        },
+        &inputs,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn payload(name: &str, off: u32, n: u32) -> Vec<u8> {
+        let mut data = [off, n, name.len() as u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        data.extend_from_slice(name.as_bytes());
+        data
+    }
+    #[test]
+    fn bound_firmware_reads() -> Result<()> {
+        let mut layout = None;
+        assert!(request(&payload("SYS_SW.elf", 4, 500), &mut layout).is_err());
+        assert_eq!(
+            request(&payload("SYS_SW.elf", 0, 31 << 20), &mut layout)?.2,
+            31 << 20
+        );
+        for name in [
+            "../priv",
+            "ebl.bin",
+            "bbticket.der",
+            "calib.nvm",
+            "3GFW.elf",
+        ] {
+            assert!(request(&payload(name, 0, 31 << 20), &mut layout).is_err());
+        }
+        assert!(request(&payload("AudioFW.elf", u32::MAX, 3), &mut layout).is_err());
+        assert!(envelope(b"combfdrdIMG4IM4Pbbpc", "bbcl").is_err());
+        Ok(())
+    }
+    #[test]
+    fn synthetic_rom_session() -> Result<()> {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let (a, mut b) = UnixStream::pair()?;
+        let mut ch = Channel {
+            file: File::from(OwnedFd::from(a)),
+            buffer: vec![],
+            deadline: now() + 2.0,
+        };
+        let inputs = Bundle::from([
+            ("psi_ram.bin", vec![1]),
+            ("ebl.bin", vec![2, 3]),
+            ("SYS_SW.elf", vec![5, 6]),
+        ]);
+        b.write_all(&[1, 0xdd, 0, 0xaa, 0xcc, 0xcc, 0, 0xa5])?;
+        for (kind, d) in [
+            (1u32, vec![]),
+            (3, payload("SYS_SW.elf", 0, 4)),
+            (4, 256u32.to_le_bytes().to_vec()),
+        ] {
+            b.write_all(&kind.to_le_bytes())?;
+            b.write_all(&(d.len() as u32).to_le_bytes())?;
+            b.write_all(&d)?;
+        }
+        send(&mut ch, &inputs)?;
+        drop(ch);
+        let mut got = Vec::new();
+        b.read_to_end(&mut got)?;
+        assert_eq!(&got[40..44], &[5, 6, 255, 255]);
+        assert_eq!(&got[44..], &5u64.to_le_bytes());
+        Ok(())
+    }
+}

@@ -6,7 +6,7 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 cd "$top"
 [[ ${EUID} != 0 ]] || { echo "Run as an unprivileged build user." >&2; exit 2; }
 [[ $(uname -m) == aarch64 ]] || { echo "This package targets native Arch Linux ARM (aarch64)." >&2; exit 2; }
-for tool in git makepkg bsdtar sha256sum tar; do command -v "$tool" >/dev/null; done
+for tool in git makepkg bsdtar sha256sum tar cargo rustc; do command -v "$tool" >/dev/null; done
 git diff --quiet HEAD -- || { echo 'Commit tracked changes before packaging a revision.' >&2; exit 1; }
 rev=$(git rev-parse --verify HEAD)
 SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$rev")
@@ -41,7 +41,8 @@ sed -e "s/@VERSION@/$version/" \
 (
   cd "$work"
   export PKGDEST="$work" SRCDEST="$work" BUILDDIR="$work" PKGEXT=.pkg.tar.zst
-  timeout -k 5 900 makepkg --clean --nosign --noconfirm --check
+  export CARGO_NET_OFFLINE=true
+  timeout -k 5 1200 makepkg --clean --nosign --noconfirm --check
 )
 shopt -s nullglob
 packages=("$work"/cellular-intel-*.pkg.tar.*)

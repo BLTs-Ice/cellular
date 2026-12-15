@@ -10,7 +10,7 @@ root-owned and read-only to other users. Finish stripping and other processing
 before calculating the manifest, or disable post-processing for this package.
 
 The target needs IOSM with the XMM7480 ROM port, WWAN links, a matching
-device tree, iproute2, kmod, Python, systemd, NetworkManager, curl and the
+device tree, iproute2, kmod, systemd, NetworkManager, curl and the
 runtime libraries from the build. IMS also needs XFRM, ESP for IPv4 and IPv6,
 the XFRM statistics interface and a supported audio path. The D211 media worker
 expects the `tablet` session at UID 1000 with D-Bus and PulseAudio-compatible
@@ -55,7 +55,7 @@ Under `/var/lib/cellular/` the expected inputs are as follows.
 | --- | --- |
 | `activation-ticket.der` | Normal device activation |
 | `firmware/bbcl` and `firmware/bbpc` | Original sealed factory envelopes |
-| `firmware/ios/` | Signed modem ticket, images, provisioning and configuration files listed by the [loader](../providers/xmm7480/boot/firmware.py) |
+| `firmware/ios/` | Signed modem ticket, images, provisioning and configuration files listed by the [loader](../native/src/firmware.rs) |
 | `default-bundle/` | If available, board-specific signed PRI and global settings with their corresponding property lists |
 
 Keep firmware directories private to root (0700) and private files at 0600.
@@ -85,10 +85,10 @@ From a trusted, fully installed image the following command checks ownership,
 integrity and local support without starting the service or registering a SIM.
 
 ```sh
-sudo python3 -IBS /usr/lib/cellular/d211ims/runtime.py --check
+sudo /usr/lib/cellular/cellulard --check
 ```
 
-`IMS available: False` is expected in offline builds and on boards without
+`IMS available: false` is expected in offline builds and on boards without
 the required kernel and audio interfaces. On a provisioned test phone,
 enabling the service makes the SIM available to the carrier. Calls, messages
 and data may incur charges. New profiles start with mobile data and IMS off.
@@ -122,7 +122,7 @@ coverage. A failed IMS dial is never redialed automatically.
 
 ## Adding another board
 
-Use the [device profiles](../devices) and the [board resolver](../providers/xmm7480/board.py)
+Use the [device profiles](../devices) and the [board resolver](../native/src/board.rs)
 only for matching Intel hardware. A different modem needs its own service,
 driver and endpoints. Keep the status and control contracts documented in
 [Phone's modem guide](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md).

@@ -3,6 +3,7 @@
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 cd "$top"
+timeout -k 5 180 cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 verify_sources() {
   (cd "$1" && sha256sum -c "$top/packaging/sources.sha256") || return 1
   (cd "$1/phone/voice" && sha256sum -c "$top/packaging/voice.sha256")

@@ -1,0 +1,332 @@
+use super::*;
+
+fn destination(raw: &str) -> Result<String> {
+    let n = telephony::dial_number(raw)?;
+    let d = match n.len() {
+        10 => Some(n.as_str()),
+        11 => n.strip_prefix('0'),
+        12 => n.strip_prefix("90"),
+        13 => n.strip_prefix("+90"),
+        14 => n.strip_prefix("0090"),
+        _ => None,
+    }
+    .context(notice!("bad_number"))?;
+    ensure!(
+        d.len() == 10
+            && d.bytes().all(|b| b.is_ascii_digit())
+            && matches!(d.as_bytes()[0], b'2'..=b'5'),
+        notice!("bad_number")
+    );
+    Ok(format!("+90{d}"))
+}
+
+fn progress(v: &Value) -> Result<Value> {
+    let result = v["result"].as_str().context("ims-state")?;
+    let mut out = json!({});
+    ensure!(
+        matches!(
+            result,
+            "waiting"
+                | "dialing"
+                | "incoming"
+                | "alerting"
+                | "media"
+                | "duplex"
+                | "media-incomplete"
+                | "no-answer"
+                | "unused"
+        ) || worker::problem(result),
+        "ims-state"
+    );
+    ensure!(
+        matches!(
+            v["codec"].as_str(),
+            Some("" | "AMR-WB" | "AMR" | "PCMA" | "PCMU")
+        ) && v["exit"]
+            .as_i64()
+            .is_some_and(|n| (-127..=255).contains(&n))
+            && v["response"].as_u64().is_some_and(|n| n <= 699),
+        "ims-state"
+    );
+    for k in ["result", "codec", "exit", "response"] {
+        out[k] = v[k].clone();
+    }
+    for k in ["tx", "rx", "mic", "ear", "lost", "reverse"] {
+        ensure!(
+            v[k].as_u64().is_some_and(|n| n <= u64::from(u32::MAX)),
+            "ims-state"
+        );
+        out[k] = v[k].clone();
+    }
+    Ok(out)
+}
+
+impl Service {
+    pub(super) fn ims_event(&mut self, state: &str, number: &str, direction: &str) -> Result<()> {
+        let old = self.calls.get(&CALL_ID);
+        if state == "ended" && old.is_none() {
+            return Ok(());
+        }
+        if old.is_some_and(|o| o["state"] == state) {
+            return Ok(());
+        }
+        let n = number.strip_prefix('+').unwrap_or(number);
+        ensure!(
+            matches!(
+                state,
+                "dialing" | "incoming" | "alerting" | "connecting" | "active" | "ending" | "ended"
+            ) && n.len() <= 20
+                && n.bytes().all(|b| b.is_ascii_digit()),
+            "ims-state"
+        );
+        let number = old
+            .and_then(|o| o["number"].as_str())
+            .unwrap_or(number)
+            .to_owned();
+        let direction = old
+            .and_then(|o| o["direction"].as_str())
+            .unwrap_or(direction)
+            .to_owned();
+        ensure!(
+            matches!(direction.as_str(), "incoming" | "outgoing"),
+            "ims-state"
+        );
+        let since = old
+            .and_then(|o| o["since"].as_f64())
+            .unwrap_or_else(wall_time);
+        if state == "ended" {
+            self.calls.remove(&CALL_ID);
+            self.ims.stats = None;
+        } else {
+            self.ims.reserved = true;
+            self.calls.insert(
+                CALL_ID,
+                json!({"id":CALL_ID,"number":number,"direction":direction,
+              "state":state,"status":null,"cause":null,"since":since}),
+            );
+        }
+        self.call_state();
+        let access = self.ims.transport();
+        self.state["ims_call"] = json!(if self.state["call_id"] == CALL_ID {
+            access
+        } else {
+            ""
+        });
+        self.emit(
+            &json!({"event":"call","id":CALL_ID,"number":number,"direction":direction,"state":state,
+            "cause":null,"bearer":access}),
+        );
+        Ok(())
+    }
+    pub(super) fn ims_message(&mut self, v: Value) -> Result<()> {
+        match v["kind"].as_str() {
+            Some("ready") => {
+                self.ims.online.get_or_insert_with(boot_time);
+                self.ims.reserved = false;
+                self.state["ims"] = json!(self.ims.transport());
+                self.state["ims_pending"] = json!("");
+            }
+            Some("renewed") => self.ims.renewals += 1,
+            Some("call") if self.ims.online.is_some() => {
+                self.ims_event(
+                    v["state"].as_str().context("ims-state")?,
+                    v["number"].as_str().context("ims-state")?,
+                    v["direction"].as_str().context("ims-state")?,
+                )?;
+            }
+            Some("handover") => {
+                let t = self.ims.transfer_at.context("ims-state")?;
+                ensure!(
+                    matches!(v["result"].as_str(), Some("same-prefix" | "same-address")),
+                    "handover-failed"
+                );
+                self.ims.transfer["result"] = v["result"].clone();
+                self.ims.transfer["route_ms"] = json!(((boot_time() - t) * 1000.) as u64);
+                self.ims.transfer_at = None;
+                self.ims.bound = None;
+                self.state["ims"] = json!("volte");
+                self.state["ims_pending"] = json!("");
+                if self.calls.contains_key(&CALL_ID) {
+                    self.state["ims_call"] = json!("volte");
+                }
+                self.ims.stats = None;
+            }
+            Some("progress") => {
+                self.ims.media = progress(&v)?;
+                if v["result"] == "media"
+                    && self.state["call"] == "active"
+                    && self.ims.transfer["media"].is_null()
+                    && matches!(
+                        self.ims.transfer["result"].as_str(),
+                        Some("same-prefix" | "same-address")
+                    )
+                {
+                    let stats =
+                        ["tx", "rx", "mic", "ear"].map(|key| v[key].as_u64().unwrap() as u32);
+                    if let Some(old) = self.ims.stats {
+                        if old.iter().zip(stats).all(|(&a, b)| b > a) {
+                            self.ims.transfer["media"] = json!("two-way");
+                        }
+                    } else {
+                        self.ims.stats = Some(stats);
+                    }
+                }
+            }
+            Some("closing") => {
+                self.ims_event("ended", "", "")?;
+                self.state["ims"] = json!("");
+                self.state["ims_pending"] = json!("");
+                self.ims.reserved = false;
+                if let Some(w) = &mut self.ims.worker {
+                    w.finished = true;
+                    w.deadline = w.deadline.min(now() + 22.);
+                }
+            }
+            _ => bail!("ims-state"),
+        }
+        Ok(())
+    }
+    fn ims_status(&self) -> String {
+        let i = &self.ims;
+        json!({"volte":i.policy.lte.enabled,"wifi":i.policy.wifi.enabled,
+            "registered":self.state["ims"],"pending":self.state["ims_pending"],
+            "stopping":i.closing,"blocked":i.policy.blocked(),"last":i.last,"renewals":i.renewals,
+            "transfer":i.transfer,"uptime":i.online.map_or(0,|t|(boot_time()-t) as u64),
+            "media":if self.calls.contains_key(&CALL_ID){i.media.clone()}else{json!({})}})
+        .to_string()
+    }
+    fn preference(&mut self, key: &str, on: bool) -> Result<()> {
+        ensure!(self.ims.supported, notice!("no_modem"));
+        let path = if key == "wifi" {
+            Access::Wifi
+        } else {
+            Access::Lte
+        };
+        if self.ims.policy.gate(path).enabled == on {
+            return Ok(());
+        }
+        ensure!(
+            !self.occupied() && !self.ims.closing,
+            notice!("control_busy")
+        );
+        let mut prefs =
+            json!({"volte":self.ims.policy.lte.enabled,"wifi":self.ims.policy.wifi.enabled});
+        prefs[key] = json!(on);
+        write_json(&self.storage.join("ims.json"), &prefs, 0o600)?;
+        let gate = self.ims.policy.gate(path);
+        gate.enabled = on;
+        if on {
+            gate.reset();
+        }
+        self.ims.probe_at = 0.;
+        self.state[format!("ims_{key}")] = json!(on);
+        self.state["ims_blocked"] = self.ims.policy.blocked();
+        self.reconcile()
+    }
+    fn voice_command(&mut self, w: &[&str]) -> Result<String> {
+        ensure!(
+            self.ims.online.is_some()
+                && !self.ims.closing
+                && self.ims.worker.as_ref().is_some_and(|w| !w.finished),
+            notice!("no_call")
+        );
+        let call = self.calls.get(&CALL_ID);
+        match w {
+            ["dial", number] => {
+                ensure!(!self.occupied(), notice!("control_busy"));
+                let number = destination(number)?;
+                self.ims
+                    .channel()?
+                    .send(format!("dial {number}").as_bytes())?;
+                self.ims_event("dialing", &number, "outgoing")?;
+            }
+            [op @ ("answer" | "hang-up"), rest @ ..]
+                if call.is_some() && (rest.is_empty() || rest == ["256"]) =>
+            {
+                let answer = *op == "answer";
+                ensure!(
+                    !answer || call.unwrap()["state"] == "incoming",
+                    notice!("no_call")
+                );
+                self.ims.channel()?.send(op.as_bytes())?;
+                self.ims_event(if answer { "connecting" } else { "ending" }, "", "")?;
+            }
+            ["dtmf", digits] if call.is_some_and(|v| v["state"] == "active") => {
+                self.ims
+                    .channel()?
+                    .send(format!("dtmf {}", telephony::tones(digits)?).as_bytes())?;
+            }
+            _ => bail!(notice!("no_call")),
+        }
+        Ok(format!("call={CALL_ID}"))
+    }
+    pub(in crate::service) fn ims_command(&mut self, w: &[&str]) -> Result<Option<String>> {
+        match w {
+            ["ims", "status"] => return Ok(Some(self.ims_status())),
+            ["ims", key @ ("volte" | "wifi"), val @ ("on" | "off")] => {
+                self.preference(key, *val == "on")?;
+                return Ok(Some(String::new()));
+            }
+            ["dial", ..] => {
+                ensure!(
+                    !self.occupied() && !self.ims.closing,
+                    notice!("control_busy")
+                );
+                if self.ims.online.is_some() {
+                    return self.voice_command(w).map(Some);
+                }
+            }
+            ["dtmf" | "answer" | "hang-up", ..] if self.calls.contains_key(&CALL_ID) => {
+                return self.voice_command(w).map(Some)
+            }
+            ["answer" | "hang-up", "256"] => bail!(notice!("no_call")),
+            [op @ ("data" | "on" | "off" | "toggle" | "max" | "lte" | "3g"), ..] => {
+                ensure!(
+                    !self.occupied() && !self.ims.closing,
+                    notice!("control_busy")
+                );
+                if self.ims.access.is_some()
+                    && !(self.ims.access == Some(Access::Wifi)
+                        && matches!(*op, "data" | "on" | "off" | "toggle"))
+                {
+                    self.close_ims();
+                    ensure!(!self.occupied(), notice!("control_busy"));
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dial_plan_and_safe_stats() {
+        for s in [
+            "5000000000",
+            "05000000000",
+            "905000000000",
+            "00905000000000",
+            "+905000000000",
+        ] {
+            assert_eq!(destination(s).unwrap(), "+905000000000");
+        }
+        for s in [
+            "112",
+            "911",
+            "00",
+            "0500000000#",
+            "+10000000001",
+            "09000000000",
+        ] {
+            assert!(destination(s).is_err());
+        }
+        let mut stats = json!({"codec":"AMR","result":"media","tx":1,"rx":2,"mic":3,"ear":4,
+            "reverse":0,"lost":0,"exit":0,"response":200,"extra":"private"});
+        assert!(progress(&stats).unwrap().get("extra").is_none());
+        stats["rx"] = json!(-1);
+        assert!(progress(&stats).is_err());
+    }
+}

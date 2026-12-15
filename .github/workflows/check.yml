@@ -10,12 +10,12 @@ permissions:
 jobs:
   provider:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     container: archlinux:latest
     steps:
       - name: Install build tools
         run: |
-          pacman -Syu --noconfirm --needed base-devel git python curl ca-certificates openssl \
+          pacman -Syu --noconfirm --needed base-devel git python rust curl ca-certificates openssl \
             file gnupg bzip2 libpulse systemd-libs webrtc-audio-processing-1 opencore-amr
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

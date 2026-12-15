@@ -1,0 +1,374 @@
+//! Long-lived IMS registration for the two explicitly enabled transports.
+//! One owner thread serializes all modem requests, including the optional
+//! Wi-Fi to EPS handover. Workers have their own anonymous namespaces.
+use super::*;
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    os::fd::RawFd,
+};
+mod card;
+mod control;
+mod ipc;
+mod link;
+mod pdn;
+mod policy;
+mod sip;
+mod wifi;
+mod worker;
+use ipc::Channel;
+use pdn::{unicast, Bearer};
+pub(crate) use policy::Access;
+use policy::Policy;
+pub(crate) use sip::check_library;
+pub(crate) use worker::run_worker;
+const CALL_ID: u16 = 256;
+
+#[derive(Default)]
+pub(super) struct Ims {
+    pub(super) supported: bool,
+    pub(super) access: Option<Access>,
+    pub(super) prevent_dial: f64,
+    policy: Policy,
+    link: Option<(String, Ipv4Addr)>,
+    bound: Option<(String, Ipv4Addr)>,
+    link_since: f64,
+    probe_at: f64,
+    watcher: Option<socket2::Socket>,
+    pdn: Option<pdn::Pdn>,
+    worker: Option<worker::Worker>,
+    closing: bool,
+    online: Option<f64>,
+    transfer_at: Option<f64>,
+    transfer: Value,
+    stats: Option<[u32; 4]>,
+    last: Value,
+    media: Value,
+    renewals: u64,
+    reserved: bool,
+}
+impl Ims {
+    pub(super) fn new(supported: bool, storage: &Path, state: &mut Value) -> Self {
+        let policy = if supported {
+            Policy::read(storage)
+        } else {
+            Policy::default()
+        };
+        update(
+            state,
+            json!({"ims_supported":supported,"ims":"","ims_call":"","ims_pending":"",
+            "ims_volte":policy.lte.enabled,"ims_wifi":policy.wifi.enabled,"ims_stopping":false,"ims_blocked":[]}),
+        );
+        Self {
+            supported,
+            policy,
+            transfer: json!({}),
+            last: json!({}),
+            media: json!({}),
+            ..Self::default()
+        }
+    }
+    pub(super) fn observe(&mut self, f: &Frame) {
+        if let Some(p) = &mut self.pdn {
+            p.observe(f);
+        }
+    }
+    pub(super) fn moving(&self) -> bool {
+        self.transfer_at.is_some()
+    }
+    pub(super) fn waiters(&self) -> Vec<RawFd> {
+        let mut fds = Vec::new();
+        if let Some(w) = &self.worker {
+            w.waiters(&mut fds);
+        }
+        if let Some(s) = &self.watcher {
+            fds.push(s.as_raw_fd());
+        }
+        fds
+    }
+    fn channel(&self) -> Result<&Channel> {
+        Ok(&self.worker.as_ref().context(notice!("no_call"))?.control)
+    }
+    fn transport(&self) -> &'static str {
+        if self.moving() {
+            Access::Wifi.name()
+        } else {
+            self.access.map_or("", Access::name)
+        }
+    }
+}
+
+impl Service {
+    pub(super) fn occupied(&self) -> bool {
+        !self.calls.is_empty()
+            || self.state["call"] != "idle"
+            || self.ims.reserved
+            || boot_time() < self.ims.prevent_dial
+    }
+    fn have_modem(&self) -> bool {
+        self.ims.supported
+            && self.port.is_some()
+            && self.state["modem"] == true
+            && self.state["activation"] == "active"
+            && !self.radio.roaming
+            && self.radio.activation.unwrap_or(0) == 0
+    }
+    fn lte_available(&self) -> bool {
+        let s = &self.state;
+        let d = &self.data;
+        self.have_modem()
+            && self.radio.ps_home
+            && self.radio.tt_lte
+            && s["lte"] == true
+            && s["rat"] == "4G"
+            && s["registered"] == true
+            && s["data"] == true
+            && s["data_wanted"] == true
+            && !d.closing()
+            && d.stop_pending.is_none()
+            && d.starting.is_none()
+            && !d.uncertain
+            && d.book["unanswered"]
+                .as_object()
+                .is_none_or(|v| v.is_empty())
+            && d.retry_v4.is_none()
+            && (self.ims.access == Some(Access::Lte) || (!d.recovering && s["reachable"] != false))
+    }
+    fn access_ready(&self) -> bool {
+        self.have_modem()
+            && match self.ims.access {
+                Some(Access::Wifi) => self.ims.bound.is_some() && self.ims.link == self.ims.bound,
+                Some(Access::Lte) => {
+                    self.owns_ims()
+                        && ((self.ims.worker.is_some() && (self.ims.closing || self.occupied()))
+                            || self.lte_available())
+                }
+                None => false,
+            }
+    }
+    fn active_wifi(&self) -> bool {
+        self.ims.access == Some(Access::Wifi)
+            && self.ims.online.is_some()
+            && !self.ims.closing
+            && self.state["ims_call"] == Access::Wifi.name()
+            && self.state["call"] == "active"
+            && self.calls.len() == 1
+            && self.calls.contains_key(&CALL_ID)
+    }
+    fn sample_wifi(&mut self, t: f64) {
+        let answered = self.active_wifi();
+        let ims = &mut self.ims;
+        if answered {
+            if ims.watcher.is_none() {
+                ims.watcher = link::watch().ok();
+                ims.probe_at = 0.;
+            }
+            if let Some(s) = &ims.watcher {
+                match link::changes(s) {
+                    Ok(true) => ims.probe_at = 0.,
+                    Err(_) => {
+                        ims.watcher = None;
+                        ims.probe_at = 0.;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            ims.watcher = None;
+        }
+        if t < ims.probe_at {
+            return;
+        }
+        ims.probe_at = t + if answered && ims.watcher.is_none() {
+            0.25
+        } else {
+            2.
+        };
+        let current = if ims.policy.wifi.enabled || ims.access == Some(Access::Wifi) {
+            link::wifi_link().ok()
+        } else {
+            None
+        };
+        if current != ims.link {
+            ims.link = current;
+            ims.link_since = t;
+        }
+    }
+    fn begin_ims(&mut self, path: Access) -> Result<()> {
+        if path == Access::Lte {
+            link::check_parent()?;
+        }
+        let id = card::subscription(&self.request((11, 258), vec![int(1, 0)], 8.)?)?;
+        let pdn = if path == Access::Lte {
+            Some(self.start_pdn(false)?)
+        } else {
+            None
+        };
+        ensure!(self.access_ready(), "state-changed");
+        self.ims.worker = Some(worker::Worker::start(id, pdn, self.ims.bound.as_ref())?);
+        Ok(())
+    }
+    fn begin_transfer(&mut self) -> Result<()> {
+        ensure!(
+            self.ims.policy.wifi.enabled
+                && self.ims.policy.lte.ready(boot_time())
+                && self.lte_available()
+                && self.state["busy"] == ""
+                && RUNNING.load(Ordering::Relaxed),
+            "state-changed"
+        );
+        link::check_parent()?;
+        self.ims.watcher = None;
+        self.ims.channel()?.send(b"pause")?;
+        let started = boot_time();
+        self.ims.transfer_at = Some(started);
+        self.ims.transfer = json!({"result":"requesting"});
+        self.ims.access = Some(Access::Lte);
+        self.state["ims_pending"] = json!("volte");
+        self.publish()?;
+        let bearer = self.start_pdn(true)?;
+        self.ims
+            .channel()?
+            .send(&[&b"eps "[..], &bearer.encode()].concat())?;
+        self.ims.transfer =
+            json!({"result":"routing","activation_ms":((boot_time()-started)*1000.) as u64});
+        Ok(())
+    }
+    pub(super) fn reconcile(&mut self) -> Result<()> {
+        if !self.ims.supported || !RUNNING.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let t = boot_time();
+        self.sample_wifi(t);
+        if self.active_wifi() && self.ims.link != self.ims.bound {
+            if let Err(e) = self.begin_transfer() {
+                self.ims.transfer = json!({"result":worker::reason(&e)});
+                self.cleanup_ims("state-changed");
+            }
+            return Ok(());
+        }
+        if self.occupied() || self.ims.closing || self.state["busy"] != "" || self.ims.moving() {
+            return Ok(());
+        }
+        let settling = self.ims.link.is_some() && t - self.ims.link_since < 5.;
+        let policy = &self.ims.policy;
+        let want = policy.choose(
+            t,
+            self.ims.link.is_some() && !settling && self.have_modem(),
+            self.lte_available(),
+        );
+        if self.ims.access.is_some() {
+            if self.ims.access != want {
+                self.request_close();
+            }
+            return Ok(());
+        }
+        let Some(path) = want else { return Ok(()) };
+        if path == Access::Lte && policy.wifi.enabled && settling && !policy.wifi.hold {
+            return Ok(());
+        }
+        self.ims.access = Some(path);
+        if path == Access::Wifi {
+            self.ims.bound = self.ims.link.clone();
+        }
+        self.state["ims_pending"] = json!(path.name());
+        self.publish()?;
+        if let Err(e) = self.begin_ims(path) {
+            self.cleanup_ims(&worker::reason(&e));
+        }
+        Ok(())
+    }
+    fn request_close(&mut self) {
+        if self.ims.closing || self.ims.access.is_none() {
+            return;
+        }
+        self.ims.closing = true;
+        self.ims.watcher = None;
+        self.state["ims_stopping"] = json!(true);
+        if let Some(w) = &mut self.ims.worker {
+            let _ = w.control.send(b"close");
+            w.deadline = now() + 22.;
+        }
+    }
+    pub(super) fn close_ims(&mut self) {
+        self.request_close();
+        let until = now() + 24.;
+        while self.ims.worker.is_some() && now() < until {
+            if self.tick_ims().is_err() {
+                break;
+            }
+            if self.ims.worker.is_some() {
+                let _ = poll(&self.ims.waiters(), 0.2);
+            }
+        }
+        if self.ims.access.is_some() {
+            self.cleanup_ims("worker-timeout");
+        }
+    }
+    fn cleanup_ims(&mut self, outcome: &str) {
+        let Some(path) = self.ims.access else {
+            return;
+        };
+        let _ = self.ims_event("ended", "", "");
+        if let Some(mut w) = self.ims.worker.take() {
+            w.stop();
+        }
+        let release = if self.port.is_none() {
+            self.ims.pdn = None;
+            "disconnected"
+        } else {
+            self.release_pdn()
+        };
+        let ims = &mut self.ims;
+        if ims.moving()
+            && matches!(
+                ims.transfer["result"].as_str(),
+                Some("requesting" | "routing")
+            )
+        {
+            ims.transfer = json!({"result":"interrupted"});
+        }
+        let voice = ims.media["result"].as_str().unwrap_or("");
+        ims.last = json!({"access":path.name(),"result":outcome,"release":release,"voice":voice,
+            "media_exit":ims.media["exit"].as_i64().unwrap_or(0),"renewals":ims.renewals});
+        let t = boot_time();
+        let gate = ims.policy.gate(path);
+        let released = outcome.starts_with("registered-released-");
+        if matches!(release, "unconfirmed" | "ownership-lost") {
+            gate.failed(outcome, release, t);
+        } else if ims.closing && (ims.online.is_none() || released) {
+            gate.reset();
+        } else if ims.online.is_some() && voice == "ims-refresh" && released {
+            gate.after = t + 2.;
+        } else if ims.online.is_some() && outcome == "state-changed" {
+            gate.after = t + 5.;
+        } else {
+            gate.failed(outcome, release, t);
+        }
+        ims.access = None;
+        ims.watcher = None;
+        ims.closing = false;
+        ims.bound = None;
+        ims.online = None;
+        ims.reserved = false;
+        ims.transfer_at = None;
+        ims.renewals = 0;
+        ims.media = json!({});
+        ims.stats = None;
+        update(
+            &mut self.state,
+            json!({"ims":"","ims_call":"","ims_stopping":false,
+            "ims_pending":"","ims_blocked":ims.policy.blocked()}),
+        );
+    }
+    pub(super) fn tick_ims(&mut self) -> Result<()> {
+        if self.ims.access.is_none() {
+            return Ok(());
+        }
+        match self.tick_worker() {
+            Ok(None) => {}
+            Ok(Some(reason)) => self.cleanup_ims(&reason),
+            Err(e) => self.cleanup_ims(&worker::reason(&e)),
+        }
+        Ok(())
+    }
+}

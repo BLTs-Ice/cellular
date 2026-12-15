@@ -1,5 +1,6 @@
 /sources/
 /out/
+/target/
 /.sources.*/
 /work/
 __pycache__/

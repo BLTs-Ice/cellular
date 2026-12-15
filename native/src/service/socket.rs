@@ -1,0 +1,467 @@
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    io::Read,
+    os::unix::{
+        fs::{chown, PermissionsExt},
+        net::UnixListener,
+    },
+    time::Duration,
+};
+
+pub(super) fn tablet_ids() -> Result<(u32, u32)> {
+    let mut user = std::mem::MaybeUninit::uninit();
+    let mut buf = [0; 16384];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: the output and storage are live and exclusively borrowed during
+    // getpwnam_r. Only the numeric identifiers are retained.
+    unsafe {
+        let status = libc::getpwnam_r(
+            c"tablet".as_ptr(),
+            user.as_mut_ptr(),
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        );
+        ensure!(status == 0 && !found.is_null(), "tablet account missing");
+        let user = user.assume_init();
+        Ok((user.pw_uid, user.pw_gid))
+    }
+}
+pub(super) fn listen(path: &Path, gid: u32) -> Result<UnixListener> {
+    let server = UnixListener::bind(path)?;
+    chown(path, Some(0), Some(gid))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    server.set_nonblocking(true)?;
+    Ok(server)
+}
+
+fn read_request(s: &mut UnixStream) -> Result<Vec<String>> {
+    let mut buf = Vec::new();
+    let mut chunk = [0; 4096];
+    let end = now() + 2.;
+    loop {
+        let left = end - now();
+        ensure!(left > 0., "timeout");
+        s.set_read_timeout(Some(Duration::from_secs_f64(left)))?;
+        let n = s.read(&mut chunk)?;
+        ensure!(n > 0 && buf.len() + n <= cellular::LIMIT, "invalid line");
+        buf.extend_from_slice(&chunk[..n]);
+        if chunk[..n].contains(&b'\n') {
+            break;
+        }
+    }
+    ensure!(
+        buf.pop() == Some(b'\n') && !buf.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')),
+        "invalid line"
+    );
+    let mut words: Vec<String> = std::str::from_utf8(&buf)?
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    ensure!(!words.is_empty(), "empty line");
+    let sms = words[0].eq_ignore_ascii_case("sms-send");
+    for (i, w) in words.iter_mut().enumerate() {
+        if i < 2 || !sms {
+            w.make_ascii_lowercase();
+        }
+    }
+    Ok(words)
+}
+
+impl Service {
+    fn toggle(&mut self, on: bool) -> Result<()> {
+        // A rejected request must never enable data on a later boot.
+        if on && self.port.is_none() {
+            ensure!(self.board.detect().is_some(), notice!("no_modem"));
+        }
+        if on && self.state["data_wanted"] == true {
+            return Ok(());
+        }
+        self.wanted(on)?;
+        if on {
+            self.data.retry_delay = 5;
+            if let Err(e) = self.data_on() {
+                self.data.retry();
+                return Err(e);
+            }
+        } else {
+            self.data_off(Stop::User)?;
+        }
+        Ok(())
+    }
+    fn command(&mut self, w: &[&str]) -> Result<String> {
+        self.tick_ims()?;
+        self.message("error", notice!(""));
+        if let Some(reply) = self.ims_command(w)? {
+            return Ok(reply);
+        }
+        match w {
+            ["data", "on"] | ["on"] => self.toggle(true)?,
+            ["data", "off"] | ["off"] => self.toggle(false)?,
+            ["data", "toggle"] | ["toggle"] => self.toggle(self.state["data_wanted"] != true)?,
+            ["lte", v @ ("on" | "off")] => self.set_rat(self.state["umts"] == true, *v == "on")?,
+            ["3g", v @ ("on" | "off")] => self.set_rat(*v == "on", self.state["lte"] == true)?,
+            ["max", v @ ("2g" | "3g" | "4g")] => self.set_rat(*v != "2g", *v == "4g")?,
+            ["sms-send", number, payload] => {
+                let bytes = STANDARD.decode(payload).context(notice!("bad_text"))?;
+                let text = std::str::from_utf8(&bytes).context(notice!("bad_text"))?;
+                self.sms_ref = self.sms_ref.wrapping_add(1);
+                return telephony::send(self, self.sms_ref, number, text);
+            }
+            ["sms-ack", name] => {
+                let stem = name.strip_suffix(".json").context(notice!("bad_record"))?;
+                ensure!(
+                    (1..=24).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_digit()),
+                    notice!("bad_record")
+                );
+                let spool = self.storage.join("incoming-sms");
+                if let Ok(metadata) = spool.symlink_metadata() {
+                    ensure!(metadata.is_dir(), notice!("bad_record"));
+                }
+                unlink(spool.join(name))?;
+                return Ok(name.to_string());
+            }
+            ["sim"] => return telephony::sim(self),
+            ["calls"] => {
+                return Ok(serde_json::to_string(
+                    &self.calls.values().collect::<Vec<_>>(),
+                )?)
+            }
+            ["dial", number] => {
+                let answer = telephony::dial(self, number)?;
+                self.ims.prevent_dial = boot_time() + 5.;
+                return Ok(answer);
+            }
+            ["dtmf", digits] => return self.dtmf(digits),
+            [op @ ("answer" | "hang-up"), ..] if w.len() <= 2 => {
+                let answer = *op == "answer";
+                let id = telephony::select(
+                    &self.calls,
+                    w.get(1).copied(),
+                    if answer {
+                        &["incoming"]
+                    } else {
+                        telephony::PRIORITY
+                    },
+                )?;
+                return telephony::action(self, answer, id);
+            }
+            ["status"] => {}
+            _ => bail!(notice!("unknown_command")),
+        }
+        Ok(String::new())
+    }
+    fn handle(&mut self, mut stream: UnixStream) -> Result<()> {
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let Ok(words) = read_request(&mut stream) else {
+            stream.write_all(b"error: Invalid command line\n")?;
+            return Ok(());
+        };
+        if words == ["events"] {
+            ensure!(self.subscribers.len() < 64, "subscriber limit");
+            stream.set_nonblocking(true)?;
+            stream.write_all(b"ok\n")?;
+            for c in self.calls.values() {
+                let mut v = json!({"event":"call","id":c["id"],"direction":c["direction"],"state":c["state"],
+                    "number":c["number"],"cause":c["cause"]});
+                if self.state["ims_call"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+                    && self.state["call_id"] == c["id"]
+                {
+                    v["bearer"] = self.state["ims_call"].clone();
+                }
+                writeln!(stream, "{v}")?;
+            }
+            self.subscribers.push(stream);
+            return Ok(());
+        }
+        let reply = match self.command(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+            Ok(answer) if answer.is_empty() => "ok\n".to_owned(),
+            Ok(answer) => format!("ok {answer}\n"),
+            Err(e) => {
+                self.error(&e);
+                if self.port.is_some() && !self.board.present(RPC) {
+                    self.detach();
+                }
+                format!("error: {}\n", describe(&e))
+            }
+        };
+        self.busy(
+            if self.preparing.is_some() && self.state["data_wanted"] == true {
+                "preparing"
+            } else {
+                ""
+            },
+        )?;
+        stream.write_all(reply.as_bytes())?;
+        Ok(())
+    }
+
+    fn radio_events(&mut self, ready: &[i32]) -> Result<()> {
+        if let Some(p) = &self.port {
+            if p.buffered() || ready.contains(&p.file.as_raw_fd()) {
+                self.until(0.3, |_| false)?;
+            }
+            if now() >= self.radio.poll {
+                self.refresh()?;
+            }
+            self.check_region()?;
+            self.ack_sms()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn event_loop(&mut self, server: &UnixListener) -> Result<()> {
+        self.publish()?;
+        while RUNNING.load(Ordering::Relaxed) {
+            if let Err(e) = self.attach() {
+                self.detach();
+                self.error(&e);
+            }
+            let mut fds = vec![server.as_raw_fd()];
+            if let Some(port) = &self.port {
+                fds.push(port.file.as_raw_fd());
+            }
+            fds.extend(self.ims.waiters());
+            fds.extend(self.subscribers.iter().map(AsRawFd::as_raw_fd));
+            let ready = poll(
+                &fds,
+                if self.port.as_ref().is_some_and(Port::buffered) {
+                    0.
+                } else {
+                    2.
+                },
+            )?;
+            if !RUNNING.load(Ordering::Relaxed) {
+                break;
+            }
+            self.subscribers.retain(|c| !ready.contains(&c.as_raw_fd()));
+            if let Err(e) = self.tick_ims() {
+                self.error(&e);
+            }
+            if let Err(e) = self.radio_events(&ready) {
+                self.detach();
+                self.error(&e);
+            }
+            if ready.contains(&server.as_raw_fd()) {
+                if let Ok((s, _)) = server.accept() {
+                    let _ = self.handle(s);
+                }
+            }
+            if let Err(e) = self.check_stopped() {
+                self.error(&e);
+            }
+            self.cold_start()?;
+            self.retry_data()?;
+            if let Err(e) = self.monitor() {
+                self.error(&e);
+            }
+            if let Err(e) = self.reconcile() {
+                self.error(&e);
+            }
+            self.publish()?;
+        }
+        self.health.reset();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::Shutdown;
+    use std::os::unix::fs::{symlink, MetadataExt};
+    use tempfile::{tempdir, TempDir};
+    fn owner() -> Result<(TempDir, Service)> {
+        let root = tempdir()?;
+        let run = root.path().join("run");
+        let state = root.path().join("state");
+        fs::create_dir(&run)?;
+        fs::create_dir(&state)?;
+        let gid = state.metadata()?.gid();
+        // No board data or endpoints. Only the fixture sockets can be used.
+        let service = Service::new(Board::system(root.path().into()), run, state, gid, false)?;
+        Ok((root, service))
+    }
+    fn request(s: &mut Service, bytes: &[u8]) -> Result<String> {
+        let (a, mut b) = UnixStream::pair()?;
+        b.write_all(bytes)?;
+        b.shutdown(Shutdown::Write)?;
+        s.handle(a)?;
+        let mut reply = String::new();
+        b.read_to_string(&mut reply)?;
+        Ok(reply)
+    }
+    fn subscribe(s: &mut Service) -> Result<BufReader<UnixStream>> {
+        let (a, mut b) = UnixStream::pair()?;
+        b.set_read_timeout(Some(Duration::from_secs(1)))?;
+        b.write_all(b"events\n")?;
+        s.handle(a)?;
+        let mut reader = BufReader::new(b);
+        let mut answer = String::new();
+        reader.read_line(&mut answer)?;
+        assert_eq!(answer, "ok\n");
+        Ok(reader)
+    }
+    fn event(client: &mut BufReader<UnixStream>) -> Result<Value> {
+        let mut line = String::new();
+        client.read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
+    #[test]
+    fn command_requires_one_complete_line() -> Result<()> {
+        let (_tmp, mut s) = owner()?;
+        for invalid in [
+            b"data on".as_slice(),
+            b"on\noff\n",
+            b"max 3g\r\n",
+            b"max 2g\0\n",
+            b"\xff\n",
+            b" \n",
+            b"",
+        ] {
+            assert!(request(&mut s, invalid)?.starts_with("error:"));
+            assert_eq!(s.state["max"], "4g");
+            assert!(!s.storage.join("settings.json").exists());
+        }
+        let (mut a, mut b) = UnixStream::pair()?;
+        let h = std::thread::spawn(move || {
+            b.write_all(b"SMS-SEND +123").unwrap();
+            nap(0.01);
+            b.write_all(b"456 QmFzZTY0\n").unwrap();
+        });
+        assert_eq!(read_request(&mut a)?, ["sms-send", "+123456", "QmFzZTY0"]);
+        h.join().unwrap();
+        Ok(())
+    }
+    #[test]
+    fn no_data_preference_when_hardware_is_missing() -> Result<()> {
+        let (_tmp, mut s) = owner()?;
+        for cmd in [
+            b"on\n".as_slice(),
+            b"data on\n",
+            b"toggle\n",
+            b"data toggle\n",
+        ] {
+            assert!(request(&mut s, cmd)?.starts_with("error:"));
+            assert_eq!(s.state["error_code"], "no_modem");
+            assert_eq!(s.state["data_wanted"], false);
+            assert!(!s.storage.join("settings.json").exists());
+        }
+        Ok(())
+    }
+    #[test]
+    fn unsupported_ims_and_persistent_rat_preferences() -> Result<()> {
+        let (_tmp, mut s) = owner()?;
+        assert!(request(&mut s, b"ims wifi on\n")?.starts_with("error:"));
+        assert!(!s.storage.join("ims.json").exists());
+        for (mode, umts, lte) in [
+            ("2g", false, false),
+            ("3g", true, false),
+            ("4g", true, true),
+        ] {
+            assert_eq!(request(&mut s, format!("max {mode}\n").as_bytes())?, "ok\n");
+            assert_eq!(s.state["max"], mode);
+            assert_eq!(
+                cellular::board::snapshot(&s.storage.join("settings.json"))?,
+                json!({"lte":lte,"umts":umts})
+            );
+        }
+        assert_eq!(request(&mut s, b"data off\n")?, "ok\n");
+        assert_eq!(
+            cellular::board::snapshot(&s.storage.join("settings.json"))?["data"],
+            false
+        );
+        Ok(())
+    }
+    #[test]
+    fn calls_and_subscriptions_keep_numbers_out_of_public_status() -> Result<()> {
+        let (_tmp, mut s) = owner()?;
+        let mut first = subscribe(&mut s)?;
+        let mut second = subscribe(&mut s)?;
+        let incoming = Frame {
+            key: (2, 775),
+            seq: 1,
+            trx: 0,
+            fields: vec![field(2, [3]), field(4, b"+15550100000\0")],
+        };
+        s.observe(&incoming)?;
+        let ring = event(&mut first)?;
+        assert_eq!(ring["number"], "+15550100000");
+        assert_eq!(event(&mut second)?, ring);
+        assert_eq!(s.state["call"], "incoming");
+        assert!(!fs::read_to_string(s.run.join("status.json"))?.contains("155501"));
+        let mut late = subscribe(&mut s)?;
+        assert_eq!(event(&mut late)?, ring);
+        assert!(poll(&[first.get_ref().as_raw_fd()], 0.)?.is_empty());
+        let calls = request(&mut s, b"calls\n")?;
+        assert!(calls.contains("155501"));
+        s.observe(&Frame {
+            key: (2, 774),
+            seq: 2,
+            trx: 0,
+            fields: vec![field(2, [3]), int(3, 16)],
+        })?;
+        for mut reader in [first, second, late] {
+            assert_eq!(event(&mut reader)?["state"], "ended");
+        }
+        assert_eq!(request(&mut s, b"calls\n")?, "ok []\n");
+        assert_eq!(s.state["call"], "idle");
+        Ok(())
+    }
+    #[test]
+    fn inbox_must_be_durable_before_any_ack_or_event() -> Result<()> {
+        let (tmp, mut s) = owner()?;
+        let mut client = subscribe(&mut s)?;
+        let inbox = s.storage.join("incoming-sms");
+        let original = tmp.path().join("123.json");
+        fs::write(&original, "fixture")?;
+        symlink(tmp.path(), &inbox)?;
+        let sms = Frame {
+            key: (4, 769),
+            seq: 0,
+            trx: 0,
+            fields: vec![field(2, [7]), field(5, b"fixture"), int(8, 1)],
+        };
+        s.observe(&sms)?;
+        assert!(s.radio.sms.is_empty());
+        assert!(request(&mut s, b"sms-ack 123.json\n")?.starts_with("error:"));
+        assert!(original.is_file());
+        fs::remove_file(&inbox)?;
+        s.observe(&sms)?;
+        assert_eq!(s.radio.sms.pop_front(), Some((7, [1, 0, 0, 0])));
+        let v = event(&mut client)?;
+        let name = v["record"].as_str().unwrap();
+        assert_eq!(v["event"], "sms");
+        assert_eq!(inbox.metadata()?.mode() & 0o777, 0o750);
+        let record = inbox.join(name);
+        assert_eq!(record.metadata()?.mode() & 0o777, 0o640);
+        assert_eq!(record.metadata()?.gid(), s.gid);
+        assert!(!s.state.to_string().contains("fixture"));
+        for n in ["../123.json", "123", "foo.json", ".json", "123.json.json"] {
+            assert!(request(&mut s, format!("sms-ack {n}\n").as_bytes())?.starts_with("error:"));
+        }
+        assert!(original.is_file() && record.is_file());
+        assert_eq!(
+            request(&mut s, format!("sms-ack {name}\n").as_bytes())?,
+            format!("ok {name}\n")
+        );
+        assert!(!record.exists());
+        Ok(())
+    }
+    #[test]
+    fn fault_replies_expose_codes_without_backend_values() -> Result<()> {
+        let (_tmp, mut s) = owner()?;
+        s.message("busy", notice!("connecting"));
+        s.error(&anyhow::anyhow!("not-for-output"));
+        assert!(!s.state.to_string().contains("not-for-output"));
+        assert_eq!(s.state["busy_code"], "connecting");
+        assert_eq!(s.state["error_code"], "unexpected");
+        assert!(request(&mut s, b"sms-send 123 ###\n")?.starts_with("error:"));
+        assert_eq!(s.state["error_code"], "bad_text");
+        Ok(())
+    }
+}

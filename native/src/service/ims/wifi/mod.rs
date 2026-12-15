@@ -1,0 +1,355 @@
+//! A single subscriber-controlled IKEv2 tunnel. The on-device system
+//! strongSwan service, DNS, routing and network policy are never modified.
+use super::*;
+use std::{
+    io::{self, Seek},
+    os::{
+        fd::FromRawFd,
+        unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+    },
+};
+mod diagnostics;
+mod dns;
+mod relay;
+mod vici;
+pub(super) use diagnostics::diagnostic;
+use vici::Api;
+
+const PRIVATE: &str = "/run/cellular/ims/ike";
+const VICI: &str = "/run/cellular/ims/ike/client.vici";
+const GATEWAY: &str = "epdg.epc.mnc003.mcc286.pub.3gppnetwork.org";
+const PROFILE: &str = "d211-wifi";
+const CHILD: &str = "ims-tunnel";
+const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
+const CONF: &str = include_str!("charon.conf");
+
+fn profile(id: &[u8; 15], peer: Ipv4Addr) -> Result<Value> {
+    ensure!(
+        dns::global(peer) && id.starts_with(b"28603") && id.iter().all(u8::is_ascii_digit),
+        "wifi-profile"
+    );
+    let nai = format!(
+        "0{}@nai.epc.mnc003.mcc286.3gppnetwork.org",
+        std::str::from_utf8(id)?
+    );
+    Ok(json!({(PROFILE):{
+        "version":2,"local_addrs":[LOCAL.to_string()],"remote_addrs":[peer.to_string()],
+        "send_certreq":"yes","encap":"yes","mobike":"no","fragmentation":"yes","keyingtries":1,
+        "unique":"never","reauth_time":0,"rekey_time":0,"dpd_delay":25,
+        "proposals":["aes256gcm16-aes128gcm16-prfsha384-prfsha256-ecp256-modp2048",
+            "aes256-aes128-sha256-sha384-sha1-prfsha256-prfsha384-prfsha1-ecp256-modp2048"],
+        "vips":["::"],"local":{"auth":"eap-aka","id":nai,"eap_id":nai},
+        "remote":{"auth":"eap-aka","id":format!("@{GATEWAY}")},
+        "children":{(CHILD):{"mode":"tunnel","local_ts":["dynamic"],"remote_ts":["::/0"],"reqid":211,
+            "esp_proposals":["aes256gcm16-aes128gcm16","aes256-aes128-sha256-sha1"],
+            "start_action":"none","close_action":"none","dpd_action":"clear","rekey_time":0,"life_time":0}}
+    }}))
+}
+fn ensure_private() -> Result<()> {
+    for name in ["/run/cellular/ims", PRIVATE] {
+        let dir = Path::new(name);
+        if !dir.try_exists()? {
+            fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        private_dir(dir)?;
+    }
+    let pid = Path::new(PRIVATE).join("charon.pid");
+    ensure!(!pid.try_exists()?, "wifi-busy");
+    if Path::new(VICI).try_exists()? {
+        let st = fs::symlink_metadata(VICI)?;
+        ensure!(st.uid() == 0 && st.file_type().is_socket(), "wifi-busy");
+        let sock = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+        sock.set_nonblocking(true)?;
+        ensure!(
+            sock.connect(&socket2::SockAddr::unix(VICI)?)
+                .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+                && fs::symlink_metadata(VICI)?.ino() == st.ino()
+                && !pid.try_exists()?,
+            "wifi-busy"
+        );
+        fs::remove_file(VICI)?;
+    }
+    Ok(())
+}
+struct Charon {
+    process: Child,
+    inode: Option<u64>,
+}
+impl Charon {
+    fn start(ike: &Channel, proxies: &Channel) -> Result<(Self, Api)> {
+        ensure!(
+            fs::metadata("/proc/thread-self/ns/net")?.ino()
+                != fs::metadata("/proc/1/ns/net")?.ino(),
+            "namespace-required"
+        );
+        link::private_link("d211air")?;
+        ensure_private()?;
+        // SAFETY: the kernel returns a new anonymous file for this config.
+        let fd = unsafe { libc::memfd_create(c"ike-settings".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut conf = unsafe { File::from_raw_fd(fd) };
+        conf.write_all(CONF.as_bytes())?;
+        conf.rewind()?;
+        let mut cmd = ipc::child_process("/usr/lib/cellular/out/ike/charon");
+        cmd.current_dir(PRIVATE)
+            .env("LD_LIBRARY_PATH", "/usr/lib/cellular/out/ike/lib")
+            .env("STRONGSWAN_CONF", "/proc/self/fd/3")
+            .env("D211_USIM_FD", "4")
+            .env("D211_PROXY_FD", "5");
+        let process = ipc::spawn(
+            &mut cmd,
+            &[conf.as_raw_fd(), ike.as_raw_fd(), proxies.as_raw_fd()],
+        )?;
+        let mut daemon = Self {
+            process,
+            inode: None,
+        };
+        for _ in 0..60 {
+            ensure!(daemon.process.try_wait()?.is_none(), "wifi-start-failed");
+            let conn = match UnixStream::connect(VICI) {
+                Ok(s) => s,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    nap(0.05);
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let mut cred = libc::ucred {
+                pid: 0,
+                uid: u32::MAX,
+                gid: 0,
+            };
+            let mut len = size_of_val(&cred) as libc::socklen_t;
+            // SAFETY: live socket and correctly sized credential output.
+            ensure!(
+                unsafe {
+                    libc::getsockopt(
+                        conn.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_PEERCRED,
+                        (&mut cred as *mut libc::ucred).cast(),
+                        &mut len,
+                    )
+                } == 0
+                    && cred.uid == 0
+                    && cred.pid as u32 == daemon.process.id(),
+                "wifi-wrong-owner"
+            );
+            daemon.inode = Some(fs::symlink_metadata(VICI)?.ino());
+            let mut api = Api(conn);
+            ensure!(
+                api.request("version", &json!({}))?["version"] == "6.2.0",
+                "wifi-version"
+            );
+            return Ok((daemon, api));
+        }
+        bail!("wifi-start-timeout")
+    }
+}
+impl Drop for Charon {
+    fn drop(&mut self) {
+        ipc::terminate(&mut self.process, 4.);
+        if self.inode.is_some_and(|ino| {
+            fs::symlink_metadata(VICI)
+                .is_ok_and(|st| st.uid() == 0 && st.file_type().is_socket() && st.ino() == ino)
+        }) {
+            let _ = unlink(VICI);
+        }
+    }
+}
+fn trust(api: &mut Api) -> Result<()> {
+    let roots = fs::read_to_string("/etc/ssl/certs/ca-certificates.crt")?;
+    let mut count = 0;
+    for pem in roots.split("-----BEGIN CERTIFICATE-----").skip(1) {
+        let Some((body, _)) = pem.split_once("-----END CERTIFICATE-----") else {
+            continue;
+        };
+        let cert = format!("-----BEGIN CERTIFICATE-----{body}-----END CERTIFICATE-----\n");
+        if api.request("load-cert", &json!({"type":"x509","flag":"ca","data":cert}))?["success"]
+            == "yes"
+        {
+            count += 1;
+        }
+    }
+    ensure!(count > 0, "wifi-no-trust");
+    Ok(())
+}
+fn active(sas: &[Value]) -> Result<Ipv6Addr> {
+    for entry in sas {
+        let ike = &entry[PROFILE];
+        if ike["state"] != "ESTABLISHED" {
+            continue;
+        }
+        ensure!(
+            ike["remote-id"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(GATEWAY)),
+            "wifi-wrong-gateway"
+        );
+        if !ike["child-sas"].as_object().is_some_and(|m| {
+            m.values()
+                .any(|c| c["state"] == "INSTALLED" && c["name"] == CHILD && c["mode"] == "TUNNEL")
+        }) {
+            continue;
+        }
+        return ike["local-vips"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str()?.parse::<Ipv6Addr>().ok())
+            .find(|&ip| unicast(ip))
+            .context("wifi-no-address");
+    }
+    bail!("wifi-no-tunnel")
+}
+fn collect(channel: &Channel) -> Result<Vec<Ipv6Addr>> {
+    let mut peers = Vec::new();
+    for _ in 0..8 {
+        let Some(msg) = channel.read(17)? else { break };
+        if msg.is_empty() {
+            break;
+        }
+        if let Ok(raw) = <[u8; 16]>::try_from(msg) {
+            let ip = Ipv6Addr::from(raw);
+            if unicast(ip) && !peers.contains(&ip) {
+                peers.push(ip);
+            }
+            if peers.len() == 2 {
+                break;
+            }
+        }
+    }
+    ensure!(!peers.is_empty(), "wifi-no-proxy");
+    Ok(peers)
+}
+
+struct Gateway {
+    api: Api,
+    _charon: Charon,
+    air: relay::Relay,
+}
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        if self.api.sas().is_ok_and(|rows| !rows.is_empty()) {
+            let _ = self.api.stream(
+                "terminate",
+                "control-log",
+                &json!({"ike":PROFILE,"timeout":4500,"loglevel":-1}),
+                6.,
+                |_| {},
+            );
+        }
+        // Stop charon before the Wi-Fi sockets disappear. The other
+        // namespace (and any LTE call already using it) remains independent.
+    }
+}
+pub(in crate::service::ims) struct Tunnel {
+    pub local: Ipv6Addr,
+    pub peers: Vec<Ipv6Addr>,
+    relay: relay::Relay,
+    gw: Gateway,
+    next: f64,
+    paused: Option<f64>,
+    failed: Option<f64>,
+}
+impl Tunnel {
+    pub fn connect(dev: &str, id: &[u8; 15], ike: &Channel) -> Result<Self> {
+        let address = dns::gateway(dev)?;
+        let air = relay::air(dev, address)?;
+        let (read, send) = Channel::pair()?;
+        let (charon, mut api) = Charon::start(ike, &send)?;
+        drop(send);
+        trust(&mut api)?;
+        ensure!(
+            api.request("load-conn", &profile(id, address)?)?["success"] == "yes",
+            "wifi-config"
+        );
+        let mut gw = Gateway {
+            api,
+            _charon: charon,
+            air,
+        };
+        let mut diagnosis = diagnostics::Diagnosis::default();
+        let result = gw.api.stream(
+            "initiate",
+            "control-log",
+            &json!({"child":CHILD,"timeout":27500,"loglevel":1}),
+            31.,
+            |event| {
+                if let Some(msg) = event["msg"].as_str() {
+                    diagnosis.observe(msg);
+                }
+            },
+        );
+        if result.is_err() {
+            bail!(gw.air.issue().unwrap_or_else(|| diagnosis.reason()));
+        }
+        let local = active(&gw.api.sas()?)?;
+        let peers = collect(&read)?;
+        let relay = relay::handoff(local)?;
+        Ok(Self {
+            local,
+            peers,
+            relay,
+            gw,
+            next: now() + 6.,
+            paused: None,
+            failed: None,
+        })
+    }
+    pub fn pause(&mut self) {
+        self.paused.get_or_insert_with(|| now() + 25.);
+    }
+    pub fn monitor(&mut self) -> Result<()> {
+        if let Some(end) = self.paused {
+            ensure!(now() < end, "wifi-timeout");
+            return Ok(());
+        }
+        if let Some(end) = self.failed {
+            ensure!(now() < end, "wifi-no-tunnel");
+            return Ok(());
+        }
+        if now() >= self.next {
+            self.next = now() + 6.;
+            if self.gw.air.failed()
+                || self.relay.failed()
+                || self.gw.api.sas().and_then(|v| active(&v)).ok() != Some(self.local)
+            {
+                // Link-down notification can race the owner's handover request.
+                self.failed = Some(now() + 2.5);
+            }
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn trusted_gateway_and_installed_child_required() {
+        assert!(CONF.contains(&format!("unix://{VICI}")));
+        let mut sas = json!({(PROFILE):{"state":"ESTABLISHED","remote-id":GATEWAY,
+            "child-sas":{"1":{"name":CHILD,"mode":"TUNNEL","state":"INSTALLED"}},
+            "local-vips":["fe80::1","2001:db8::2"]}});
+        assert_eq!(active(&[sas.clone()]).unwrap().to_string(), "2001:db8::2");
+        sas[PROFILE]["child-sas"]["1"]["state"] = json!("INSTALLING");
+        assert!(active(&[sas.clone()]).is_err());
+        sas[PROFILE]["remote-id"] = json!("example.invalid");
+        assert_eq!(
+            active(&[sas]).unwrap_err().to_string(),
+            "wifi-wrong-gateway"
+        );
+        for ip in ["127.0.0.1", "192.168.0.1", "224.0.0.1", "100.64.0.1"] {
+            assert!(profile(b"286030000000000", ip.parse().unwrap()).is_err());
+        }
+        let p = profile(b"286030000000000", "1.2.3.4".parse().unwrap()).unwrap();
+        assert_eq!(p[PROFILE]["remote"]["auth"], "eap-aka");
+    }
+}
