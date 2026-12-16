@@ -63,6 +63,21 @@ tray and card state, run `cellular sim events`. Do not guess or
 put codes in the command line. See [SIM PIN and tray events](docs/integration.md#sim-pin-and-tray-events)
 for the experimental enable, change, disable and PUK1 operations and their test coverage.
 
+### SIM phonebook
+
+With a ready card, `cellular sim contacts capacity` reports the slot counts
+and the space available for a name in each phonebook. Use
+`cellular sim contacts email-capacity` to count the separate email slots.
+Run
+`cellular sim contacts list` or `cellular sim contacts get SLOT` only in a
+private terminal. They print personal data, including linked email addresses
+when the card supplies them. Slots start at 1.
+
+The experimental edit commands change the card itself. Check an empty slot
+with `cellular sim contacts check SLOT` before adding a name and number.
+See the [phonebook contract](docs/integration.md#sim-phonebook) for edit
+confirmation, card requirements and how to handle an uncertain outcome.
+
 ## Build and test without a phone
 
 Use a fresh Linux checkout with Rust 1.89 or newer, Cargo, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, tar, gzip and bzip2. The build host uses Python 3.11 or newer for preparation, staging and host checks. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.

@@ -116,6 +116,130 @@ before acting. Firmware can omit notices. The service also checks the SIM
 at the existing registration interval of about 15 seconds. A short swap
 between polls with no indication can go undetected.
 
+## SIM phonebook
+
+The `sim_contacts` capability indicates that the provider understands the
+commands. Check `sim_lock` for `ready` and handle errors for the actual
+card. All commands use the same private control socket as the rest of
+`cellular`. No daemon runs on behalf of the address book. Listing or
+editing a contact does not dial, send SMS or enable data. There is no
+import into the desktop contacts database.
+
+| CLI | Result or action |
+| --- | --- |
+| `cellular sim contacts capacity` | Count all primary slots. No names, numbers or addresses in the response. |
+| `cellular sim contacts email-capacity` | Count physical email slots across the public phonebook, including occupied rows without a usable pointer. |
+| `cellular sim contacts list` | Return the counts and all occupied slots, in slot order. |
+| `cellular sim contacts get SLOT` | Read one slot, including its `empty` flag. |
+| `cellular sim contacts check SLOT` | Read and compare the empty slot and check for links. Does not create a write token, reserve space or prove that the card will allow a write. |
+| `cellular sim contacts write SLOT` | Add a name and number to an empty slot. |
+| `cellular sim contacts replace SLOT` | Replace a matching primary name and number. |
+| `cellular sim contacts remove SLOT` | Erase a matching primary entry. |
+| `cellular sim contacts remove-with-email SLOT` | Erase a contact with one confirmed, unshared email and no other linked content. |
+
+### Reading contacts and capacity
+
+Success has an `ok ` prefix followed by JSON. The CLI returns a nonzero
+exit status on failure. Slot numbers are one-based across the public
+phonebook in reference file order. Each entry in `books` gives the first
+slot, slot count and `name_bytes`. The name budget is in encoded bytes.
+Characters can take different amounts of space. `max_digits` is the
+primary number limit for a new entry. It excludes the optional leading
+plus sign. `total`, `used` and `free` count primary slots, including
+occupied but unreadable ones. Linked email addresses share a contact's
+slot for the primary quota. Separate email files can have a smaller
+capacity. The email quota reports only `total`, `scanned`, `used` and
+`free`, all zero if the layout has no email files. In the primary
+quota, `first_free` is null when full. Check it before an edit because
+an empty record can retain linked data.
+
+For a synthetic three-slot card, a completed capacity response looks like
+the following.
+
+```text
+ok {"total":3,"scanned":3,"used":1,"free":2,"first_free":2,"books":[{"first":1,"count":3,"name_bytes":16}],"max_digits":20}
+```
+
+For a visible entry, `complete` describes the primary name and number.
+Unsupported extended numbers return a null number and `extension=true`.
+An unreadable number must never become a dial target. A hidden entry
+exposes only its position and flags. Use `emails` for valid Type 1 and
+Type 2 email records. `email_incomplete` warns of a malformed pointer,
+backlink or address. An I/O error can abort the whole read. Never
+interpret an interrupted scan as an empty phonebook.
+
+The CLI joins pages before printing the result. A direct socket client
+sends `sim contacts list`, `sim contacts capacity` or
+`sim contacts email-capacity` and then
+`sim contacts next TOKEN` on a new connection for each `next` value.
+Each page scans up to 16 slots and yields after about 250 ms between
+slots. A slow modem request can take longer. Only the last page
+contains the counts. One scan is active at a time. A continuation token
+expires after 30 seconds and can be used once. Discard all partial data
+if the card changes, the scan is superseded or any page fails. Check
+the slot again before acting on its contents.
+
+### Editing a primary entry
+
+Run the CLI without contact arguments. In a private terminal, enter
+each field on its own line and confirm the verb and slot. Input can
+be visible. A trusted UI can pass `--stdin` with a private pipe after
+obtaining consent. Close the pipe immediately after the last newline.
+No extra confirmation is read in pipe mode.
+
+| Action | Fields in order |
+| --- | --- |
+| `write` | New name, new number |
+| `replace` | Current name, current number, new name, new number |
+| `remove` | Current name, current number |
+| `remove-with-email` | Current name, current number, current email |
+
+Supply the exact current fields, including case and any leading plus.
+New numbers must contain 1 to 20 ASCII digits with an optional leading
+plus. A name can be empty. Names must fit in the selected record using
+unpacked GSM or a supported UCS-2 representation. Long or unsupported
+names are rejected without truncation.
+
+For the socket protocol, request `sim contacts VERB SLOT` first. The
+reply contains the slot, name and number limits and a single-use
+`token`. Submit `sim contacts VERB SLOT TOKEN FIELDS` within 120 seconds.
+Encode each field separately as hexadecimal UTF-8, with a single hyphen
+for an empty field. Do not put field data or tokens in process arguments,
+logs, notifications, shell history or reports. The CLI handles this
+protocol. The provider retains the original record's digest during the
+prompt and sends no contact content in the public snapshot or events.
+
+Only an identified USIM with a supported public phonebook can be edited.
+The provider checks the card, layout, original record and linked files
+again on submission. An occupied slot, hidden content, an extension or
+an existing auxiliary record can prevent an edit. Adding or replacing
+an email address, additional numbers or groups is unsupported. There is no
+general file-access endpoint. Cards with a synchronisation identifier
+require a single public record set and a matching GSM mapping. In this
+case the card manages the change indication through that mapping.
+The service never resets or reallocates synchronisation identifiers.
+
+The explicit `remove-with-email` operation requires one public record
+set with one email field. For an indirect reference it validates the
+return link and scans the other index rows for conflicting references
+before any write. It clears and verifies the email before clearing its
+index pointer and finally the primary entry. The result includes
+`email_removed=true` on success. These card writes are **not atomic**.
+On a failed check or a lost response it stops. A partially completed
+delete may leave an empty email with a stale pointer, or a primary
+entry without an email. There is no automatic rollback or bulk erase.
+
+The service issues at most one primary record update and verifies the result
+through both read paths. A confirmed edit returns `slot`,
+`verified=true` and the resulting `empty` state. The card can commit
+an update before the response is lost. On any failure or disconnect,
+read the affected slot on the same SIM and reconcile it with the
+requested change. Never retry automatically.
+
+File formats follow [TS 31.102 §4.4.2](https://www.etsi.org/deliver/etsi_ts/131100_131199/131102/17.12.00_60/ts_131102v171200p.pdf#page=132),
+[TS 102 221 Annex A](https://www.etsi.org/deliver/etsi_ts/102200_102299/102221/17.01.00_60/ts_102221v170100p.pdf#page=156)
+and [TS 51.011 §10.5.1](https://www.etsi.org/deliver/etsi_ts/151000_151099/151011/04.15.00_60/ts_151011v041500p.pdf#page=91).
+
 ## SIM and network selection
 
 The signed files belong to the phone. The service obtains the home MCC and

@@ -12,6 +12,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub type Key = (u8, u16);
 pub const PIN_REQUEST: Key = (12, 257);
+const CARD_COMMAND: Key = (11, 257);
 const MAGIC: [u8; 4] = [0xde, 0xc0, 0x7e, 0xab];
 pub const INDICATIONS: &[Key] = &[
     (7, 769),
@@ -119,8 +120,12 @@ impl Frame {
             group < 64 && mid < 1024 && self.seq < 2048 && self.trx < 32768,
             "invalid ARI header"
         );
-        // Allocate the whole PIN frame before copying any credentials.
-        let mut data = Vec::with_capacity(if self.key == PIN_REQUEST { 64 } else { 12 });
+        // Reserve the entire sensitive frame before copying user data.
+        let mut data = Vec::with_capacity(match self.key {
+            PIN_REQUEST => 64,
+            CARD_COMMAND => 384,
+            _ => 12,
+        });
         data.resize(12, 0);
         data[..4].copy_from_slice(&MAGIC);
         for f in &self.fields {
@@ -225,7 +230,7 @@ impl Port {
             fields,
         };
         let packed = frame.pack();
-        if key == PIN_REQUEST {
+        if matches!(key, PIN_REQUEST | CARD_COMMAND) {
             for f in &mut frame.fields {
                 f.data.zeroize();
             }

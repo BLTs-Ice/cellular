@@ -86,6 +86,10 @@ impl Subscription {
         Self::new(&id[..len], width)
     }
 
+    pub(crate) fn has_subscriber(f: &Frame) -> bool {
+        Self::sim_digits(f).is_ok()
+    }
+
     fn sim_digits(f: &Frame) -> Result<([u8; 15], usize)> {
         ensure!(f.distinct() && f.num(3) == Some(5), "sip-identity");
         let raw = f.get(15);

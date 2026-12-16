@@ -59,7 +59,7 @@ impl Profile {
     pub fn capabilities(&self, available: bool) -> Value {
         let voice = available && self.ims && self.voice_pcm;
         json!({"networks": self.networks, "volte": voice && self.networks.iter().any(|n| n == "4g"),
-               "wifi_calling": voice, "sim_pin":true})
+               "wifi_calling": voice, "sim_pin":true, "sim_contacts":true})
     }
 }
 

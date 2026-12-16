@@ -53,15 +53,21 @@ impl Lock {
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct Status {
     pub lock: Lock,
+    pub usim: bool,
     pub enabled: Option<bool>,
     pub pin_left: Option<u8>,
     pub puk_left: Option<u8>,
     // Extra swap guard when the modem exposes card identity. Locked
     // SIMs can omit it. Never serialize, log or require it to be present.
     card: Option<[u8; 32]>,
+    subscriber: bool,
 }
 
 impl Status {
+    pub fn identified(self) -> bool {
+        self.card.is_some() && self.subscriber
+    }
+
     /// IBISimAccessGetSimDataRspCb. CHV1 and the card state must agree.
     /// A network personalization lock is not a request for the SIM PIN.
     pub fn decode(f: &Frame) -> Self {
@@ -83,6 +89,10 @@ impl Status {
         if !matches!(indicator, Some(3 | 4)) || !matches!(f.num(4), Some(1 | 2)) {
             return out;
         }
+        out.usim = f.num(4) == Some(2);
+        // A shared application descriptor alone cannot distinguish two
+        // cards. Keep the weaker fingerprint for PIN state transitions.
+        out.subscriber = crate::carrier::Subscription::has_subscriber(f);
         if !f.get(13).is_empty() || !f.get(15).is_empty() {
             let mut digest = Sha256::new();
             for tag in [13, 15] {

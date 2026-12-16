@@ -1,6 +1,7 @@
 //! Unprivileged, one request per connection. A disconnect after a write is
 //! an unknown outcome. Reconnecting could place a second call or send twice.
 use anyhow::{bail, ensure, Context, Result};
+mod contact_client;
 mod pin_prompt;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cellular::{
@@ -27,6 +28,10 @@ Usage:
   cellular ims volte|wifi on|off
   cellular sim
   cellular sim events
+  cellular sim contacts capacity|email-capacity|list
+  cellular sim contacts get|check SLOT
+  cellular sim contacts write|replace|remove SLOT [--stdin]
+  cellular sim contacts remove-with-email SLOT [--stdin]
   cellular sim pin status
   cellular sim pin unlock|enable|disable|change|unblock [--stdin]
   cellular calls
@@ -35,6 +40,12 @@ Usage:
   cellular dial NUMBER
   cellular dtmf DIGITS
   cellular sms-send NUMBER TEXT
+
+For contacts, write requires a free slot. Enter name and number on separate
+lines. For replace or remove, supply the original pair first. To erase one
+linked email with its contact, use remove-with-email and enter the exact
+current email on the third line. With --stdin, close the pipe after the
+last line. Never put private fields in command arguments.
 
 Enter PIN1 or PUK1 only at the hidden prompt. For a trusted UI, --stdin takes
 one line for unlock, enable or disable, three for change or unblock (current PIN or
@@ -59,8 +70,10 @@ fn encode(args: &[String]) -> Result<String> {
     let mut words = line.split_whitespace();
     ensure!(
         !(words.next().is_some_and(|s| s.eq_ignore_ascii_case("sim"))
-            && words.next().is_some_and(|s| s.eq_ignore_ascii_case("pin"))),
-        "use cellular sim pin without PIN values in arguments"
+            && words.next().is_some_and(
+                |s| s.eq_ignore_ascii_case("pin") || s.eq_ignore_ascii_case("contacts")
+            )),
+        "use a dedicated SIM command without private values in arguments"
     );
     ensure!(line.len() < LIMIT, "command too long");
     line.push('\n');
@@ -136,6 +149,9 @@ fn run(args: &[String], run: &Path) -> Result<u8> {
     }
     if args.len() >= 2 && args[0] == "sim" && args[1] == "pin" {
         return pin_prompt::run(&args[2..], run);
+    }
+    if args.len() >= 2 && args[0] == "sim" && args[1] == "contacts" {
+        return contact_client::run(&args[2..], run);
     }
     let line = encode(args)?;
     let socket =

@@ -49,6 +49,36 @@ during the last status read, registration gating and redaction.
 The rejection and PUK1 cases use synthetic codes only. No incorrect code
 was submitted to a real card.
 
+### SIM phonebook
+
+On 16 December 2026 a temporary Rust reader on D211 `edgecell2`
+scanned one public USIM phonebook with 250 records. Each record had
+16 bytes for the name and 14 bytes for the number and links. All
+250 slots were initially free. After two contacts were added on a
+Samsung Galaxy S23 and the card was reinserted, a second full scan
+reported 2 used and 248 free. The phone compared both names and
+international numbers locally, including a 12-character Turkish
+name. One contact had no email pointer. The other used the second
+index byte, pointing into a 150-record email file. Both the return
+link and the email text matched. The third slot was blank. No
+contact details were included in the host-side observations.
+
+On the same boot the first three records matched through both the
+public USIM phonebook and the GSM mapping. A single addition to the
+first free slot returned a verified match for a name containing a
+Turkish letter and an international number. A full read confirmed
+3 used, 247 free and both originals unchanged. Removing that test
+entry returned the quota to 2 used, 248 free. Deleting the other
+entry without an email left the linked entry and 249 free slots.
+
+Offline tests cover GSM and UCS-2 coding, primary quota and paging,
+hidden entries, stale links, a changed card or record, protected
+secondary fields, cancelled requests and unconfirmed updates.
+Synthetic modem tests exercise single-record add, replace and erase,
+including the mapped path for a synchronised phonebook. They also
+exercise linked removal with a changed email, a second owner,
+a rejected update and a lost reply.
+
 ### SIM and network selection
 
 Offline tests on aarch64 exercised two- and three-digit network codes,

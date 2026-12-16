@@ -20,6 +20,24 @@ fn sim(state: u32, chv: u32, pin: u8, puk: u8) -> Frame {
 }
 
 #[test]
+fn contacts_need_a_valid_subscriber_even_if_the_application_is_present() {
+    let mut f = sim(5, 2, 3, 10);
+    f.fields.push(field(13, [1; 8]));
+    assert!(!Status::decode(&f).identified());
+    f.fields.push(field(15, [0xff; 9]));
+    assert!(!Status::decode(&f).identified());
+    f.fields.pop();
+    f.fields
+        .push(field(15, [8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 0]));
+    let old = Status::decode(&f);
+    assert!(old.identified());
+    f.fields.pop();
+    f.fields
+        .push(field(15, [8, 0x09, 0x10, 0x10, 0, 0, 0, 0, 1]));
+    assert!(old != Status::decode(&f));
+}
+
+#[test]
 fn only_the_relevant_pin_or_puk_is_allowed() {
     for (state, lock, actions) in [
         ((0, 0, 3, 10), Lock::Absent, vec![]),

@@ -52,5 +52,16 @@
   "error.sim_pin_stale": "Request expired or SIM state changed. Check the card",
   "error.sim_pin_rejected": "SIM PIN rejected. Remaining attempts: %1",
   "error.sim_puk_rejected": "SIM PUK rejected. Remaining attempts: %1",
-  "error.sim_pin_unknown": "Result unconfirmed. Check SIM status before any further action"
+  "error.sim_pin_unknown": "Result unconfirmed. Check SIM status before any further action",
+  "error.contacts_index": "Select a valid SIM contact slot",
+  "error.contacts_layout": "Unsupported SIM phonebook layout",
+  "error.contacts_read": "Cannot read the SIM phonebook",
+  "error.contacts_input": "Invalid SIM contact command",
+  "error.contacts_stale": "The SIM or phonebook changed, or the request expired",
+  "error.contacts_name": "This name cannot be stored in the SIM slot without losing characters",
+  "error.contacts_number": "Supply 1 to 20 digits with an optional leading plus sign",
+  "error.contacts_full": "The SIM contact slot is occupied",
+  "error.contacts_protected": "Cannot safely update this SIM contact or its linked fields",
+  "error.contacts_verify": "The two SIM reads disagree. No contact changed",
+  "error.contacts_unknown": "Write unconfirmed. Read the slot before taking any further action"
 }

@@ -105,6 +105,9 @@ impl Service {
         if let ["sim", "pin", args @ ..] = w {
             return self.pin_command(args);
         }
+        if let ["sim", "contacts", args @ ..] = w {
+            return self.contacts_command(args);
+        }
         if self.radio.sim.waiting && matches!(w, ["dial" | "sms-send", ..] | ["ims", _, "on"]) {
             self.radio.sim.status.lock.check()?;
             bail!(notice!("sim_not_ready"));
@@ -300,6 +303,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    mod contacts;
     mod pin;
     use super::*;
     use std::io::{BufRead, BufReader};

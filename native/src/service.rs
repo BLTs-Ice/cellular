@@ -27,6 +27,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod contacts;
 mod data;
 mod health;
 pub(crate) mod ims;
@@ -60,6 +61,7 @@ fn update(v: &mut Value, patch: Value) {
 #[derive(Default)]
 struct RadioState {
     sim: sim::Card,
+    contacts: contacts::Session,
     activation: Option<u8>,
     loaded: Option<bool>,
     probed: bool,

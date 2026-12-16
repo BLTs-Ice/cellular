@@ -63,6 +63,7 @@ impl Service {
         // A tray edge need not mean that a readable card is present.
         // Retire the prompt immediately. Query the card outside dispatch.
         self.radio.sim.changed();
+        self.radio.contacts = Default::default();
         self.radio.poll = 0.;
         // Only hardware and SIM indications produce these kinds. A
         // confirmed state change is published separately after a read.
@@ -74,6 +75,7 @@ impl Service {
         let changed = sim.status.lock != status.lock || sim.status.enabled != status.enabled;
         if sim.status != status {
             sim.prompt = None;
+            self.radio.contacts = Default::default();
         }
         sim.status = status;
         sim.dirty = false;
@@ -126,7 +128,7 @@ impl Service {
         self.refresh()
     }
 
-    fn sim_idle(&self) -> Result<()> {
+    pub(super) fn sim_idle(&self) -> Result<()> {
         ensure!(
             !self.occupied()
                 && self.preparing.is_none()
