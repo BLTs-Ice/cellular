@@ -73,12 +73,14 @@ modem. Keep the same card inserted throughout a prompt. Check the
 | --- | --- | --- |
 | `cellular sim pin status` | Service attached | None |
 | `cellular sim pin unlock` | `pin` | Current PIN1 |
+| `cellular sim pin enable` | `ready`, protection disabled | Current PIN1 |
 | `cellular sim pin change` | `ready`, protection enabled | Current PIN1, new PIN1, repeat new PIN1 |
 | `cellular sim pin disable` | `ready`, protection enabled | Current PIN1 |
 | `cellular sim pin unblock` | `puk`, PIN attempts exhausted | Operator-issued PUK1, new PIN1, repeat new PIN1 |
 
-Unlock applies to the current session. Disable changes the protection on
-the SIM. Change and unblock write a new PIN to the SIM. The provider
+Unlock applies to the current session. Enable and disable change whether
+the card requires PIN1 after a restart or reinsertion. The stored PIN
+stays the same. Change and unblock write a new PIN to the SIM. The provider
 accepts four to eight ASCII digits for PIN1 and exactly eight for PUK1.
 It preserves leading zeros. PIN2, PUK2 and network locks are outside this
 interface. Never guess a PIN or PUK. A wrong entry can consume an attempt.

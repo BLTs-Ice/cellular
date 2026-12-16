@@ -43,6 +43,62 @@ fn begin(s: &mut Service, verb: &str) -> Result<String> {
 }
 
 #[test]
+fn disable_enable_change_and_restore_are_distinct_one_shot_actions() -> Result<()> {
+    let (_dir, mut s) = owner()?;
+    let mut peer = pair(&mut s)?;
+    let modem = std::thread::spawn(move || -> Result<()> {
+        for (before, after, action, tag, old, new) in [
+            (5, 2, 2, 9, "0421", ""),
+            (2, 5, 3, 8, "0421", ""),
+            (5, 5, 4, 6, "0421", "000523"),
+            (5, 5, 4, 6, "000523", "0421"),
+            (5, 2, 2, 9, "0421", ""),
+        ] {
+            info(&mut peer, lock(5, before, 3))?;
+            info(&mut peer, lock(5, before, 3))?;
+            let q = peer.read(now() + 2.)?;
+            assert_eq!(q.key, (12, 257));
+            assert_eq!(q.num(4), Some(action));
+            let mut bytes = old.as_bytes().to_vec();
+            bytes.resize(8, 255);
+            if !new.is_empty() {
+                bytes.extend_from_slice(new.as_bytes());
+                bytes.resize(16, 255);
+            }
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            assert_eq!(q.get(tag), bytes.as_slice());
+            peer.send(
+                (12, 513),
+                vec![int(1, 0), field(3, [0]), int(4, action), int(11, 0)],
+                Some(q.trx),
+            )?;
+            info(&mut peer, lock(5, after, 3))?;
+        }
+        Ok(())
+    });
+    for (op, args, enabled) in [
+        ("disable", "0421", false),
+        ("enable", "0421", true),
+        ("change", "0421 000523 000523", true),
+        ("change", "000523 0421 0421", true),
+        ("disable", "0421", false),
+    ] {
+        let nonce = begin(&mut s, op)?;
+        let cmd = format!("sim pin {op} {nonce} {args}\n");
+        let reply = request(&mut s, cmd.as_bytes())?;
+        let res: Value = serde_json::from_str(reply.strip_prefix("ok ").expect("accepted"))?;
+        assert_eq!(res["accepted"], true);
+        assert_eq!(res["pending"], false);
+        assert_eq!(res["enabled"], enabled);
+        assert_eq!(res["pin_attempts"], 3);
+        assert_eq!(s.state["sim_pin_enabled"], enabled);
+        assert_eq!(s.state["data_wanted"], false);
+        assert!(!reply.contains("0421") && !reply.contains("000523"));
+    }
+    modem.join().unwrap()
+}
+
+#[test]
 fn unlock_then_recheck_once_and_reject_replay() -> Result<()> {
     let (_dir, mut s) = owner()?;
     let mut sub = subscribe(&mut s)?;

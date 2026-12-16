@@ -28,7 +28,7 @@ Usage:
   cellular sim
   cellular sim events
   cellular sim pin status
-  cellular sim pin unlock|disable|change|unblock [--stdin]
+  cellular sim pin unlock|enable|disable|change|unblock [--stdin]
   cellular calls
   cellular answer [ID]
   cellular hang-up [ID]
@@ -37,7 +37,7 @@ Usage:
   cellular sms-send NUMBER TEXT
 
 Enter PIN1 or PUK1 only at the hidden prompt. For a trusted UI, --stdin takes
-one line for unlock or disable, three for change or unblock (current PIN or
+one line for unlock, enable or disable, three for change or unblock (current PIN or
 PUK, new PIN, repeat new PIN). Never put codes in arguments. No automatic retry.
 Calls, messages and data can incur charges. Use another phone for emergencies.";
 

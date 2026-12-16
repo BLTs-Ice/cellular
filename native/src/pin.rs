@@ -3,6 +3,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Unlock,
+    Enable,
     Disable,
     Change,
     Unblock,
@@ -12,6 +13,7 @@ impl Operation {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "unlock" => Some(Self::Unlock),
+            "enable" => Some(Self::Enable),
             "disable" => Some(Self::Disable),
             "change" => Some(Self::Change),
             "unblock" => Some(Self::Unblock),
@@ -27,7 +29,7 @@ impl Operation {
     pub fn valid(self, codes: &[&str]) -> bool {
         let pin = |v: &str| (4..=8).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
         match (self, codes) {
-            (Self::Unlock | Self::Disable, [old]) => pin(old),
+            (Self::Unlock | Self::Enable | Self::Disable, [old]) => pin(old),
             (Self::Change | Self::Unblock, [old, new, repeat]) => {
                 pin(old)
                     && pin(new)

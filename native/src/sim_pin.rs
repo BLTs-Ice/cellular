@@ -120,6 +120,9 @@ impl Status {
     pub fn permit(self, op: Operation) -> Result<u8> {
         let allowed = match op {
             Operation::Unlock if self.lock == Lock::Pin => self.pin_left,
+            Operation::Enable if self.lock == Lock::Ready && self.enabled == Some(false) => {
+                self.pin_left
+            }
             Operation::Disable | Operation::Change
                 if self.lock == Lock::Ready && self.enabled == Some(true) =>
             {
@@ -150,6 +153,7 @@ pub fn submit(port: &mut impl Radio, op: Operation, codes: &[&str]) -> Result<()
         Operation::Unlock => (0, 10),
         Operation::Unblock => (1, 5),
         Operation::Disable => (2, 9),
+        Operation::Enable => (3, 8),
         Operation::Change => (4, 6),
     };
     let length = if op.new_pin() { 16 } else { 8 };

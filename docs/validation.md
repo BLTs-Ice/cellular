@@ -28,7 +28,7 @@ temporary service and sleep inhibitor were removed and the installed
 package was verified. The subsequent explicit `pending` response for
 this timing window is covered by a synthetic transport test.
 
-Offline fixtures check all four PIN1 operations, PIN and PUK counters,
+Offline fixtures check all five PIN1 operations, PIN and PUK counters,
 leading zeros, confirmation, malformed frames, rejected codes, timeout
 and ambiguous results. Socket tests cover stale and replayed prompts,
 removal during input, replacement with matching lock state, changes

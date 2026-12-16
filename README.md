@@ -61,7 +61,7 @@ before entering anything. If it reports `pin` and you know the current PIN,
 use `cellular sim pin unlock` and follow the hidden prompt. To watch the
 tray and card state, run `cellular sim events`. Do not guess or
 put codes in the command line. See [SIM PIN and tray events](docs/integration.md#sim-pin-and-tray-events)
-for the experimental change, disable and PUK1 operations and their test coverage.
+for the experimental enable, change, disable and PUK1 operations and their test coverage.
 
 ## Build and test without a phone
 

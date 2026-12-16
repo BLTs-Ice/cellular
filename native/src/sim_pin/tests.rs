@@ -31,7 +31,9 @@ fn only_the_relevant_pin_or_puk_is_allowed() {
         ((2, 4, 0, 0), Lock::Blocked, vec![]),
         ((3, 1, 3, 10), Lock::Other, vec![]),
         ((4, 1, 3, 10), Lock::Initializing, vec![]),
-        ((5, 2, 3, 10), Lock::Ready, vec![]),
+        ((5, 2, 3, 10), Lock::Ready, vec![Enable]),
+        ((5, 2, 0, 10), Lock::Ready, vec![]),
+        ((5, 2, 255, 10), Lock::Ready, vec![]),
         ((5, 5, 3, 10), Lock::Ready, vec![Disable, Change]),
         ((5, 1, 3, 10), Lock::Unknown, vec![]),
         ((2, 1, 255, 255), Lock::Pin, vec![]),
@@ -39,7 +41,7 @@ fn only_the_relevant_pin_or_puk_is_allowed() {
     ] {
         let s = Status::decode(&sim(state.0, state.1, state.2, state.3));
         assert_eq!(s.lock, lock);
-        for op in [Unlock, Unblock, Change, Disable] {
+        for op in [Unlock, Unblock, Change, Enable, Disable] {
             assert_eq!(s.permit(op).is_ok(), actions.contains(&op));
         }
     }
@@ -102,6 +104,7 @@ fn one_message_for_each_operation() -> Result<()> {
     for (op, codes, activity, tag, encoded) in [
         (Unlock, vec!["0123"], 0, 10, "30313233ffffffff01000000"),
         (Disable, vec!["00123456"], 2, 9, "303031323334353601000000"),
+        (Enable, vec!["0456"], 3, 8, "30343536ffffffff01000000"),
         (
             Change,
             vec!["1234", "0099", "0099"],

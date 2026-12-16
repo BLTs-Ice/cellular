@@ -25,6 +25,7 @@ fn exact_digits_and_private_input() {
         )
     };
     assert!(pipe("unlock", "0123\n").unwrap().ends_with(" 0123\n"));
+    assert!(pipe("enable", "0123\n").unwrap().ends_with(" 0123\n"));
     assert!(pipe("change", "1234\n00880011\n00880011\n").is_ok());
     assert!(pipe("unblock", "00112233\n0456\n0456\n").is_ok());
     for (name, data) in [
@@ -33,6 +34,8 @@ fn exact_digits_and_private_input() {
         ("unlock", "1234\r\n"),
         ("unlock", "1234\n1234\n"),
         ("disable", "123\n"),
+        ("enable", "123\n"),
+        ("enable", "0123\n0123\n"),
         ("disable", "123456789\n"),
         ("unlock", "１２３４\n"),
         ("change", "1234\n1234\n1234\n"),

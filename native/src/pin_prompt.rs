@@ -79,6 +79,7 @@ fn line(
     let mut codes = Vec::new();
     let first = match op {
         Operation::Unblock => "PUK1 from your operator",
+        Operation::Enable => "Current PIN1 to enable SIM PIN protection",
         Operation::Disable => "Current PIN1 to disable SIM PIN protection",
         _ => "Current SIM PIN1",
     };
@@ -119,7 +120,7 @@ fn line(
 }
 
 pub(super) fn run(args: &[String], root: &Path) -> Result<u8> {
-    const USAGE:&str="usage: cellular sim pin status|unlock|disable|change|unblock [--stdin]. Never supply digits in arguments.";
+    const USAGE:&str="usage: cellular sim pin status|unlock|enable|disable|change|unblock [--stdin]. Never supply digits in arguments.";
     let connect =
         || UnixStream::connect(root.join("control.sock")).context("cellular service unavailable");
     if args == ["status"] {

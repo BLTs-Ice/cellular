@@ -188,6 +188,7 @@ impl Service {
         result["pending"] = json!(
             observed.lock != Lock::Ready
                 || (action == Operation::Disable && observed.enabled != Some(false))
+                || (action == Operation::Enable && observed.enabled != Some(true))
         );
         Ok(result.to_string())
     }
