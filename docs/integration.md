@@ -279,9 +279,10 @@ name from the SIM using [3GPP TS 23.003](https://www.etsi.org/deliver/etsi_ts/12
 The APN database supplies no entitlement or operator-specific IMS settings.
 This provider uses USIM-based identities. It does not import separate ISIM
 identities, negotiate operator entitlement or implement a custom gateway
-directory. VoLTE requires a matching home LTE registration. Wi-Fi calling
-can register without cellular coverage and still requires a provisioned SIM
-and a verified gateway. Both features start disabled. For an IMS call,
+directory. The provider requires a matching home LTE registration and an
+active user-requested data connection for VoLTE. Wi-Fi Calling can
+register without cellular coverage and still requires a provisioned SIM
+and a verified gateway. For an IMS call,
 supply the full international number starting with `+` and the country
 code. Short codes and emergency calling are unsupported.
 
@@ -313,8 +314,19 @@ sudo /usr/lib/cellular/cellulard --check
 `IMS available: false` is expected in offline builds and on boards without
 the required kernel and audio interfaces. On a provisioned test phone,
 enabling the service makes the SIM available to the carrier. Calls, messages
-and data may incur charges. New profiles start with mobile data and IMS off.
-Saved choices are restored on subsequent boots.
+and data may incur charges. A new profile allows up to 4G, retains 2G
+and 3G fallback, and leaves mobile data off. On a board with IMS support,
+the absence of `/var/lib/cellular/ims.json` enables both VoLTE and Wi-Fi
+Calling preferences. Starting the service may therefore initiate IMS
+registration over an existing Wi-Fi connection. The package leaves the
+service disabled.
+
+Saved preferences take precedence, including explicit opt-outs. The
+service keeps both preferences off if their file is invalid, unreadable
+or a symlink. Unsupported boards never enable IMS. On an existing phone
+use `cellular ims volte on` and `cellular ims wifi on` to opt back in.
+Check `registered` in `cellular ims status`. An enabled preference alone
+does not confirm registration or guarantee that a call will stay on LTE.
 
 Once the unit is running, `cellular status` reads a JSON snapshot. The Mobile
 Data panel uses the control commands below. Commands that change preferences

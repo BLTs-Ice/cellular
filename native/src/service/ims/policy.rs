@@ -81,7 +81,22 @@ pub(super) struct Policy {
 }
 impl Policy {
     pub fn read(storage: &Path) -> Self {
-        let v = private_json(&storage.join("ims.json")).unwrap_or_default();
+        let path = storage.join("ims.json");
+        // Ims::new only reads preferences on an IMS-capable board. A broken
+        // link, an unsafe file or a missing state directory is not first use.
+        if path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && storage.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            let mut p = Self::default();
+            p.lte.enabled = true;
+            p.wifi.enabled = true;
+            return p;
+        }
+        Self::saved(&private_json(&path).unwrap_or_default())
+    }
+    fn saved(v: &Value) -> Self {
         let mut p = Self::default();
         if v.as_object()
             .is_some_and(|m| m.len() == 2 && v["volte"].is_boolean() && v["wifi"].is_boolean())
@@ -126,6 +141,44 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_absent_preferences_enable_automatic_registration() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("ims.json");
+        let read = || Policy::read(dir.path());
+        let p = read();
+        assert_eq!(p.choose(0., true, true), Some(Access::Wifi));
+        assert_eq!(p.choose(0., false, true), Some(Access::Lte));
+        assert_eq!(p.choose(0., true, false), Some(Access::Wifi));
+        assert_eq!(p.choose(0., false, false), None);
+        assert!(!path.exists());
+        fs::write(&path, b"{")?;
+        assert_eq!(read().choose(0., true, true), None);
+        fs::remove_file(&path)?;
+        std::os::unix::fs::symlink("missing", &path)?;
+        assert_eq!(read().choose(0., true, true), None);
+        let missing = Policy::read(&dir.path().join("missing"));
+        assert_eq!(missing.choose(0., true, true), None);
+        Ok(())
+    }
+    #[test]
+    fn saved_preferences_override_defaults_and_invalid_records_stay_off() {
+        for lte in [false, true] {
+            for wifi in [false, true] {
+                let p = Policy::saved(&json!({"volte":lte, "wifi":wifi}));
+                assert_eq!((p.lte.enabled, p.wifi.enabled), (lte, wifi));
+            }
+        }
+        for v in [
+            Value::Null,
+            json!({}),
+            json!({"volte":true}),
+            json!({"wifi":true, "volte":1}),
+            json!({"wifi":true, "volte":true, "other":false}),
+        ] {
+            assert_eq!(Policy::saved(&v).choose(0., true, true), None);
+        }
+    }
     #[test]
     fn defaults_priority_and_backoff() {
         let mut p = Policy::default();

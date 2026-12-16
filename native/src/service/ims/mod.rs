@@ -1,4 +1,4 @@
-//! Long-lived IMS registration for the two explicitly enabled transports.
+//! Long-lived IMS registration using the enabled transports.
 //! One owner thread serializes all modem requests, including the optional
 //! handovers. Workers have their own anonymous namespaces.
 use super::*;

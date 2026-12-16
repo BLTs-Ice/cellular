@@ -431,8 +431,33 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn new_supported_phone_prefers_4g_and_ims_without_enabling_data() -> Result<()> {
+        let (root, baseline) = owner()?;
+        let s = Service::new(
+            Board::system(root.path().into()),
+            baseline.run.clone(),
+            baseline.storage.clone(),
+            baseline.gid,
+            true,
+        )?;
+        assert_eq!(s.state["max"], "4g");
+        assert_eq!(s.state["lte"], true);
+        assert_eq!(s.state["umts"], true);
+        assert_eq!(s.state["ims_volte"], true);
+        assert_eq!(s.state["ims_wifi"], true);
+        assert_eq!(s.state["ims"], "");
+        assert_eq!(s.state["ims_pending"], "");
+        assert_eq!(s.state["data"], false);
+        assert_eq!(s.state["data_wanted"], false);
+        assert!(!s.storage.join("ims.json").exists());
+        assert!(!s.storage.join("settings.json").exists());
+        Ok(())
+    }
+    #[test]
     fn unsupported_ims_and_persistent_rat_preferences() -> Result<()> {
         let (_tmp, mut s) = owner()?;
+        assert_eq!(s.state["ims_volte"], false);
+        assert_eq!(s.state["ims_wifi"], false);
         assert!(request(&mut s, b"ims wifi on\n")?.starts_with("error:"));
         assert!(!s.storage.join("ims.json").exists());
         for (mode, umts, lte) in [

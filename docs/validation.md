@@ -94,6 +94,16 @@ including the mapped path for a synchronised phonebook. They also
 exercise linked removal with a changed email, a second owner,
 a rejected update and a lost reply.
 
+### Automatic registration preferences
+
+Offline tests start a supported phone with an empty state directory.
+The radio permits 4G, both IMS preferences are enabled and mobile data
+stays off. There is no registration until a suitable bearer is available.
+Fixtures cover all four saved combinations, malformed preferences, a
+dangling symlink, an absent state directory and unsupported hardware.
+The two live call tests below used explicit preferences before this
+default changed.
+
 ### SIM and network selection
 
 Offline tests on aarch64 exercised two- and three-digit network codes,
