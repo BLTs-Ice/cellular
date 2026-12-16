@@ -4,7 +4,7 @@
 
 Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling.
 
-**One outgoing call on an Intel iPhone 8 Plus stayed connected from VoLTE to Wi-Fi Calling and back to VoLTE.** This [field test](docs/validation.md#returning-to-wi-fi-during-a-call) used a local Rust build and one provisioned SIM. The [published build](docs/validation.md#native-provider-on-d211) passed LTE data, an outgoing VoLTE call and SMS in both directions on the same phone. Emergency calling is unsupported. Keep a working phone available.
+**An Intel iPhone 8 Plus kept a call connected from VoLTE to Wi-Fi Calling and back on two networks.** The [field tests](docs/validation.md#returning-to-wi-fi-during-a-call) used two local Rust builds and one provisioned SIM per network. The [original published build](docs/validation.md#native-provider-on-d211) passed LTE data, an outgoing VoLTE call and SMS in both directions on the same phone. Emergency calling is unsupported. Keep a working phone available.
 
 ## Recommended
 
@@ -68,9 +68,8 @@ for the experimental enable, change, disable and PUK1 operations and their test 
 With a ready card, `cellular sim contacts capacity` reports the slot counts
 and the space available for a name in each phonebook. Use
 `cellular sim contacts email-capacity` to count the separate email slots.
-Run
-`cellular sim contacts list` or `cellular sim contacts get SLOT` only in a
-private terminal. They print personal data, including linked email addresses
+Run `cellular sim contacts list` or `cellular sim contacts get SLOT` only
+in a private terminal. They print personal data, including linked email addresses
 when the card supplies them. Slots start at 1.
 
 The experimental edit commands change the card itself. Check an empty slot

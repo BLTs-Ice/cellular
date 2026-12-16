@@ -71,6 +71,21 @@ Turkish letter and an international number. A full read confirmed
 entry returned the quota to 2 used, 248 free. Deleting the other
 entry without an email left the linked entry and 249 free slots.
 
+The final package, built from the same 138 files as `3c31d3a`, ran in
+RAM on that boot. It found 1 occupied primary record and 1 occupied
+email record. After explicit approval, `remove-with-email` matched
+the remaining test contact, checked the other index rows and verified
+each record update. Independent scans then reported 0 of 250 primary
+slots and 0 of 150 email slots used. The list was empty. Both `get`
+and the read-only `check` command confirmed all three test slots
+were empty. The card was ready with PIN protection disabled. The
+temporary owner stopped and the original package and all 22 device
+inputs still matched their checksums.
+
+The live phonebook test covered single-bank Type 2 email on one SIM.
+The second SIM was used only for network tests. Replacing a name and
+number has synthetic coverage. Adding an email is unsupported.
+
 Offline tests cover GSM and UCS-2 coding, primary quota and paging,
 hidden entries, stale links, a changed card or record, protected
 secondary fields, cancelled requests and unconfirmed updates.
@@ -125,8 +140,31 @@ transmit, playback, microphone and received media counters all advanced.
 The last active sample showed 10 gaps in the RTP sequence, up from 2 just
 before Wi-Fi was disabled. The other party reported no audible interruption.
 These counters cannot determine the length of an audible gap. This one
-call covers one SIM, one Wi-Fi network and an outgoing VoLTE start. A
-call starting on Wi-Fi and incoming calls require separate checks.
+call covers one SIM, one Wi-Fi network and an outgoing VoLTE start.
+
+#### Second network
+
+On the same D211 and `edgecell2` boot, a second SIM on a different home
+network used the RAM-only build matching `3c31d3a`. The provider selected
+the Internet profile from the system database without a local APN
+override. With Wi-Fi off, an HTTPS request bound to the modem succeeded.
+One outgoing SMS reached the peer. The phone matched the sender and
+the expected reply locally. The provider reported zero restarts.
+
+One outgoing AMR-WB call stayed active for 38.6 seconds. All sampled
+radio states were 4G. The IMS bearer moved from VoLTE to Wi-Fi Calling
+and back to VoLTE, keeping the same call and address. The provider
+reported route times of 1,517 ms and 390 ms respectively. The first
+Wi-Fi call sample came 6.160 seconds after joining Wi-Fi. The first
+VoLTE sample on return came 1.331 seconds after disabling Wi-Fi.
+Media counters advanced in both directions after both switches.
+The RTP sequence gap counter rose from 0 to 153 and then to 201.
+The listener reported no audible interruption on either network.
+The counters cannot establish how audio sounded throughout either call.
+
+Both field runs used explicit IMS preferences. They cover outgoing
+calls that started on LTE. Incoming calls, calls starting on Wi-Fi
+and other networks require separate checks.
 
 #### Offline checks and repeat procedure
 

@@ -509,6 +509,7 @@ enum RemovalCase {
     Shared,
     Changed,
     Refused,
+    PointerRefused,
     Disconnected,
 }
 #[test]
@@ -594,8 +595,10 @@ fn removal_sequence(p: &mut Port, case: RemovalCase) -> Result<()> {
             assert_eq!(request.get(5), 0x4f50u16.to_le_bytes());
             return Ok(());
         }
-        transfer_file(p, file, index, &blank, true, case != RemovalCase::Refused)?;
-        if case == RemovalCase::Refused {
+        let refused =
+            case == RemovalCase::Refused || (file == 0x4f17 && case == RemovalCase::PointerRefused);
+        transfer_file(p, file, index, &blank, true, !refused)?;
+        if refused {
             return Ok(());
         }
         transfer_file(p, file, index, &blank, false, true)?;
@@ -614,7 +617,15 @@ fn removal_sequence(p: &mut Port, case: RemovalCase) -> Result<()> {
 #[test]
 fn linked_removal_requires_one_matching_owner_and_stops_on_first_error() -> Result<()> {
     use RemovalCase::*;
-    for case in [Match, WrongEmail, Shared, Changed, Refused, Disconnected] {
+    for case in [
+        Match,
+        WrongEmail,
+        Shared,
+        Changed,
+        Refused,
+        PointerRefused,
+        Disconnected,
+    ] {
         let (_dir, mut s) = owner()?;
         let mut p = pair(&mut s)?;
         let t = std::thread::spawn(move || removal_sequence(&mut p, case));
@@ -640,7 +651,7 @@ fn linked_removal_requires_one_matching_owner_and_stops_on_first_error() -> Resu
                 assert_eq!(r, format!("error: {}\n", notice!("contacts_stale")))
             }
             Shared => assert_eq!(r, format!("error: {}\n", notice!("contacts_protected"))),
-            Refused | Disconnected => {
+            Refused | PointerRefused | Disconnected => {
                 assert_eq!(r, format!("error: {}\n", notice!("contacts_unknown")))
             }
         }
