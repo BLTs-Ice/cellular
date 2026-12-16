@@ -165,6 +165,32 @@ Wi-Fi Calling is preferred when both services are enabled and Wi-Fi is
 usable. Transfer to LTE during a call needs both preferences and actual LTE
 coverage. A failed IMS dial is never redialed automatically.
 
+### Returning an answered LTE call to Wi-Fi
+
+This experimental path needs both preferences enabled, a single answered
+IMS call with active media, a matching home SIM and an owned LTE IMS
+bearer. The Wi-Fi interface and its IPv4 address must be stable for five
+seconds. The service tries once per LTE leg. Disabling Wi-Fi again after
+a successful switch can trigger the existing transfer to LTE.
+
+The service asks the Wi-Fi gateway for the call's current IPv6 address
+during IKE authentication. See [3GPP TS 24.302, handover attach](https://www.etsi.org/deliver/etsi_TS/124300_124399/124302/17.09.00_60/ts_124302v170900p.pdf#page=80).
+The gateway can [assign a different address](https://docs.strongswan.org/docs/6.1/swanctl/swanctlConf.html).
+The worker requires the original address and proxy (P-CSCF), an authenticated
+gateway and an installed tunnel. It keeps the existing dialog and media
+sockets. A failed check discards the candidate and leaves the local LTE
+routes in place. The carrier may already have released the old bearer,
+so continuity depends on the network.
+
+Check `cellular ims status` while the call is active. A pending
+`wificalling` request alone says nothing about the active route.
+`registered` changes after the worker confirms the switch. The
+`transfer` object reports the target, result and, on success, elapsed
+time in `route_ms` including negotiation. The `media` field in that
+object becomes `two-way` only after both RTP counters and the microphone
+and playback counters advance again. Measure any audible gap separately.
+Each new call clears the previous transfer result.
+
 ## Adding another board
 
 Use the [device profiles](../devices) and the [board resolver](../native/src/board.rs)

@@ -3,6 +3,7 @@
 use super::*;
 use media::{Leg, Media};
 use std::net::UdpSocket;
+mod returning;
 
 #[repr(i32)]
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -167,6 +168,7 @@ struct Current {
     started: bool,
     done: bool,
     hanging: bool,
+    returning: Option<returning::Attempt>,
 }
 struct Live<'a> {
     c: &'a mut Client,
@@ -302,9 +304,15 @@ impl Live<'_> {
         Ok(())
     }
     fn control(&mut self) -> Result<bool> {
-        let Some(b) = self.control.read(128)? else {
+        let Some(mut b) = self.control.read(128)? else {
             return Ok(true);
         };
+        if b.starts_with(b"wifi-") {
+            let result = self.wifi_command(&b);
+            b.fill(0);
+            result?;
+            return Ok(true);
+        }
         match b.as_slice() {
             b"" | b"close" => {
                 self.hangup()?;
@@ -350,6 +358,7 @@ impl Live<'_> {
         self.control.tell(json!({"kind":"ready"}))?;
         let mut report = boot_time() + 1.;
         while self.control()? {
+            self.poll_wifi()?;
             if let Some(t) = &mut self.route.tunnel {
                 t.monitor()?;
             }

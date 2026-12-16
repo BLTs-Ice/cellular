@@ -45,33 +45,33 @@ pub(super) fn exchange(socket: &Channel, challenge: &[u8]) -> Result<Vec<u8>> {
 
 impl Service {
     pub(super) fn accept_challenge(&mut self, channel: &Channel, msg: &[u8]) -> Result<()> {
-        let output = (|| {
-            ensure!(msg.len() == 32 && self.access_ready(), "usim-inactive");
-            self.confirm_ims_card()?;
-            ensure!(self.access_ready(), "usim-inactive");
-            let fields = vec![
-                int(1, 0),
-                int(3, 1),
-                field(4, [&[16u8][..], &msg[..16]].concat()),
-                field(5, [&[16u8][..], &msg[16..]].concat()),
-            ];
-            let f = self.request((12, 263), fields, 8.).map_err(|e| {
-                if e.is::<Rejected>() {
-                    anyhow::anyhow!("usim-rejected")
-                } else {
-                    anyhow::anyhow!("usim-timeout")
-                }
-            })?;
-            ensure!(self.access_ready(), "usim-inactive");
-            answer(&f)
-        })();
-        match output {
+        match self.challenge_response(msg) {
             Ok(data) => channel.send(&data),
             Err(e) => {
                 let _ = channel.send(&[0]);
                 Err(e)
             }
         }
+    }
+    pub(super) fn challenge_response(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
+        ensure!(msg.len() == 32 && self.access_ready(), "usim-inactive");
+        self.confirm_ims_card()?;
+        ensure!(self.access_ready(), "usim-inactive");
+        let fields = vec![
+            int(1, 0),
+            int(3, 1),
+            field(4, [&[16u8][..], &msg[..16]].concat()),
+            field(5, [&[16u8][..], &msg[16..]].concat()),
+        ];
+        let f = self.request((12, 263), fields, 8.).map_err(|e| {
+            if e.is::<Rejected>() {
+                anyhow::anyhow!("usim-rejected")
+            } else {
+                anyhow::anyhow!("usim-timeout")
+            }
+        })?;
+        ensure!(self.access_ready(), "usim-inactive");
+        answer(&f)
     }
 }
 

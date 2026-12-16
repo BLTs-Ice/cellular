@@ -7,7 +7,7 @@ if [[ ! -f out/voice/libd211ims.so ]]; then
   exit 1
 fi
 export PYTHONDONTWRITEBYTECODE=1
-for script in tools/{check-stage,package,build,fetch-sources} packaging/arch/PKGBUILD.in; do
+for script in tools/{check-stage,check-handover,package,build,fetch-sources} packaging/arch/PKGBUILD.in; do
   bash -n "$script"
 done
 timeout -k 3 10 tools/check-kernel

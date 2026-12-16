@@ -94,7 +94,8 @@ impl Pdn {
             if self.owned == Some(id) {
                 self.closed = true;
             }
-        } else if apn.len() != 101
+        } else if self.stopped.contains(&id)
+            || apn.len() != 101
             || !apn[..3].eq_ignore_ascii_case(b"ims")
             || apn[3..].iter().any(|&b| b != 0)
             || f.num(3) != Some(u32::MAX)
@@ -110,7 +111,7 @@ impl Pdn {
             self.observed.insert(id, b);
         }
     }
-    fn exclusive(&self, id: u32, saved: Option<u32>, s: &Session) -> bool {
+    fn same_context(&self, id: u32, saved: Option<u32>, s: &Session) -> bool {
         self.generation == s.generation
             && saved == Some(self.internet)
             && Some(id) == self.accepted
@@ -118,11 +119,19 @@ impl Pdn {
             && id != self.internet
             && !self.stopped.contains(&self.internet)
             && !s.stopped.contains(&self.internet)
-            && !self.stopped.contains(&id)
             && !self.known.contains(&id)
             && !self.conflicts.contains(&id)
             && !s.active.contains_key(&id)
             && s.accepted != Some(id)
+    }
+    fn exclusive(&self, id: u32, saved: Option<u32>, s: &Session) -> bool {
+        self.same_context(id, saved, s) && !self.stopped.contains(&id)
+    }
+    pub(super) fn closed_by_network(&self, saved: Option<u32>, s: &Session) -> bool {
+        self.closed
+            && self
+                .owned
+                .is_some_and(|id| self.stopped.contains(&id) && self.same_context(id, saved, s))
     }
 }
 fn start_fields(transfer: bool) -> Vec<Field> {
@@ -206,7 +215,11 @@ impl Service {
             return "none";
         };
         let result = if p.closed {
-            "released"
+            if p.closed_by_network(self.saved_cid(), &self.data) {
+                "released"
+            } else {
+                "ownership-lost"
+            }
         } else if p.refused {
             "none"
         } else if let Some(id) = p.owned {
@@ -215,7 +228,16 @@ impl Service {
             } else {
                 let response =
                     self.request((3, 259), ints(&[(1, 0), (3, id), (5, 0), (6, 255)]), 8.);
-                if self.ims.pdn.as_ref().is_some_and(|p| p.closed)
+                // A link event during STOP can invalidate the context
+                // before its response. Never credit a recycled identifier.
+                if !self
+                    .ims
+                    .pdn
+                    .as_ref()
+                    .is_some_and(|p| p.same_context(id, self.saved_cid(), &self.data))
+                {
+                    "ownership-lost"
+                } else if self.ims.pdn.as_ref().is_some_and(|p| p.closed)
                     || response
                         .is_ok_and(|f| f.instance() && f.num(3) == Some(0) && f.num(5) == Some(id))
                 {
@@ -229,7 +251,7 @@ impl Service {
         };
         if let Some(p) = self.ims.pdn.take() {
             if let Some(id) = p.owned.filter(|id| {
-                result == "released" && !p.conflicts.contains(id) && Some(*id) != self.saved_cid()
+                result == "released" && p.same_context(*id, self.saved_cid(), &self.data)
             }) {
                 self.data.other.remove(&id);
             }
@@ -345,6 +367,36 @@ mod tests {
         assert!(!p.exclusive(7, Some(2), &s));
     }
 
+    #[test]
+    fn early_network_release_does_not_relax_ownership_checks() {
+        let mut s = Session::default();
+        let mut p = Pdn {
+            internet: 2,
+            owned: Some(7),
+            accepted: Some(7),
+            ..Pdn::default()
+        };
+        p.observe(&activated(&["2001:db8::2"]));
+        assert!(!p.closed_by_network(Some(2), &s));
+        p.observe(&Frame {
+            key: (3, 770),
+            seq: 2,
+            trx: 0,
+            fields: ints(&[(1, 0), (2, 7)]),
+        });
+        assert!(p.closed_by_network(Some(2), &s));
+        assert!(!p.exclusive(7, Some(2), &s));
+        assert!(!p.closed_by_network(Some(7), &s));
+        s.active.insert(7, Value::Null);
+        assert!(!p.closed_by_network(Some(2), &s));
+        s.active.clear();
+        p.observe(&activated(&["2001:db8::2"]));
+        assert!(!p.closed_by_network(Some(2), &s));
+        assert!(p.conflicts.contains(&7));
+        p.conflicts.clear();
+        s.generation = json!([1, 2, 3]);
+        assert!(!p.closed_by_network(Some(2), &s));
+    }
     #[test]
     fn conflicting_or_stopped_activations_cannot_be_reclaimed() {
         let s = Session::default();

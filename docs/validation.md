@@ -20,10 +20,34 @@ domain and a Wi-Fi tunnel to a different gateway were both rejected.
 The tests also kept IMS and MMS bearers out of Internet APN selection.
 These checks neither place a call nor establish carrier entitlement.
 
+### Returning to Wi-Fi during a call
+
+Live LTE to Wi-Fi transfer with the native changes is **pending**.
+Offline fixtures cover the SIM and link checks, timeouts, an address
+or proxy change, cancellation, late replies, bearer ownership and
+the two-way media counter check.
+
+After fetching the build inputs, run [tools/check-handover](../tools/check-handover)
+as a regular user on Linux with iproute2, util-linux, unprivileged user
+and network namespaces, IPv6 and access to `/dev/net/tun`. This separate
+test runs in disposable namespaces with no physical interfaces. It keeps
+one TCP stream and two UDP sockets open across a cancelled attempt and
+two LTE → Wi-Fi → LTE cycles. One cycle reuses the address and the other
+recovers the original address on the same LTE prefix. A stand-in TUN
+replaces the WWAN device and an isolated peer replaces the outside
+network. This checks Linux routing and socket continuity. It does not
+exercise a SIM, a carrier gateway, IPsec, SIP negotiation or speech.
+
+For a field test, start an answered VoLTE call with Wi-Fi disconnected,
+then join a known network. Confirm the same dialog, a switch in
+[`cellular ims status`](integration.md#returning-an-answered-lte-call-to-wi-fi),
+traffic on the new path and speech in both directions before testing
+the return to LTE. Record a refused switch and any loss of media separately.
+
+## Earlier hardware tests
+
 The following hardware results predate the Rust port. They apply to the
 indicated board, provider and transport.
-
-## Earlier device results
 
 | Test | Public driver, D211 | Earlier D211 prototype |
 | --- | --- | --- |

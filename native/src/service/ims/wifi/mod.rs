@@ -10,9 +10,11 @@ use std::{
 };
 mod diagnostics;
 mod dns;
+mod handover;
 mod relay;
 mod vici;
 pub(super) use diagnostics::diagnostic;
+pub(super) use handover::Connector;
 use vici::Api;
 
 const PRIVATE: &str = "/run/cellular/ims/ike";
@@ -22,8 +24,12 @@ const CHILD: &str = "ims-tunnel";
 const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 const CONF: &str = include_str!("charon.conf");
 
-fn profile(id: &Subscription, peer: Ipv4Addr) -> Result<Value> {
+fn profile(id: &Subscription, peer: Ipv4Addr, previous: Option<Ipv6Addr>) -> Result<Value> {
     ensure!(dns::global(peer), "wifi-profile");
+    // 3GPP TS 24.302, handover attach. Ask for this call's address in
+    // IKE_AUTH. A new registration still requests any IPv6 address.
+    ensure!(previous.is_none_or(unicast), "handover-address");
+    let requested = previous.unwrap_or(Ipv6Addr::UNSPECIFIED);
     let nai = id.nai();
     Ok(json!({(PROFILE):{
         "version":2,"local_addrs":[LOCAL.to_string()],"remote_addrs":[peer.to_string()],
@@ -31,7 +37,7 @@ fn profile(id: &Subscription, peer: Ipv4Addr) -> Result<Value> {
         "unique":"never","reauth_time":0,"rekey_time":0,"dpd_delay":25,
         "proposals":["aes256gcm16-aes128gcm16-prfsha384-prfsha256-ecp256-modp2048",
             "aes256-aes128-sha256-sha384-sha1-prfsha256-prfsha384-prfsha1-ecp256-modp2048"],
-        "vips":["::"],"local":{"auth":"eap-aka","id":nai,"eap_id":nai},
+        "vips":[requested.to_string()],"local":{"auth":"eap-aka","id":nai,"eap_id":nai},
         "remote":{"auth":"eap-aka","id":format!("@{}",id.home.gateway())},
         "children":{(CHILD):{"mode":"tunnel","local_ts":["dynamic"],"remote_ts":["::/0"],"reqid":211,
             "esp_proposals":["aes256gcm16-aes128gcm16","aes256-aes128-sha256-sha1"],
@@ -247,14 +253,47 @@ pub(in crate::service::ims) struct Tunnel {
     pub local: Ipv6Addr,
     pub peers: Vec<Ipv6Addr>,
     relay: relay::Relay,
-    gw: Gateway,
-    gateway: String,
+    uplink: Uplink,
     next: f64,
     paused: Option<f64>,
     failed: Option<f64>,
 }
-impl Tunnel {
-    pub fn connect(dev: &str, id: &Subscription, ike: &Channel) -> Result<Self> {
+struct Uplink {
+    gateway: String,
+    gw: Option<Gateway>,
+    retire: Option<std::sync::mpsc::Sender<Gateway>>,
+}
+impl Uplink {
+    fn healthy(&mut self, local: Ipv6Addr) -> bool {
+        self.gw.as_mut().is_some_and(|g| {
+            !g.air.failed()
+                && g.api.sas().and_then(|v| active(&v, &self.gateway)).ok() == Some(local)
+        })
+    }
+}
+impl Drop for Uplink {
+    fn drop(&mut self) {
+        // A background IKE process must be torn down by its spawning
+        // thread. In particular, don't wait for IKE DELETE in the SIP loop.
+        if let (Some(retire), Some(gw)) = (&self.retire, self.gw.take()) {
+            let _ = retire.send(gw);
+        }
+    }
+}
+
+pub(super) struct Prepared {
+    local: Ipv6Addr,
+    peers: Vec<Ipv6Addr>,
+    outer: File,
+    uplink: Uplink,
+}
+impl Prepared {
+    fn negotiate(
+        dev: &str,
+        id: &Subscription,
+        ike: &Channel,
+        previous: Option<(Ipv6Addr, Ipv6Addr)>,
+    ) -> Result<Self> {
         let gateway = id.home.gateway();
         let address = dns::gateway(dev, &gateway)?;
         let air = relay::air(dev, address)?;
@@ -263,7 +302,8 @@ impl Tunnel {
         drop(send);
         trust(&mut api)?;
         ensure!(
-            api.request("load-conn", &profile(id, address)?)?["success"] == "yes",
+            api.request("load-conn", &profile(id, address, previous.map(|p| p.0))?)?["success"]
+                == "yes",
             "wifi-config"
         );
         let mut gw = Gateway {
@@ -288,17 +328,75 @@ impl Tunnel {
         }
         let local = active(&gw.api.sas()?, &gateway)?;
         let peers = collect(&read)?;
-        let relay = relay::handoff(local)?;
+        if let Some((orig, proxy)) = previous {
+            Self::validate(orig, proxy, local, &peers)?;
+        }
         Ok(Self {
             local,
             peers,
+            outer: relay::outer(local)?,
+            uplink: Uplink {
+                gateway,
+                gw: Some(gw),
+                retire: None,
+            },
+        })
+    }
+    fn validate(
+        orig: Ipv6Addr,
+        proxy: Ipv6Addr,
+        local: Ipv6Addr,
+        peers: &[Ipv6Addr],
+    ) -> Result<()> {
+        ensure!(unicast(orig) && orig == local, "handover-address");
+        ensure!(
+            unicast(proxy) && orig != proxy && peers.contains(&proxy),
+            "handover-proxy"
+        );
+        Ok(())
+    }
+    fn attach(self, moving: bool) -> Result<Tunnel> {
+        let Self {
+            local,
+            peers,
+            outer,
+            uplink,
+        } = self;
+        let relay = relay::attach(local, outer, moving)?;
+        Ok(Tunnel {
+            local,
+            peers,
             relay,
-            gw,
-            gateway,
+            uplink,
             next: now() + 6.,
             paused: None,
             failed: None,
         })
+    }
+    pub fn commit(
+        mut self,
+        mux: &mut link::Mux,
+        local: Ipv6Addr,
+        proxy: Ipv6Addr,
+        expires: f64,
+    ) -> Result<Tunnel> {
+        Self::validate(local, proxy, self.local, &self.peers)?;
+        mux.check(local)?;
+        ensure!(self.uplink.healthy(local), "wifi-no-tunnel");
+        let tunnel = self.attach(true)?;
+        ensure!(!tunnel.relay.failed(), "wifi-transport");
+        ensure!(boot_time() < expires, "wifi-timeout");
+        // Last fallible step. On error the candidate goes away with
+        // d211inner and LTE's more specific routes are still in place.
+        mux.detach()?;
+        Ok(tunnel)
+    }
+}
+impl Tunnel {
+    pub fn connect(dev: &str, id: &Subscription, ike: &Channel) -> Result<Self> {
+        let pending = Prepared::negotiate(dev, id, ike, None)?;
+        link::isolate()?;
+        pending.attach(false)
     }
     pub fn pause(&mut self) {
         self.paused.get_or_insert_with(|| now() + 25.);
@@ -314,16 +412,7 @@ impl Tunnel {
         }
         if now() >= self.next {
             self.next = now() + 6.;
-            if self.gw.air.failed()
-                || self.relay.failed()
-                || self
-                    .gw
-                    .api
-                    .sas()
-                    .and_then(|v| active(&v, &self.gateway))
-                    .ok()
-                    != Some(self.local)
-            {
+            if self.relay.failed() || !self.uplink.healthy(self.local) {
                 // Link-down notification can race the owner's handover request.
                 self.failed = Some(now() + 2.5);
             }
@@ -334,6 +423,26 @@ impl Tunnel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handover_requests_the_existing_address_and_rejects_a_new_anchor() -> Result<()> {
+        let id = Subscription::new(b"001070000000000", 2)?;
+        let ip = "2001:db8:123::42".parse()?;
+        let other = "2001:db8:123::43".parse()?;
+        let proxy = "2001:db8::1".parse()?;
+        let peer = "1.2.3.4".parse()?;
+        let value = profile(&id, peer, Some(ip))?;
+        assert_eq!(value[PROFILE]["vips"], json!([ip.to_string()]));
+        assert_eq!(
+            value[PROFILE]["remote"],
+            profile(&id, peer, None)?[PROFILE]["remote"]
+        );
+        assert!(profile(&id, peer, Some(Ipv6Addr::LOCALHOST)).is_err());
+        Prepared::validate(ip, proxy, ip, &[other, proxy])?;
+        for (offered, peers) in [(other, vec![proxy]), (ip, vec![other]), (ip, vec![])] {
+            assert!(Prepared::validate(ip, proxy, offered, &peers).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn trusted_gateway_and_installed_child_required() {
         assert!(CONF.contains(&format!("unix://{VICI}")));
@@ -350,7 +459,7 @@ mod tests {
         );
         let other = Subscription::new(b"999432000000000", 3).unwrap();
         assert!(active(std::slice::from_ref(&sas), &other.home.gateway()).is_err());
-        let p = profile(&other, "1.2.3.4".parse().unwrap()).unwrap();
+        let p = profile(&other, "1.2.3.4".parse().unwrap(), None).unwrap();
         assert_eq!(
             p[PROFILE]["remote"]["id"],
             format!("@{}", other.home.gateway())
@@ -365,9 +474,10 @@ mod tests {
             "wifi-wrong-gateway"
         );
         for ip in ["127.0.0.1", "192.168.0.1", "224.0.0.1", "100.64.0.1"] {
-            assert!(profile(&id, ip.parse().unwrap()).is_err());
+            assert!(profile(&id, ip.parse().unwrap(), None).is_err());
         }
-        let p = profile(&id, "1.2.3.4".parse().unwrap()).unwrap();
+        let p = profile(&id, "1.2.3.4".parse().unwrap(), None).unwrap();
+        assert_eq!(p[PROFILE]["vips"], json!(["::"]));
         assert_eq!(p[PROFILE]["remote"]["auth"], "eap-aka");
     }
 }

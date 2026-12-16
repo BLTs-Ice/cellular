@@ -1,6 +1,6 @@
 //! Long-lived IMS registration for the two explicitly enabled transports.
 //! One owner thread serializes all modem requests, including the optional
-//! Wi-Fi to EPS handover. Workers have their own anonymous namespaces.
+//! handovers. Workers have their own anonymous namespaces.
 use super::*;
 use crate::carrier::Subscription;
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 mod card;
 mod control;
+mod handover;
 mod ipc;
 mod link;
 mod pdn;
@@ -40,6 +41,9 @@ pub(super) struct Ims {
     closing: bool,
     online: Option<f64>,
     transfer_at: Option<f64>,
+    returning: Option<handover::Returning>,
+    return_id: u64,
+    return_tried: bool,
     transfer: Value,
     stats: Option<[u32; 4]>,
     last: Value,
@@ -77,7 +81,7 @@ impl Ims {
         self.pdn = None;
     }
     pub(super) fn moving(&self) -> bool {
-        self.transfer_at.is_some()
+        self.transfer_at.is_some() || self.returning.is_some()
     }
     pub(super) fn waiters(&self) -> Vec<RawFd> {
         let mut fds = Vec::new();
@@ -93,7 +97,7 @@ impl Ims {
         Ok(&self.worker.as_ref().context(notice!("no_call"))?.control)
     }
     fn transport(&self) -> &'static str {
-        if self.moving() {
+        if self.transfer_at.is_some() {
             Access::Wifi.name()
         } else {
             self.access.map_or("", Access::name)
@@ -146,24 +150,25 @@ impl Service {
             && match self.ims.access {
                 Some(Access::Wifi) => self.ims.bound.is_some() && self.ims.link == self.ims.bound,
                 Some(Access::Lte) => {
-                    self.owns_ims()
+                    (self.owns_ims() || self.returning_after_release())
                         && ((self.ims.worker.is_some() && (self.ims.closing || self.occupied()))
                             || self.lte_available())
                 }
                 None => false,
             }
     }
-    fn active_wifi(&self) -> bool {
-        self.ims.access == Some(Access::Wifi)
+    fn active_ims(&self, path: Access) -> bool {
+        self.ims.access == Some(path)
             && self.ims.online.is_some()
             && !self.ims.closing
-            && self.state["ims_call"] == Access::Wifi.name()
+            && self.state["ims_call"] == path.name()
             && self.state["call"] == "active"
             && self.calls.len() == 1
             && self.calls.contains_key(&CALL_ID)
     }
     fn sample_wifi(&mut self, t: f64) {
-        let answered = self.active_wifi();
+        let answered = self.active_ims(Access::Wifi)
+            || (self.ims.policy.wifi.enabled && self.active_ims(Access::Lte));
         let ims = &mut self.ims;
         if answered {
             if ims.watcher.is_none() {
@@ -263,7 +268,7 @@ impl Service {
         self.ims.channel()?.send(b"pause")?;
         let started = boot_time();
         self.ims.transfer_at = Some(started);
-        self.ims.transfer = json!({"result":"requesting"});
+        self.ims.transfer = json!({"target":"volte","result":"requesting"});
         self.ims.access = Some(Access::Lte);
         self.state["ims_pending"] = json!("volte");
         self.publish()?;
@@ -272,8 +277,7 @@ impl Service {
         self.ims
             .channel()?
             .send(&[&b"eps "[..], &bearer.encode()].concat())?;
-        self.ims.transfer =
-            json!({"result":"routing","activation_ms":((boot_time()-started)*1000.) as u64});
+        self.ims.transfer = json!({"target":"volte","result":"routing","activation_ms":((boot_time()-started)*1000.) as u64});
         Ok(())
     }
     pub(super) fn reconcile(&mut self) -> Result<()> {
@@ -282,13 +286,14 @@ impl Service {
         }
         let t = boot_time();
         self.sample_wifi(t);
-        if self.active_wifi() && self.ims.link != self.ims.bound {
+        if self.active_ims(Access::Wifi) && self.ims.link != self.ims.bound {
             if let Err(e) = self.begin_transfer() {
                 self.ims.transfer = json!({"result":worker::reason(&e)});
                 self.cleanup_ims("state-changed");
             }
             return Ok(());
         }
+        self.reconcile_return(t);
         if self.occupied() || self.ims.closing || self.state["busy"] != "" || self.ims.moving() {
             return Ok(());
         }
@@ -394,6 +399,8 @@ impl Service {
         ims.online = None;
         ims.reserved = false;
         ims.transfer_at = None;
+        ims.returning = None;
+        ims.return_tried = false;
         ims.renewals = 0;
         ims.media = json!({});
         ims.stats = None;

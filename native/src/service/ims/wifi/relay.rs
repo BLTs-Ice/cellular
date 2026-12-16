@@ -10,6 +10,8 @@ use std::{
 };
 
 const PORTS: [u16; 2] = [500, 4500];
+#[cfg(test)]
+mod roundtrip;
 fn tun(name: &str) -> Result<File> {
     ensure!(name.len() < libc::IFNAMSIZ, "wifi-tun");
     let file = File::options()
@@ -207,16 +209,22 @@ pub(super) fn air(dev: &str, peer: Ipv4Addr) -> Result<Relay> {
     )
 }
 
-pub(super) fn handoff(ip: Ipv6Addr) -> Result<Relay> {
+pub(super) fn outer(ip: Ipv6Addr) -> Result<File> {
     // XFRM transport policies for IMS must be separate from IKE tunnel
     // policies. Cross the boundary only for the negotiated IPv6 /128.
     link::private_link("d211air")?;
     let outer = tun("d211outer")?;
     link::batch(&format!("link set d211outer mtu 4096 up\nroute add {ip}/128 dev d211outer\nroute add ::/0 dev d211air\n"))?;
     fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1\n")?;
-    link::isolate()?;
+    Ok(outer)
+}
+
+pub(super) fn attach(ip: Ipv6Addr, outer: File, moving: bool) -> Result<Relay> {
     let inner = tun("d211inner")?;
-    link::batch(&format!("link set lo up\nlink set d211inner mtu 1280 up\naddress add {ip}/128 dev d211inner nodad\nroute add ::/0 dev d211inner src {ip} advmss 1000\n"))?;
+    // While an LTE call is active its /128 proxy and media routes win.
+    // Closing this transient TUN rolls back every addition on failure.
+    let metric = if moving { " metric 4096" } else { "" };
+    link::batch(&format!("link set lo up\nlink set d211inner mtu 1280 up\naddress add {ip}/128 dev d211inner nodad\nroute add ::/0 dev d211inner src {ip} advmss 1000{metric}\n"))?;
     let mut buf = vec![0; 65536];
     let mut ends = [inner, outer];
     Relay::start([ends[0].as_raw_fd(), ends[1].as_raw_fd(), -1], move |i| {

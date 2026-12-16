@@ -67,7 +67,18 @@ fn empty(data: &[Value], extra: Option<&str>) -> bool {
         match l["ifname"].as_str() {
             Some("lo") if !lo && kind.is_none() && (!up(l) || extra.is_some()) => lo = true,
             Some("sit0") if !sit && kind == Some("sit") && !up(l) => sit = true,
-            Some(n) if Some(n) == extra && !added && kind == Some("tun") && up(l) => added = true,
+            Some(n)
+                if Some(n) == extra
+                    && !added
+                    && up(l)
+                    && if n == DEV {
+                        mux(l, 1)
+                    } else {
+                        kind == Some("tun")
+                    } =>
+            {
+                added = true
+            }
             _ => return false,
         }
     }
@@ -122,16 +133,63 @@ fn keep(old: Ipv6Addr, new: Ipv6Addr, data: &[Value]) -> Result<&'static str> {
     Ok("same-prefix")
 }
 
-pub(super) struct Mux;
+pub(super) struct Mux {
+    attached: bool,
+}
+impl Mux {
+    #[cfg(test)]
+    pub fn simulated() -> Self {
+        Self { attached: true }
+    }
+    pub fn check(&self, ip: Ipv6Addr) -> Result<()> {
+        ensure!(
+            self.attached && namespace()? != fs::metadata("/proc/1/ns/net")?.ino(),
+            "namespace-required"
+        );
+        private_link(DEV)?;
+        ensure!(
+            unicast(ip) && local(&addresses(DEV)?, ip) == Some(ip),
+            "handover-address"
+        );
+        Ok(())
+    }
+    pub fn detach(&mut self) -> Result<()> {
+        if self.attached {
+            run(&[IP, "link", "del", "dev", DEV], 5).context("delete-link")?;
+            self.attached = false;
+        }
+        Ok(())
+    }
+}
 impl Drop for Mux {
     fn drop(&mut self) {
-        let _ = run(&[IP, "link", "del", "dev", DEV], 5);
+        let _ = self.detach();
     }
 }
 pub(super) struct Existing {
     pub local: Ipv6Addr,
     pub proxy: Ipv6Addr,
     pub media: Option<Ipv6Addr>,
+}
+impl Existing {
+    pub fn resume_over_lte(&self, ip: Ipv6Addr, table: &[Value]) -> Result<&'static str> {
+        let mode = keep(self.local, ip, table)?;
+        let mut routes = String::new();
+        if self.local != ip {
+            // The original tunnel goes away after this switch. Keep
+            // the socket's old address on the verified on-link prefix.
+            routes.push_str(&format!("address add {}/128 dev {DEV} nodad\n", self.local));
+        }
+        for peer in std::iter::once(self.proxy).chain(self.media) {
+            routes.push_str(&format!(
+                "route replace {peer}/128 dev {DEV} src {}\n",
+                self.local
+            ));
+        }
+        routes.push_str("route del ::/0 dev d211inner\n");
+        batch(&routes).context("handover-route")?;
+        Ok(mode)
+    }
 }
 pub(super) fn open(
     bearer: &Bearer,
@@ -175,7 +233,7 @@ pub(super) fn open(
         5,
     )
     .context("create-link")?;
-    let guard = Mux;
+    let guard = Mux { attached: true };
     ensure!(
         links()?
             .iter()
@@ -228,13 +286,7 @@ pub(super) fn open(
         nap(if existing.is_some() { 0.025 } else { 0.15 });
     };
     if let Some(e) = existing {
-        let mode = keep(e.local, ip, &table)?;
-        let mut routes = std::iter::once(e.proxy)
-            .chain(e.media)
-            .map(|p| format!("route replace {p}/128 dev {DEV}\n"))
-            .collect::<String>();
-        routes.push_str("route del ::/0 dev d211inner\n");
-        batch(&routes).context("handover-route")?;
+        let mode = e.resume_over_lte(ip, &table)?;
         Ok((guard, e.local, mode))
     } else {
         batch(
@@ -249,6 +301,13 @@ pub(super) fn open(
     }
 }
 
+pub(super) fn wifi_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < libc::IFNAMSIZ
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
 pub(super) fn wifi_link() -> Result<(String, Ipv4Addr)> {
     let mut found = None;
     // Use the primary address exactly as the Wi-Fi socket will see it.
@@ -258,11 +317,7 @@ pub(super) fn wifi_link() -> Result<(String, Ipv4Addr)> {
         let Some(name) = d.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if name.is_empty()
-            || name.len() >= libc::IFNAMSIZ
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        if !wifi_name(&name)
             || !(p.join("phy80211").exists() || p.join("wireless").exists())
             || fs::read_to_string(p.join("operstate"))
                 .unwrap_or_default()
@@ -337,6 +392,20 @@ pub(super) fn changes(s: &Socket) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_private_ims_mux_can_receive_a_tunnel() {
+        let mut data = vec![
+            json!({"ifname":"lo","flags":["UP"]}),
+            json!({"ifname":DEV,"flags":["UP"],"linkinfo":{"info_kind":"wwan","info_data":{"linkid":1}}}),
+        ];
+        assert!(empty(&data, Some(DEV)));
+        assert!(!empty(&data, Some("d211inner")));
+        data[1]["linkinfo"]["info_data"]["linkid"] = json!(0);
+        assert!(!empty(&data, Some(DEV)));
+        data[1]["linkinfo"]["info_data"]["linkid"] = json!(1);
+        data.push(json!({"ifname":"wwan0","flags":["UP"]}));
+        assert!(!empty(&data, Some(DEV)));
+    }
     #[test]
     fn require_empty_namespace_and_advertised_prefix() {
         let mut data = vec![

@@ -22,6 +22,7 @@ pub(super) struct Route {
     pub local: Ipv6Addr,
     pub mux: Option<link::Mux>,
     pub tunnel: Option<wifi::Tunnel>,
+    pub connector: Option<wifi::Connector>,
 }
 
 fn fail_mode(s: &str) -> bool {

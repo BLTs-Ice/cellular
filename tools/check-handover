@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Route and rollback test in a fresh Linux network namespace. No physical
+# link is moved in. The test itself requires another empty namespace.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ulimit -c 0
+exe=$(timeout -k 5 180 cargo test --frozen --target-dir out/target --bin cellulard --no-run --message-format=json |
+  python3 -B -c 'import json,sys
+paths = [r["executable"] for r in map(json.loads, sys.stdin) if r.get("executable") and r["target"]["name"] == "cellulard" and r["profile"]["test"]]
+assert len(paths) == 1
+print(paths[0])')
+test -x "$exe"
+t=service::ims::wifi::relay::roundtrip::continuity
+"$exe" --ignored --list --exact "$t" | grep -Fx "$t: test"
+# Give the namespace guard a readable PID 1 of its own. The test opens a
+# second network namespace and must see a different inode there.
+timeout -k 3 35 unshare --user --map-root-user --net --pid --fork --mount-proc -- \
+  bash -c 'test "$$" = 1 || exit 2; "$@"; exit $?' fixture \
+  "$exe" --ignored --test-threads=1 --exact "$t" --nocapture

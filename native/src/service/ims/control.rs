@@ -93,7 +93,16 @@ impl Service {
         if state == "ended" {
             self.calls.remove(&CALL_ID);
             self.ims.stats = None;
+            self.cancel_return("state-changed");
         } else {
+            if old.is_none() {
+                // CALL_ID is reused. A previous call's routing time and
+                // media counters are not evidence of another transfer.
+                self.ims.transfer = json!({});
+                self.ims.stats = None;
+                self.ims.media = json!({});
+                self.ims.return_tried = false;
+            }
             self.ims.reserved = true;
             self.calls.insert(
                 CALL_ID,
@@ -130,6 +139,7 @@ impl Service {
                     v["direction"].as_str().context("ims-state")?,
                 )?;
             }
+            Some("wifi") => self.return_event(&v)?,
             Some("handover") => {
                 let t = self.ims.transfer_at.context("ims-state")?;
                 ensure!(
@@ -139,6 +149,7 @@ impl Service {
                 self.ims.transfer["result"] = v["result"].clone();
                 self.ims.transfer["route_ms"] = json!(((boot_time() - t) * 1000.) as u64);
                 self.ims.transfer_at = None;
+                self.ims.return_tried = false;
                 self.ims.bound = None;
                 self.state["ims"] = json!("volte");
                 self.state["ims_pending"] = json!("");

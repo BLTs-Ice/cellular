@@ -88,6 +88,10 @@ impl Service {
                 break;
             };
             ensure!(!packet.is_empty(), "worker-ended");
+            if let Some(bytes) = packet.strip_prefix(b"wifi-aka ") {
+                self.return_challenge(bytes)?;
+                continue;
+            }
             let v: Value = serde_json::from_slice(&packet)?;
             if v["kind"] == "result" {
                 return Ok(Some(safe(v["result"].as_str().unwrap_or("")).to_string()));
@@ -100,7 +104,15 @@ impl Service {
             }
             self.ims_message(v)?;
         }
-        ensure!(self.access_ready(), "state-changed");
+        // A link-down notification may race the worker's commit reply.
+        // Let reconcile run the existing Wi-Fi -> LTE transfer in that case.
+        ensure!(
+            self.access_ready()
+                || (self.active_ims(Access::Wifi)
+                    && self.have_modem()
+                    && self.ims.link != self.ims.bound),
+            "state-changed"
+        );
         if let Some(t) = self.ims.transfer_at {
             ensure!(boot_time() - t < 22., "handover-failed");
         }
@@ -152,7 +164,7 @@ pub(super) fn problem(s: &str) -> bool {
             | "ims-io"
     )
 }
-fn safe(reason: &str) -> &str {
+pub(super) fn safe(reason: &str) -> &str {
     if problem(reason)
         || wifi::diagnostic(reason)
         || sip::diagnostic(reason)
@@ -196,6 +208,7 @@ fn safe(reason: &str) -> &str {
                 | "delete-link"
                 | "handover-prefix"
                 | "handover-address"
+                | "handover-proxy"
                 | "handover-route"
         )
     {
@@ -233,6 +246,10 @@ fn session(control: &Channel) -> Result<String> {
     let ike = Channel::inherit(5)?;
     let hello = control.receive(82, 3.)?;
     let (id, kind, payload) = read_header(&hello)?;
+    // Keep an entry point in the physical Wi-Fi namespace before
+    // creating the private networks. Its absence must not block LTE.
+    let id = std::sync::Arc::new(id);
+    let connector = wifi::Connector::new(id.clone()).ok();
     let mut tunnel = None;
     let mut mux = None;
     let (local, peers) = match kind {
@@ -255,7 +272,12 @@ fn session(control: &Channel) -> Result<String> {
         }
         _ => bail!("invalid-link-parameters"),
     };
-    let mut access = sip::Route { local, mux, tunnel };
+    let mut access = sip::Route {
+        local,
+        mux,
+        tunnel,
+        connector,
+    };
     sip::register(&mut access, &peers, &id, &sim, control)
 }
 
