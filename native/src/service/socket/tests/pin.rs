@@ -68,6 +68,7 @@ fn unlock_then_recheck_once_and_reject_replay() -> Result<()> {
     let input = format!("sim pin unlock {nonce} 0421\n");
     let response = request(&mut s, input.as_bytes())?;
     assert!(response.starts_with("ok ") && response.contains("\"accepted\":true"));
+    assert!(response.contains("\"pending\":false"));
     assert_eq!(s.state["sim_lock"], "ready");
     let change = event(&mut sub)?;
     assert_eq!(
@@ -185,6 +186,45 @@ fn sim_refresh_in_flight_cancels_submission() -> Result<()> {
     let code = format!("sim pin unlock {token} 0123\n");
     assert!(request(&mut s, code.as_bytes())?.starts_with("error:"));
     assert_eq!(event(&mut sub)?, json!({"event":"sim","kind":"refresh"}));
+    modem.join().unwrap()
+}
+
+#[test]
+fn accepted_unlock_can_precede_ready_during_a_sim_refresh() -> Result<()> {
+    let (_dir, mut s) = owner()?;
+    let mut sub = subscribe(&mut s)?;
+    let mut peer = pair(&mut s)?;
+    let modem = std::thread::spawn(move || -> Result<()> {
+        info(&mut peer, lock(2, 1, 3))?;
+        info(&mut peer, lock(2, 1, 3))?;
+        let pin = peer.read(now() + 2.)?;
+        assert_eq!(pin.key, (12, 257));
+        peer.send(
+            (12, 513),
+            vec![int(1, 0), field(3, [0]), int(4, 0), int(11, 0)],
+            Some(pin.trx),
+        )?;
+        let read = peer.read(now() + 2.)?;
+        assert_eq!(read.key, (11, 258));
+        peer.send((11, 776), vec![int(1, 0), int(2, 4)], Some(0))?;
+        peer.send((11, 514), lock(4, 0, 3), Some(read.trx))?;
+        // The next request may only read the updated state.
+        info(&mut peer, lock(5, 5, 3))?;
+        Ok(())
+    });
+    let nonce = begin(&mut s, "unlock")?;
+    assert_eq!(event(&mut sub)?["state"], "pin");
+    let cmd = format!("sim pin unlock {nonce} 0421\n");
+    let reply = request(&mut s, cmd.as_bytes())?;
+    let res: Value = serde_json::from_str(reply.strip_prefix("ok ").unwrap())?;
+    assert_eq!(res["accepted"], true);
+    assert_eq!(res["pending"], true);
+    assert!(res["pin_attempts"].is_null());
+    assert_eq!(event(&mut sub)?["kind"], "refresh");
+    assert_eq!(s.radio.poll, 0.);
+    assert_eq!(s.probe_sim()?.lock, crate::sim_pin::Lock::Ready);
+    assert_eq!(event(&mut sub)?["state"], "ready");
+    assert_eq!(s.state["data_wanted"], false);
     modem.join().unwrap()
 }
 

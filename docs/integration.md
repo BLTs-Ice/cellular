@@ -93,9 +93,12 @@ The client uses two connections to the local control socket. A request
 service rechecks the card, counters and activity before a single submission.
 A detected card event cancels an outstanding prompt. No request is replayed.
 Check status after any timeout. An accepted request can precede registration.
+An `accepted: true` result with `pending: true` means the modem accepted the
+request before the expected card state was observed. Wait for a state
+event or read status again. Never resubmit the credentials automatically.
 Existing data and IMS preferences still apply after unlock.
 
-The `status` command returns `ok` followed by JSON with `state`, `enabled`,
+The `sim pin status` command returns `ok` followed by JSON with `state`, `enabled`,
 `pin_attempts` and `puk_attempts`. A null field means unknown. The shared
 snapshot only adds `sim_lock` and `sim_pin_enabled` plus the `sim_pin`
 capability. States are `unknown`, `absent`, `initializing`, `pin`, `puk`,

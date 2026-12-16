@@ -179,10 +179,16 @@ impl Service {
         self.radio.poll = 0.;
         let readback = self.probe_sim();
         sent?;
-        let mut result = readback
-            .map(Status::summary)
-            .unwrap_or_else(|_| json!({"state":"unknown"}));
+        // The D211 can report a refresh during the very first status read.
+        // Keep the acknowledgement separate from the asynchronous state.
+        // A subscriber can wait for the next state without a second submit.
+        let observed = readback.unwrap_or_default();
+        let mut result = observed.summary();
         result["accepted"] = json!(true);
+        result["pending"] = json!(
+            observed.lock != Lock::Ready
+                || (action == Operation::Disable && observed.enabled != Some(false))
+        );
         Ok(result.to_string())
     }
 }

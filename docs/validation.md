@@ -12,6 +12,22 @@ negotiated AMR-WB and exercised cancellation before answer.
 
 ### SIM PIN1
 
+On 16 December 2026, D211 running `edgecell2` used a RAM-only build of
+`2484b32` with a PIN-protected card. The service received actual modem
+indications for both directions. From the first observed edge to the
+corresponding state, removal took 304 ms and reinsertion took 792 ms.
+The `inserted` indication arrived 304 ms after the inward edge. These are
+single measurements at the event client. An empty tray was not tested.
+
+The owner supplied the correct PIN once. The first read after acceptance
+was inconclusive during SIM refresh. Within 520 ms of the first refresh
+the SIM-only stream reported `ready`. The phone registered on LTE, with
+protection still enabled and the counters unchanged at 3 PIN and 10 PUK
+attempts. The service had no restarts. Data and IMS stayed off. The
+temporary service and sleep inhibitor were removed and the installed
+package was verified. The subsequent explicit `pending` response for
+this timing window is covered by a synthetic transport test.
+
 Offline fixtures check all four PIN1 operations, PIN and PUK counters,
 leading zeros, confirmation, malformed frames, rejected codes, timeout
 and ambiguous results. Socket tests cover stale and replayed prompts,

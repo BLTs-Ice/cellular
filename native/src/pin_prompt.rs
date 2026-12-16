@@ -170,6 +170,17 @@ pub(super) fn run(args: &[String], root: &Path) -> Result<u8> {
     let answer = exchange(connect()?, &request)
         .context("result unconfirmed, check cellular sim pin status before further action")?;
     request.zeroize();
+    if !pipe {
+        if let Some(msg) = answer.strip_prefix("ok ") {
+            let summary = serde_json::from_str::<serde_json::Value>(msg)
+                .context("check cellular sim pin status before further action")?;
+            if summary["accepted"] == true && summary["pending"] == true {
+                eprintln!("SIM request accepted. Waiting for the card to update. Do not re-enter the code.");
+                eprintln!("Check cellular sim pin status or follow cellular sim events.");
+                return Ok(0);
+            }
+        }
+    }
     println!("{answer}");
     Ok(u8::from(!answer.starts_with("ok ")))
 }
