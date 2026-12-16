@@ -28,13 +28,26 @@ temporary service and sleep inhibitor were removed and the installed
 package was verified. The subsequent explicit `pending` response for
 this timing window is covered by a synthetic transport test.
 
+On the same D211 and card, the RAM-only build from `fc06c18` disabled
+PIN1 and the card returned to `ready` on reinsertion without an unlock.
+After re-enabling protection, the owner changed the four-digit PIN to a
+temporary six-digit one. Reinserting the card led to `pin` in 792 ms.
+The modem accepted one unlock with the new code. The first reply had
+`accepted=true` and `pending=true`. The SIM stream reported `ready`
+504 ms after the first refresh. LTE registration followed. The owner
+restored the original PIN and disabled protection with that PIN. Two
+subsequent reads reported `ready`, protection off and 3 PIN and 10 PUK
+attempts left. No data or IMS sessions were started. The service ran
+without a restart and was removed after the test. The installed package
+and modem inputs were unchanged. These results cover one card.
+
 Offline fixtures check all five PIN1 operations, PIN and PUK counters,
 leading zeros, confirmation, malformed frames, rejected codes, timeout
 and ambiguous results. Socket tests cover stale and replayed prompts,
 removal during input, replacement with matching lock state, changes
 during the last status read, registration gating and redaction.
-These tests use synthetic codes. They do not consume SIM attempts or
-establish that the carrier has accepted a live PIN change, disable or PUK.
+The rejection and PUK1 cases use synthetic codes only. No incorrect code
+was submitted to a real card.
 
 ### SIM and network selection
 
