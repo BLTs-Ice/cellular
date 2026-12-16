@@ -32,6 +32,7 @@ mod health;
 pub(crate) mod ims;
 mod radio;
 mod region;
+mod reporting;
 mod socket;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -66,6 +67,7 @@ struct RadioState {
     serving: Option<radio::Serving>,
     roaming: bool,
     signal_time: f64,
+    reports: reporting::Reporting,
     poll: f64,
     dtmf: VecDeque<u16>,
     sms: VecDeque<(u8, [u8; 4])>,
@@ -205,6 +207,7 @@ impl Service {
         self.publish()
     }
     fn detach(&mut self) {
+        self.resume_reports();
         self.port = None;
         self.data.stop_owner = false;
         self.radio = RadioState::default();
@@ -292,7 +295,10 @@ impl Service {
         if !matches!(activation, "no-ticket" | "invalid-ticket") {
             settings(self, false);
         }
-        self.port()?.send((9, 258), ints(&[(1, 0), (2, 1)]), None)?;
+        self.radio.reports = reporting::Reporting::begin(
+            self.port.as_mut().context(notice!("modem_not_connected"))?,
+            &self.board,
+        )?;
         let id = self.saved_cid().filter(|_| !self.data.closing());
         if let Some(id) = id {
             if self.data.connected == 0. {
@@ -362,6 +368,7 @@ pub fn serve(board: Board, supported: bool) -> Result<()> {
     unlink(&path)?;
     let server = socket::listen(&path, gid)?;
     let result = svc.event_loop(&server);
+    svc.resume_reports();
     svc.close_ims();
     let _ = unlink(path);
     result

@@ -261,6 +261,9 @@ impl Service {
             if let Err(e) = self.reconcile() {
                 self.error(&e);
             }
+            if let Some(port) = self.port.as_mut() {
+                self.radio.reports.update(port, now());
+            }
             self.publish()?;
         }
         self.health.reset();
