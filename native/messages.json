@@ -41,5 +41,16 @@
   "error.bad_dtmf": "Tones must be 1 to 32 of 0-9, *, #, A-D",
   "error.no_active_call": "There is no connected call to send tones to",
   "error.dtmf_failed": "Could not send the tone (result %1)",
-  "error.bad_record": "Not a message record name"
+  "error.bad_record": "Not a message record name",
+  "error.sim_busy": "Wait for the current call or modem operation to finish",
+  "error.sim_not_ready": "The SIM is not ready",
+  "error.sim_pin_required": "Enter the SIM PIN first",
+  "error.sim_puk_required": "A PUK is required. Contact your operator",
+  "error.sim_blocked": "SIM blocked. Contact your operator",
+  "error.sim_pin_state": "This SIM operation is unavailable in the current state",
+  "error.sim_pin_input": "Invalid SIM input or new PIN confirmation",
+  "error.sim_pin_stale": "Request expired or SIM state changed. Check the card",
+  "error.sim_pin_rejected": "SIM PIN rejected. Remaining attempts: %1",
+  "error.sim_puk_rejected": "SIM PUK rejected. Remaining attempts: %1",
+  "error.sim_pin_unknown": "Result unconfirmed. Check SIM status before any further action"
 }

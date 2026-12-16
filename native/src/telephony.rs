@@ -245,14 +245,20 @@ fn read_sim(port: &mut impl Radio, id: u16) -> Option<Vec<u8>> {
 }
 
 pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {
+    ensure!(f.distinct() && f.num(3) == Some(5), "usim-unavailable");
     let admin = read_sim(port, 0x6fad).context("sip-identity")?;
     Subscription::from_sim(f, &admin)
 }
 
 pub fn sim(port: &mut impl Radio) -> Result<String> {
     let f = port.request((11, 258), vec![int(1, 0)], 12.0)?;
+    let ready = f.distinct() && f.num(3) == Some(5);
     let home = subscription(port, &f).ok().map(|s| s.home.key());
-    let spn = read_sim(port, 0x6f46).unwrap_or_default();
+    let spn = if ready {
+        read_sim(port, 0x6f46).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let show = |tag| word(f.get(tag), 0).map_or_else(|_| "-".to_owned(), |n| n.to_string());
     let mut out = format!(
         "sim_state={} card_type={} sim_indicator={} pin1_state={}",

@@ -1,6 +1,12 @@
 //! Cold preparation runs under its own lock. It never starts a data
 //! session. The owner re-reads the user's latest data choice afterwards.
-use crate::{ari::*, firmware, settings::settings, sys::*};
+use crate::{
+    ari::*,
+    firmware,
+    settings::settings,
+    sim_pin::{Lock, Status},
+    sys::*,
+};
 use anyhow::{ensure, Result};
 use cellular::{
     board::{Board, PCI, ROM, RPC},
@@ -48,10 +54,12 @@ fn ready(port: &mut impl Radio) -> Result<()> {
         mode.get(1).len() == 24 && word(mode.get(1), 8)? == 1,
         "modem is not in normal mode"
     );
-    ensure!(
-        port.request((11, 258), vec![int(1, 0)], 12.0)?.require(3)? == 5,
-        "SIM not ready"
-    );
+    let sim = port.request((11, 258), vec![int(1, 0)], 12.0)?;
+    let lock = Status::decode(&sim).lock;
+    if lock.user_action() || lock == Lock::Absent {
+        return Ok(());
+    }
+    ensure!(sim.require(3)? == 5, "SIM not ready");
     port.ask((1, 18), subscription(&[(7, 769), (3, 769)]))?;
     let manifest = ticket()?;
     port.ask((63, 263), vec![tv(1, [1], 0)])?;
@@ -108,7 +116,11 @@ pub fn prepare(board: &Board) -> Result<()> {
     let mut port = Port::new(board.open(RPC)?)?;
     until(end, || Ok(port.ask((1, 269), vec![])?.require(1)? == 4))?;
     until(end, || {
-        Ok(port.request((11, 258), vec![int(1, 0)], 12.0)?.require(3)? == 5)
+        let sim = port.request((11, 258), vec![int(1, 0)], 12.0)?;
+        // Release ownership to the interactive service while the card
+        // waits for its owner. No credentials in the preparation helper.
+        let lock = Status::decode(&sim).lock;
+        Ok(sim.require(3)? == 5 || lock.user_action() || lock == Lock::Absent)
     })?;
     ready(&mut port)
 }

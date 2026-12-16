@@ -54,6 +54,15 @@ A live Wi-Fi call continued over LTE in both call directions. LTE setup took 559
 
 The service reads the home network from the active SIM. It selects an Internet APN from the system's mobile broadband database and derives the standard IMS domain and Wi-Fi calling gateway separately. See [SIM and network selection](docs/integration.md#sim-and-network-selection) for limitations and local APN overrides. An operator must provision the line for voice service. The earlier calls used one subscription and do not establish compatibility with other networks. The Intel profiles apply only to Intel modems.
 
+### SIM PIN1
+
+Run `cellular sim pin status` with the service running to check the card
+before entering anything. If it reports `pin` and you know the current PIN,
+use `cellular sim pin unlock` and follow the hidden prompt. To watch the
+tray and card state, run `cellular sim events`. Do not guess or
+put codes in the command line. See [SIM PIN and tray events](docs/integration.md#sim-pin-and-tray-events)
+for the experimental change, disable and PUK1 operations and their test coverage.
+
 ## Build and test without a phone
 
 Use a fresh Linux checkout with Rust 1.89 or newer, Cargo, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, tar, gzip and bzip2. The build host uses Python 3.11 or newer for preparation, staging and host checks. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.

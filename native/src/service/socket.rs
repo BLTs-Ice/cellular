@@ -8,6 +8,7 @@ use std::{
     },
     time::Duration,
 };
+use zeroize::Zeroizing;
 
 pub(super) fn tablet_ids() -> Result<(u32, u32)> {
     let mut user = std::mem::MaybeUninit::uninit();
@@ -36,15 +37,17 @@ pub(super) fn listen(path: &Path, gid: u32) -> Result<UnixListener> {
     Ok(server)
 }
 
-fn read_request(s: &mut UnixStream) -> Result<Vec<String>> {
-    let mut buf = Vec::new();
-    let mut chunk = [0; 4096];
+fn read_request(s: &mut UnixStream) -> Result<Zeroizing<Vec<String>>> {
+    // All valid PIN lines fit the initial allocation. Wipe the socket
+    // buffer and the parsed words even on errors or disconnects.
+    let mut buf = Zeroizing::new(Vec::with_capacity(128));
+    let mut chunk = Zeroizing::new([0; 4096]);
     let end = now() + 2.;
     loop {
         let left = end - now();
         ensure!(left > 0., "timeout");
         s.set_read_timeout(Some(Duration::from_secs_f64(left)))?;
-        let n = s.read(&mut chunk)?;
+        let n = s.read(&mut *chunk)?;
         ensure!(n > 0 && buf.len() + n <= cellular::LIMIT, "invalid line");
         buf.extend_from_slice(&chunk[..n]);
         if chunk[..n].contains(&b'\n') {
@@ -55,10 +58,12 @@ fn read_request(s: &mut UnixStream) -> Result<Vec<String>> {
         buf.pop() == Some(b'\n') && !buf.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')),
         "invalid line"
     );
-    let mut words: Vec<String> = std::str::from_utf8(&buf)?
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let mut words = Zeroizing::new(
+        std::str::from_utf8(&buf)?
+            .split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+    );
     ensure!(!words.is_empty(), "empty line");
     let sms = words[0].eq_ignore_ascii_case("sms-send");
     for (i, w) in words.iter_mut().enumerate() {
@@ -72,6 +77,10 @@ fn read_request(s: &mut UnixStream) -> Result<Vec<String>> {
 impl Service {
     fn toggle(&mut self, on: bool) -> Result<()> {
         // A rejected request must never enable data on a later boot.
+        if on && self.radio.sim.waiting {
+            self.radio.sim.status.lock.check()?;
+            bail!(notice!("sim_not_ready"));
+        }
         if on && self.port.is_none() {
             ensure!(self.board.detect().is_some(), notice!("no_modem"));
         }
@@ -93,6 +102,13 @@ impl Service {
     fn command(&mut self, w: &[&str]) -> Result<String> {
         self.tick_ims()?;
         self.message("error", notice!(""));
+        if let ["sim", "pin", args @ ..] = w {
+            return self.pin_command(args);
+        }
+        if self.radio.sim.waiting && matches!(w, ["dial" | "sms-send", ..] | ["ims", _, "on"]) {
+            self.radio.sim.status.lock.check()?;
+            bail!(notice!("sim_not_ready"));
+        }
         if let Some(reply) = self.ims_command(w)? {
             return Ok(reply);
         }
@@ -158,23 +174,31 @@ impl Service {
             stream.write_all(b"error: Invalid command line\n")?;
             return Ok(());
         };
-        if words == ["events"] {
+        let sim_only = words.as_slice() == ["sim", "events"];
+        if sim_only || words.as_slice() == ["events"] {
             ensure!(self.subscribers.len() < 64, "subscriber limit");
             stream.set_nonblocking(true)?;
             stream.write_all(b"ok\n")?;
-            for c in self.calls.values() {
-                let mut v = json!({"event":"call","id":c["id"],"direction":c["direction"],"state":c["state"],
+            if sim_only {
+                let status = self.radio.sim.status;
+                let initial = json!({"event":"sim","kind":"snapshot",
+                    "state":status.lock.label(),"enabled":status.enabled});
+                writeln!(stream, "{initial}")?;
+            } else {
+                for c in self.calls.values() {
+                    let mut v = json!({"event":"call","id":c["id"],"direction":c["direction"],"state":c["state"],
                     "number":c["number"],"cause":c["cause"]});
-                if self.state["ims_call"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty())
-                    && self.state["call_id"] == c["id"]
-                {
-                    v["bearer"] = self.state["ims_call"].clone();
+                    if self.state["ims_call"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                        && self.state["call_id"] == c["id"]
+                    {
+                        v["bearer"] = self.state["ims_call"].clone();
+                    }
+                    writeln!(stream, "{v}")?;
                 }
-                writeln!(stream, "{v}")?;
             }
-            self.subscribers.push(stream);
+            self.subscribers.push(Subscriber { stream, sim_only });
             return Ok(());
         }
         let reply = match self.command(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
@@ -205,9 +229,11 @@ impl Service {
                 self.until(0.3, |_| false)?;
             }
             if now() >= self.radio.poll {
-                self.refresh()?;
+                self.poll_card()?;
             }
-            self.check_region()?;
+            if !self.radio.sim.waiting {
+                self.check_region()?;
+            }
             self.ack_sms()?;
         }
         Ok(())
@@ -225,7 +251,7 @@ impl Service {
                 fds.push(port.file.as_raw_fd());
             }
             fds.extend(self.ims.waiters());
-            fds.extend(self.subscribers.iter().map(AsRawFd::as_raw_fd));
+            fds.extend(self.subscribers.iter().map(|s| s.stream.as_raw_fd()));
             let ready = poll(
                 &fds,
                 if self.port.as_ref().is_some_and(Port::buffered) {
@@ -237,7 +263,8 @@ impl Service {
             if !RUNNING.load(Ordering::Relaxed) {
                 break;
             }
-            self.subscribers.retain(|c| !ready.contains(&c.as_raw_fd()));
+            self.subscribers
+                .retain(|c| !ready.contains(&c.stream.as_raw_fd()));
             if let Err(e) = self.tick_ims() {
                 self.error(&e);
             }
@@ -273,6 +300,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    mod pin;
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::Shutdown;
@@ -375,7 +403,10 @@ mod tests {
             nap(0.01);
             b.write_all(b"456 QmFzZTY0\n").unwrap();
         });
-        assert_eq!(read_request(&mut a)?, ["sms-send", "+123456", "QmFzZTY0"]);
+        assert_eq!(
+            read_request(&mut a)?.as_slice(),
+            ["sms-send", "+123456", "QmFzZTY0"]
+        );
         h.join().unwrap();
         Ok(())
     }

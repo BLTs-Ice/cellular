@@ -302,6 +302,10 @@ impl Service {
             }
         }
         ensure!(!self.data.closing(), notice!("waiting_previous_close"));
+        if self.radio.sim.waiting {
+            self.radio.sim.status.lock.check()?;
+            bail!(notice!("sim_not_ready"));
+        }
         if let Some(time) = self.data.retry_v4.filter(|&v| v > now()) {
             self.data.retry_at = self.data.retry_at.max(time);
             return Ok(());
@@ -321,6 +325,7 @@ impl Service {
     }
     pub(super) fn retry_data(&mut self) -> Result<()> {
         if self.port.is_none()
+            || self.radio.sim.waiting
             || self.data.closing()
             || !self.radio.ps_home
             || self.data.waiting_rat

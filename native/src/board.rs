@@ -59,7 +59,7 @@ impl Profile {
     pub fn capabilities(&self, available: bool) -> Value {
         let voice = available && self.ims && self.voice_pcm;
         json!({"networks": self.networks, "volte": voice && self.networks.iter().any(|n| n == "4g"),
-               "wifi_calling": voice})
+               "wifi_calling": voice, "sim_pin":true})
     }
 }
 
@@ -219,10 +219,26 @@ fn safe_status(path: &Path) -> Value {
             "reachable",
             "ims_volte",
             "ims_wifi",
+            "sim_pin_enabled",
         ] {
             if status[key].is_boolean() {
                 safe[key] = status[key].clone();
             }
+        }
+        if matches!(
+            status["sim_lock"].as_str(),
+            Some(
+                "ready"
+                    | "unknown"
+                    | "absent"
+                    | "initializing"
+                    | "pin"
+                    | "puk"
+                    | "blocked"
+                    | "other"
+            )
+        ) {
+            safe["sim_lock"] = status["sim_lock"].clone();
         }
         if matches!(status["rat"].as_str(), Some("2G" | "3G" | "4G")) {
             safe["rat"] = status["rat"].clone();

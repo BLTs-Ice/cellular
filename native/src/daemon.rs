@@ -11,6 +11,7 @@ mod packet;
 mod prepare;
 mod service;
 mod settings;
+mod sim_pin;
 mod sms;
 mod sys;
 mod telephony;

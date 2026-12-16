@@ -72,6 +72,7 @@ impl Radio for Service {
     }
     fn observe(&mut self, f: &Frame) -> Result<()> {
         match f.key {
+            (11, 776 | 778) => self.sim_event(f),
             (2, 786 | 787) => {
                 if self.radio.dtmf.len() == 64 {
                     self.radio.dtmf.pop_front();
@@ -265,22 +266,19 @@ impl Service {
         if self.radio.card_changed {
             return self.observe_card(None);
         }
-        if self.state["data"] != true
-            && (self.subscriber.is_none()
-                || (self.state["data_wanted"] != true
-                    && self.data.starting.is_none()
-                    && !self.data.uncertain
-                    && self.ims.access.is_none()
-                    && self.state["ims_volte"] != true
-                    && self.state["ims_wifi"] != true))
-        {
-            return Ok(());
-        }
+        // Some firmware reports only the resulting SIM state. Reuse the
+        // registration poll even with data off, without reading extra EFs.
+        let serial = self.radio.sim.serial;
         // A timed out SIM read alone is not evidence of a replacement.
         let Ok(frame) = self.request((11, 258), vec![int(1, 0)], 8.) else {
             return Ok(());
         };
-        if frame.distinct() {
+        if frame.instance() && self.radio.sim.serial == serial {
+            let status = crate::sim_pin::Status::decode(&frame);
+            if status.lock == crate::sim_pin::Lock::Unknown {
+                return Ok(());
+            }
+            self.track_sim(status)?;
             match frame.num(3) {
                 Some(5) => {
                     if let Some(known) = &self.subscriber {
@@ -288,8 +286,10 @@ impl Service {
                             // Retire even if the replacement SIM has no EF_AD.
                             self.observe_card(None)?;
                         }
-                    } else if let Ok(card) = telephony::subscription(self, &frame) {
-                        self.observe_card(Some(&card))?;
+                    } else if self.state["data"] == true || self.ims.access.is_some() {
+                        if let Ok(card) = telephony::subscription(self, &frame) {
+                            self.observe_card(Some(&card))?;
+                        }
                     }
                 }
                 Some(_) => self.observe_card(None)?,

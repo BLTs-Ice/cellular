@@ -46,8 +46,8 @@ not guarantee network registration, calls or SMS.
 
 The provider expects a previously provisioned device. Use only authorized
 inputs from that specific phone. Never commit or distribute them. The
-service does not issue tickets, retrieve activation material, unlock a SIM
-or write the modem's flash.
+service does not issue tickets, retrieve activation material or write the
+modem's flash. Only an explicit user request can submit a SIM PIN or PUK.
 
 Under `/var/lib/cellular/` the expected inputs are as follows.
 
@@ -62,6 +62,54 @@ Keep firmware directories private to root (0700) and private files at 0600.
 The modem verifies its firmware. A boot failure is a reason to check the
 board, kernel and local provisioning. Do not substitute another device's
 files. Use a separate recovery path until the full service has been tested.
+
+## SIM PIN and tray events
+
+The interactive owner supports the following PIN1 operations on an Intel
+modem. Keep the same card inserted throughout a prompt. Check the
+[validation record](validation.md#sim-pin1) before testing on a real SIM.
+
+| Command | Required state | Input in prompt order |
+| --- | --- | --- |
+| `cellular sim pin status` | Service attached | None |
+| `cellular sim pin unlock` | `pin` | Current PIN1 |
+| `cellular sim pin change` | `ready`, protection enabled | Current PIN1, new PIN1, repeat new PIN1 |
+| `cellular sim pin disable` | `ready`, protection enabled | Current PIN1 |
+| `cellular sim pin unblock` | `puk`, PIN attempts exhausted | Operator-issued PUK1, new PIN1, repeat new PIN1 |
+
+Unlock applies to the current session. Disable changes the protection on
+the SIM. Change and unblock write a new PIN to the SIM. The provider
+accepts four to eight ASCII digits for PIN1 and exactly eight for PUK1.
+It preserves leading zeros. PIN2, PUK2 and network locks are outside this
+interface. Never guess a PIN or PUK. A wrong entry can consume an attempt.
+Contact the operator if a code is unknown or the card reports `blocked`.
+
+The client hides terminal input. A trusted application may use `--stdin`
+with a dedicated pipe, one line per prompt and EOF after the last newline.
+Do not pass credentials in arguments, environment variables, logs or files.
+The client uses two connections to the local control socket. A request
+`sim pin ACTION` checks state and returns a single-use token valid for
+120 seconds. The second sends the action, token and input fields. The
+service rechecks the card, counters and activity before a single submission.
+A detected card event cancels an outstanding prompt. No request is replayed.
+Check status after any timeout. An accepted request can precede registration.
+Existing data and IMS preferences still apply after unlock.
+
+The `status` command returns `ok` followed by JSON with `state`, `enabled`,
+`pin_attempts` and `puk_attempts`. A null field means unknown. The shared
+snapshot only adds `sim_lock` and `sim_pin_enabled` plus the `sim_pin`
+capability. States are `unknown`, `absent`, `initializing`, `pin`, `puk`,
+`blocked`, `other` and `ready`. Follow `cellular sim events` to get one
+initial snapshot followed by newline-delimited events until disconnect.
+This uses a dedicated `sim events` subscription that excludes calls,
+messages, card identifiers and attempt counters. Both this subscription
+and the existing `events` stream emit
+`event=sim` and `kind=state` after a confirmed change. Hardware notices
+may produce `edge-in`, `edge-out`, `debounce`, `inserted` or `removed`.
+A modem status indication produces `refresh`. Read the confirmed state
+before acting. Firmware can omit notices. The service also checks the SIM
+at the existing registration interval of about 15 seconds. A short swap
+between polls with no indication can go undetected.
 
 ## SIM and network selection
 

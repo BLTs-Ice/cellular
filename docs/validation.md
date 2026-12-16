@@ -10,6 +10,16 @@ owner published idle state, accepted local control requests, rejected a
 second owner, cleaned up its socket and restarted. Two synthetic SIP peers
 negotiated AMR-WB and exercised cancellation before answer.
 
+### SIM PIN1
+
+Offline fixtures check all four PIN1 operations, PIN and PUK counters,
+leading zeros, confirmation, malformed frames, rejected codes, timeout
+and ambiguous results. Socket tests cover stale and replayed prompts,
+removal during input, replacement with matching lock state, changes
+during the last status read, registration gating and redaction.
+These tests use synthetic codes. They do not consume SIM attempts or
+establish that the carrier has accepted a live PIN change, disable or PUK.
+
 ### SIM and network selection
 
 Offline tests on aarch64 exercised two- and three-digit network codes,

@@ -1,6 +1,7 @@
 //! Unprivileged, one request per connection. A disconnect after a write is
 //! an unknown outcome. Reconnecting could place a second call or send twice.
 use anyhow::{bail, ensure, Context, Result};
+mod pin_prompt;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cellular::{
     board::{snapshot, Board},
@@ -25,6 +26,9 @@ Usage:
   cellular ims status
   cellular ims volte|wifi on|off
   cellular sim
+  cellular sim events
+  cellular sim pin status
+  cellular sim pin unlock|disable|change|unblock [--stdin]
   cellular calls
   cellular answer [ID]
   cellular hang-up [ID]
@@ -32,6 +36,9 @@ Usage:
   cellular dtmf DIGITS
   cellular sms-send NUMBER TEXT
 
+Enter PIN1 or PUK1 only at the hidden prompt. For a trusted UI, --stdin takes
+one line for unlock or disable, three for change or unblock (current PIN or
+PUK, new PIN, repeat new PIN). Never put codes in arguments. No automatic retry.
 Calls, messages and data can incur charges. Use another phone for emergencies.";
 
 fn encode(args: &[String]) -> Result<String> {
@@ -49,6 +56,12 @@ fn encode(args: &[String]) -> Result<String> {
         !line.trim().is_empty() && !line.contains(['\r', '\n', '\0']),
         "invalid command line"
     );
+    let mut words = line.split_whitespace();
+    ensure!(
+        !(words.next().is_some_and(|s| s.eq_ignore_ascii_case("sim"))
+            && words.next().is_some_and(|s| s.eq_ignore_ascii_case("pin"))),
+        "use cellular sim pin without PIN values in arguments"
+    );
     ensure!(line.len() < LIMIT, "command too long");
     line.push('\n');
     Ok(line)
@@ -59,16 +72,37 @@ fn exchange(mut stream: UnixStream, line: &str) -> Result<String> {
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     stream.write_all(line.as_bytes())?;
+    response(&mut BufReader::new(stream))
+}
+
+fn response(reader: &mut impl BufRead) -> Result<String> {
     let mut buf = Vec::new();
-    BufReader::new(stream)
-        .take(LIMIT as u64 + 1)
-        .read_until(b'\n', &mut buf)?;
+    reader.take(LIMIT as u64 + 1).read_until(b'\n', &mut buf)?;
     ensure!(buf.len() <= LIMIT, "invalid response from cellular service");
     ensure!(
         buf.pop() == Some(b'\n'),
         "connection closed before the result was confirmed"
     );
     Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn sim_events(mut stream: UnixStream, output: &mut impl Write) -> Result<()> {
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.write_all(b"sim events\n")?;
+    let mut input = BufReader::new(stream);
+    ensure!(
+        response(&mut input)? == "ok",
+        "SIM event stream unavailable"
+    );
+    input.get_ref().set_read_timeout(None)?;
+    loop {
+        let line = response(&mut input)?;
+        let v: serde_json::Value = serde_json::from_str(&line).context("invalid SIM event")?;
+        ensure!(v["event"] == "sim", "unexpected event");
+        writeln!(output, "{line}")?;
+        output.flush()?;
+    }
 }
 
 fn run(args: &[String], run: &Path) -> Result<u8> {
@@ -93,6 +127,15 @@ fn run(args: &[String], run: &Path) -> Result<u8> {
     }
     if args[0].eq_ignore_ascii_case("events") {
         bail!("events is a subscription on the service socket");
+    }
+    if args == ["sim", "events"] {
+        let socket = UnixStream::connect(run.join("control.sock"))
+            .context("cellular service unavailable")?;
+        sim_events(socket, &mut std::io::stdout().lock())?;
+        return Ok(0);
+    }
+    if args.len() >= 2 && args[0] == "sim" && args[1] == "pin" {
+        return pin_prompt::run(&args[2..], run);
     }
     let line = encode(args)?;
     let socket =
@@ -126,6 +169,24 @@ mod tests {
     use std::os::unix::net::UnixListener;
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn sim_stream_keeps_prefetched_events_and_rejects_unexpected_content() -> Result<()> {
+        let (mut a, b) = UnixStream::pair()?;
+        let expected = b"{\"event\":\"sim\",\"kind\":\"snapshot\",\"state\":\"absent\"}\n";
+        a.write_all(b"ok\n")?;
+        a.write_all(expected)?;
+        a.write_all(b"{\"event\":\"call\",\"number\":\"synthetic\"}\n")?;
+        a.shutdown(std::net::Shutdown::Write)?;
+        let mut out = Vec::new();
+        assert!(sim_events(b.try_clone()?, &mut out).is_err());
+        b.shutdown(std::net::Shutdown::Write)?;
+        let mut cmd = String::new();
+        a.read_to_string(&mut cmd)?;
+        assert_eq!(cmd, "sim events\n");
+        assert_eq!(out, expected);
+        Ok(())
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub(crate) mod ims;
 mod radio;
 mod region;
 mod reporting;
+mod sim;
 mod socket;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -58,6 +59,7 @@ fn update(v: &mut Value, patch: Value) {
 
 #[derive(Default)]
 struct RadioState {
+    sim: sim::Card,
     activation: Option<u8>,
     loaded: Option<bool>,
     probed: bool,
@@ -72,6 +74,11 @@ struct RadioState {
     dtmf: VecDeque<u16>,
     sms: VecDeque<(u8, [u8; 4])>,
 }
+struct Subscriber {
+    stream: UnixStream,
+    sim_only: bool,
+}
+
 pub struct Service {
     board: Board,
     run: PathBuf,
@@ -85,7 +92,7 @@ pub struct Service {
     written: Value,
     adopt: bool,
     calls: Calls,
-    subscribers: Vec<UnixStream>,
+    subscribers: Vec<Subscriber>,
     sms_ref: u8,
     retry: f64,
     region_at: f64,
@@ -158,6 +165,8 @@ impl Service {
     fn publish(&mut self) -> Result<()> {
         let p = self.board.detect();
         self.state["hardware"] = json!(p.is_some());
+        self.state["sim_lock"] = json!(self.radio.sim.status.lock.label());
+        self.state["sim_pin_enabled"] = json!(self.radio.sim.status.enabled);
         self.state["capabilities"] = p
             .map(|v| v.capabilities(self.ims.supported && !self.radio.roaming))
             .unwrap_or_else(|| json!({"networks":[],"volte":false,"wifi_calling":false}));
@@ -182,8 +191,9 @@ impl Service {
     }
     fn emit(&mut self, v: &Value) {
         let line = format!("{v}\n");
-        self.subscribers
-            .retain_mut(|c| c.write_all(line.as_bytes()).is_ok());
+        self.subscribers.retain_mut(|c| {
+            (c.sim_only && v["event"] != "sim") || c.stream.write_all(line.as_bytes()).is_ok()
+        });
     }
     fn call_state(&mut self) {
         let current = telephony::current(&self.calls);
@@ -290,6 +300,20 @@ impl Service {
             notice!("modem_not_ready")
         );
         self.ask((1, 18), subscription(INDICATIONS))?;
+        self.state["modem"] = json!(true);
+        self.radio.sim.dirty = true;
+        if !self
+            .probe_sim()
+            .is_ok_and(|s| s.lock == crate::sim_pin::Lock::Ready)
+        {
+            self.radio.sim.waiting = true;
+            self.radio.poll = now() + 2.;
+            return Ok(());
+        }
+        self.finish_attach(false)
+    }
+
+    fn finish_attach(&mut self, after_unlock: bool) -> Result<()> {
         let activation = self.activate().unwrap_or("error");
         self.state["activation"] = json!(activation);
         if !matches!(activation, "no-ticket" | "invalid-ticket") {
@@ -309,7 +333,6 @@ impl Service {
                 self.wanted(true)?;
             }
         }
-        self.state["modem"] = json!(true);
         self.state["data"] = json!(id.is_some());
         self.message("error", notice!(""));
         if self.data.closing() {
@@ -319,6 +342,17 @@ impl Service {
             self.finish_stop()?;
         } else if id.is_some() && self.state["data_wanted"] != true && !self.adopt {
             self.data_off(Stop::User)?;
+        }
+        if after_unlock && activation == "active" {
+            // Cold preparation yielded the port before network attachment.
+            // Register using the existing preferences. Do not enable data.
+            let reg = self.ask((7, 283), vec![int(1, 0)])?;
+            if reg.num(6) == Some(3) {
+                ensure!(
+                    self.ask((7, 280), ints(&[(1, 0), (3, 0)]))?.num(3) == Some(0),
+                    notice!("sim_not_ready")
+                );
+            }
         }
         self.refresh()?;
         if let Err(e) = self.apply_rat() {

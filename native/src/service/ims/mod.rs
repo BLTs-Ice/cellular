@@ -114,6 +114,7 @@ impl Service {
     }
     fn have_modem(&self) -> bool {
         self.ims.supported
+            && !self.radio.sim.waiting
             && self.port.is_some()
             && self.state["modem"] == true
             && self.state["activation"] == "active"

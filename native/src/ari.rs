@@ -8,14 +8,18 @@ use std::{
     io::{Read, Write},
     os::fd::AsRawFd,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 pub type Key = (u8, u16);
+pub const PIN_REQUEST: Key = (12, 257);
 const MAGIC: [u8; 4] = [0xde, 0xc0, 0x7e, 0xab];
 pub const INDICATIONS: &[Key] = &[
     (7, 769),
     (3, 769),
     (3, 770),
     (9, 772),
+    (11, 776),
+    (11, 778),
     (8, 770),
     (63, 775),
     (33, 769),
@@ -38,11 +42,20 @@ pub const INDICATIONS: &[Key] = &[
     (60, 784),
 ];
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Field {
     pub tag: u16,
     pub data: Vec<u8>,
     pub version: u8,
+}
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Field")
+            .field("tag", &self.tag)
+            .field("len", &self.data.len())
+            .field("version", &self.version)
+            .finish()
+    }
 }
 pub fn tv(tag: u16, data: impl Into<Vec<u8>>, version: u8) -> Field {
     Field {
@@ -106,7 +119,9 @@ impl Frame {
             group < 64 && mid < 1024 && self.seq < 2048 && self.trx < 32768,
             "invalid ARI header"
         );
-        let mut data = vec![0; 12];
+        // Allocate the whole PIN frame before copying any credentials.
+        let mut data = Vec::with_capacity(if self.key == PIN_REQUEST { 64 } else { 12 });
+        data.resize(12, 0);
         data[..4].copy_from_slice(&MAGIC);
         for f in &self.fields {
             ensure!(
@@ -203,13 +218,19 @@ impl Port {
     pub fn send(&mut self, key: Key, fields: Vec<Field>, trx: Option<u16>) -> Result<u16> {
         self.seq = self.seq % 2047 + 1;
         let trx = trx.unwrap_or(self.seq);
-        let bytes = Frame {
+        let mut frame = Frame {
             key,
             seq: self.seq,
             trx,
             fields,
+        };
+        let packed = frame.pack();
+        if key == PIN_REQUEST {
+            for f in &mut frame.fields {
+                f.data.zeroize();
+            }
         }
-        .pack()?;
+        let bytes = Zeroizing::new(packed?);
         ensure!(
             self.file.write(&bytes)? == bytes.len(),
             "incomplete ARI request write"
