@@ -20,9 +20,47 @@ domain and a Wi-Fi tunnel to a different gateway were both rejected.
 The tests also kept IMS and MMS bearers out of Internet APN selection.
 These checks neither place a call nor establish carrier entitlement.
 
+### Native provider on D211
+
+On 16 December 2026, an Intel iPhone 8 Plus (D211, XMM7480) ran two builds
+with the same SIM on Omarchy A. Both passed an HTTPS request bound to WWAN
+(HTTP 200 and a nonempty body), one outgoing SMS, a verified reply and an
+answered, outgoing VoLTE call. Each call carried AMR-WB media in both
+directions for part of the 14.4 seconds between answer and hang-up.
+The service reported zero restarts. Phone Suite was absent and system
+sleep was inhibited. This check covers modem reception only. Storage in
+the Messages client remains unverified.
+
+| Build | Kernel | Provider |
+| --- | --- | --- |
+| [Published package and diagnostic output](https://github.com/OrchardLinux/packages/pull/97#issuecomment-7762709443) | [Linux main at 189dc4e4c75b](https://github.com/OrchardLinux/linux/commit/189dc4e4c75b911aa3a927b86d360fd8c15bf166), dev-20261216.0416 | `89d0adef11b9` |
+| Local build | Same base with D211 suspend and optional modem wake changes, `edgecell2` | `490c08503c26`, SIM-based profile selection, display-aware signal reporting and in-call transfer |
+
 ### Returning to Wi-Fi during a call
 
-Live LTE to Wi-Fi transfer with the native changes is **pending**.
+In a separate test with the local build above, a single outgoing call
+stayed active for 48.6 seconds after answer. It started on VoLTE with
+Wi-Fi off. After the phone joined Wi-Fi, both the call and the IMS
+registration moved to Wi-Fi Calling. Switching off the Wi-Fi radio
+returned both to VoLTE. The call identifier and start time stayed the
+same until the test client hung up. There was one dial request.
+
+| Switch | Service `route_ms` | Result | Media after the switch |
+| --- | ---: | --- | --- |
+| VoLTE → Wi-Fi Calling | 1419 | `same-address` | `two-way` |
+| Wi-Fi Calling → VoLTE | 660 | `same-address` | `two-way` |
+
+The service times include route negotiation. Joining Wi-Fi and waiting
+for the link to stabilize took additional time. After each switch the
+transmit, playback, microphone and received media counters all advanced.
+The last active sample showed 10 gaps in the RTP sequence, up from 2 just
+before Wi-Fi was disabled. The other party reported no audible interruption.
+These counters cannot determine the length of an audible gap. This one
+call covers one SIM, one Wi-Fi network and an outgoing VoLTE start. A
+call starting on Wi-Fi and incoming calls require separate checks.
+
+#### Offline checks and repeat procedure
+
 Offline fixtures cover the SIM and link checks, timeouts, an address
 or proxy change, cancellation, late replies, bearer ownership and
 the two-way media counter check.
@@ -132,7 +170,7 @@ Both callers confirmed clear speech. When Wi-Fi was deliberately disabled
 during an answered call, LTE setup took **559 ms outgoing** and **851 ms
 incoming**. Both calls remained connected. These times measure bearer setup.
 Packets can arrive late or be lost during the transition, so these numbers
-do not measure audible gaps. No reverse in-call transfer is claimed.
+do not measure audible gaps. The prototype test covered Wi-Fi to LTE only.
 
 With the radio limited to 3G, the call ended when Wi-Fi disappeared. Do not
 rely on continuity without LTE coverage. VoLTE requires LTE registration.

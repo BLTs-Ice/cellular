@@ -4,7 +4,7 @@
 
 Linux kernel changes and an experimental modem service for the Intel XMM7480 on A11 iPhones. One process owns the ARI control channel. It publishes modem state and handles mobile data, SMS, cellular calls, VoLTE and Wi-Fi Calling.
 
-**An Intel iPhone 8 Plus registered on LTE, made circuit-switched calls and exchanged SMS over the public WWAN transport.** The [field tests](docs/validation.md#calls-and-sms-on-the-wwan-transport) distinguish modem reception from storage in the Messages client. VoLTE and Wi-Fi Calling were tested on the earlier prototype. Emergency calling is unsupported. Keep a working phone available.
+**One outgoing call on an Intel iPhone 8 Plus stayed connected from VoLTE to Wi-Fi Calling and back to VoLTE.** This [field test](docs/validation.md#returning-to-wi-fi-during-a-call) used a local Rust build and one provisioned SIM. The [published build](docs/validation.md#native-provider-on-d211) passed LTE data, an outgoing VoLTE call and SMS in both directions on the same phone. Emergency calling is unsupported. Keep a working phone available.
 
 ## Recommended
 
@@ -39,12 +39,12 @@ XR userspace support is pending.
 
 ## What has been tested
 
-The field results below describe earlier builds. The [validation record](docs/validation.md)
-separates the native provider checks from the earlier device tests.
+The [validation record](docs/validation.md) lists the provider and kernel
+for each test. The 3G voice results below predate the Rust port.
 
 | Board | Model | Hardware profile | Evidence |
 | --- | --- | --- | --- |
-| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data, 3G voice and modem-level SMS on the public driver |
+| [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data, 3G voice, modem-level SMS and outgoing VoLTE. A local build also switched an active call to Wi-Fi and back. |
 | [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
 | [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
 
