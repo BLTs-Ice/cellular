@@ -9,7 +9,10 @@ const DATABASE: &str = "/usr/share/mobile-broadband-provider-info/apns-conf.xml"
 const OVERRIDES: &str = "/etc/cellular/apns.json";
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Apn(String);
+pub(crate) struct Apn {
+    name: String,
+    home: Option<Plmn>,
+}
 
 impl Apn {
     pub fn for_home(home: Plmn) -> Result<Self> {
@@ -18,7 +21,9 @@ impl Apn {
             let overrides = private_json(path)?;
             let names = overrides.as_object().context("invalid APN configuration")?;
             if let Some(value) = names.get(&home.key()) {
-                return Self::parse(value.as_str().context("invalid APN override")?);
+                let mut apn = Self::parse(value.as_str().context("invalid APN override")?)?;
+                apn.home = Some(home);
+                return Ok(apn);
             }
         }
         let db = fs::read(DATABASE)?;
@@ -41,10 +46,10 @@ impl Apn {
                 }),
             "invalid data APN"
         );
-        Ok(Self(name))
+        Ok(Self { name, home: None })
     }
 
-    fn from_database(home: Plmn, data: &[u8]) -> Result<Self> {
+    pub(crate) fn from_database(home: Plmn, data: &[u8]) -> Result<Self> {
         let key = home.key();
         let (mcc, mnc) = key.split_once('-').unwrap();
         let mut reader = Reader::from_reader(data);
@@ -82,7 +87,7 @@ impl Apn {
                     }
                     let name = Self::parse(get("apn"))?;
                     let needs_auth = !get("user").is_empty() || !get("password").is_empty();
-                    let auth = candidates.entry(name.0).or_insert(false);
+                    let auth = candidates.entry(name.name).or_insert(false);
                     *auth |= needs_auth;
                 }
                 Event::End(node) if root && node.name().as_ref() == "apns" => break,
@@ -99,22 +104,35 @@ impl Apn {
             candidates.first_key_value().context("missing APN")?
         };
         ensure!(!auth, "APN credentials required");
-        Ok(Self(name.clone()))
+        Ok(Self {
+            name: name.clone(),
+            home: Some(home),
+        })
     }
 
     pub fn field(&self) -> Vec<u8> {
-        let mut bytes = self.0.as_bytes().to_vec();
+        let mut bytes = self.name.as_bytes().to_vec();
         bytes.push(0);
         bytes
     }
 
     pub fn matches(&self, raw: &[u8]) -> bool {
-        let len = self.0.len();
-        raw.len() <= 101
-            && raw
-                .get(..len)
-                .is_some_and(|s| s.eq_ignore_ascii_case(self.0.as_bytes()))
-            && raw[len..].iter().all(|b| *b == 0)
+        if raw.len() > 101 {
+            return false;
+        }
+        let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        if !raw[nul..].iter().all(|&b| b == 0) {
+            return false;
+        }
+        let Ok(s) = std::str::from_utf8(&raw[..nul]) else {
+            return false;
+        };
+        if s.eq_ignore_ascii_case(&self.name) {
+            return true;
+        }
+        self.home.is_some_and(|home| {
+            s.eq_ignore_ascii_case(&format!("{}.{}.gprs", self.name, home.suffix()))
+        })
     }
 }
 
@@ -141,6 +159,15 @@ mod tests {
         assert!(!first.matches(b"data.example\0extra"));
         assert!(!first.matches(&second.field()));
         assert!(second.matches(b"other.example"));
+        assert!(first.matches(b"data.example.mnc001.mcc001.gprs\0\0"));
+        assert!(first.matches(b"DATA.EXAMPLE.MNC001.MCC001.GPRS"));
+        assert!(!first.matches(b"data.example.mnc002.mcc001.gprs"));
+        assert!(!first.matches(b"data.example.mnc001.mcc999.gprs"));
+        assert!(!first.matches(b"data.example.mnc001.mcc001.gprs\0x"));
+        assert!(!first.matches(b"data.example.evil.com"));
+        let parsed = Apn::parse("orange")?;
+        assert!(parsed.matches(b"orange\0"));
+        assert!(!parsed.matches(b"orange.mnc001.mcc208.gprs"));
         Ok(())
     }
 

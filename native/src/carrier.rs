@@ -24,7 +24,7 @@ impl Plmn {
     }
 
     // 3GPP TS 23.003. Pad the DNS representation, never the IMSI.
-    fn suffix(self) -> String {
+    pub(crate) fn suffix(self) -> String {
         format!("mnc{:03}.mcc{:03}", self.mnc, self.mcc)
     }
 
