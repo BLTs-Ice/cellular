@@ -19,7 +19,7 @@ fi
 scratch=$(mktemp -d "$top/.sources.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -p "$scratch/inputs"/{ike,phone/voice}
-phone=6246e671cf0b47a09c2366ef20c949960b2755c9
+phone=1818ab05ebf744abdb99de4353a35225ff7160f1
 git -C "$scratch" init -q phone
 timeout -k 5 90 git -C "$scratch/phone" fetch -q --no-tags --depth=1 https://github.com/BLTs-Ice/phone.git "$phone"
 git -C "$scratch/phone" show "$phone:LICENSE" | cmp "$top/LICENSE.phone" -
