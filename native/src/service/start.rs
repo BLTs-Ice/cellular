@@ -40,6 +40,7 @@ pub(super) struct Start {
     heard: u64,
     misses: u8,
     since: f64,
+    /// The last question that is not answered yet, or zero.
     asked: f64,
     silent: bool,
     /// Restarts since the modem was last heard. The earliest time of the
@@ -91,6 +92,7 @@ impl Start {
     pub(super) fn heard(&mut self) {
         self.heard = self.heard.wrapping_add(1);
         self.misses = 0;
+        self.asked = 0.;
         self.silent = false;
         self.tries = 0;
     }
@@ -103,7 +105,6 @@ impl Start {
             self.since = began;
         }
         self.misses = self.misses.saturating_add(1);
-        self.asked = now();
         self.silent |= self.misses >= MISSES && now() - self.since >= SILENCE;
     }
     /// The driver itself found the modem without an answer.
@@ -186,17 +187,20 @@ impl Service {
         if self.start.silent && now() - self.start.since >= limit {
             self.drop_calls();
         }
-        if now() - self.start.asked < PING {
-            return Ok(());
+        if self.start.asked > 0. {
+            if now() - self.start.asked < PING {
+                return Ok(());
+            }
+            self.start.missed(self.start.asked);
+            if self.start.misses == 2 && self.modem_calls() == 0 {
+                // Opening the port once more has helped before. A driver
+                // that knows better refuses it.
+                self.detach();
+                self.retry = 0.;
+                return Ok(());
+            }
         }
-        self.start.missed(self.start.asked);
-        if self.start.misses == 2 && self.modem_calls() == 0 {
-            // Opening the port once more has helped before. A driver that
-            // knows better refuses it.
-            self.detach();
-            self.retry = 0.;
-            return Ok(());
-        }
+        self.start.asked = now();
         match self.port()?.send((1, 269), vec![], None) {
             Err(e) if !timed_out(&e) => Err(e),
             _ => Ok(()),
