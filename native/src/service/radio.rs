@@ -360,6 +360,9 @@ impl Service {
         );
         self.radio.ps_home = false;
         self.data.waiting_rat = true;
+        // The modem drops the data session for this change. That is no
+        // fault, so it must not add to the delay before reconnecting.
+        self.data.retry_delay = 5;
         self.end_recovery()?;
         self.health.reset();
         self.state["reachable"] = Value::Null;

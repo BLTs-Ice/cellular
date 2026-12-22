@@ -307,6 +307,7 @@ impl Service {
 mod tests {
     mod contacts;
     mod pin;
+    mod rat;
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::Shutdown;
