@@ -6,13 +6,11 @@ if [[ ! -f out/voice/libd211ims.so ]]; then
   echo 'Build the native provider first with tools/build.' >&2
   exit 1
 fi
-export PYTHONDONTWRITEBYTECODE=1
-for script in tools/{check-stage,check-handover,package,build,fetch-sources} packaging/arch/PKGBUILD.in; do
+for script in tools/{check-stage,check-handover,check-kernel,stage,package,build,fetch-sources} packaging/arch/PKGBUILD.in; do
   bash -n "$script"
 done
 timeout -k 3 10 tools/check-kernel
 timeout -k 5 360 cargo test --frozen --all-targets --jobs "${JOBS:-4}" --target-dir out/target
-timeout -k 5 90 python3 -m unittest discover -s tests
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 tools/stage "$tmp"

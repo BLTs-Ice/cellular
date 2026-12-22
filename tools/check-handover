@@ -5,10 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ulimit -c 0
 exe=$(timeout -k 5 180 cargo test --frozen --target-dir out/target --bin cellulard --no-run --message-format=json |
-  python3 -B -c 'import json,sys
-paths = [r["executable"] for r in map(json.loads, sys.stdin) if r.get("executable") and r["target"]["name"] == "cellulard" and r["profile"]["test"]]
-assert len(paths) == 1
-print(paths[0])')
+  sed -n '/"test":true},/s/.*"executable":"\([^"]*\)".*/\1/p')
 test -x "$exe"
 t=service::ims::wifi::relay::roundtrip::continuity
 "$exe" --ignored --list --exact "$t" | grep -Fx "$t: test"

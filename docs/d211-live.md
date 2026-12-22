@@ -45,7 +45,7 @@ It completed in 32.56 s. The limit prevents a throughput estimate.
 
 ## Resource use
 
-The [sampler](../tools/measure-resources) collected one observation every
+The [sampler](../native/src/dev/measure.rs) collected one observation every
 five seconds. Screen brightness stayed at 2047, all six cores were online
 and Wi-Fi stayed off. Values below are median memory and mean CPU over the
 intervals between samples. System CPU uses all six cores. Service CPU uses

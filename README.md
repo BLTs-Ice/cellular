@@ -87,7 +87,7 @@ confirmation, card requirements and how to handle an uncertain outcome.
 
 ## Build and test without a phone
 
-Use a fresh Linux checkout with Rust 1.89 or newer, Cargo, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, tar, gzip and bzip2. The build host uses Python 3.11 or newer for preparation, staging and host checks. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.
+Use a fresh Linux checkout with Rust 1.89 or newer, Cargo, a C++23 compiler, GNU Make, Git, curl, OpenSSL, pkg-config, GnuPG with gpgv, binutils, file, tar, gzip and bzip2. Preparation, staging and host checks use the `cellular-dev` helper from this repository. Install the development files for libpulse, libsystemd, webrtc-audio-processing-1 and opencore-amr. The [CI workflow](.github/workflows/check.yml) lists the Arch Linux packages.
 
 ```sh
 git clone https://github.com/BLTs-Ice/cellular.git

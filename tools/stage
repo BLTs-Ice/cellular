@@ -1,58 +1,7 @@
-#!/usr/bin/env python3
-"""Install a prebuilt provider into an image staging tree, without enabling it."""
-import hashlib
-from pathlib import Path
-import shutil
-import sys
-
-TOP = Path(__file__).resolve().parents[1]
-
-
-def copy(source, target, mode=0o644):
-    if not source.is_file() or source.is_symlink() or target.is_symlink():
-        raise ValueError("invalid input or destination: " + source.name)
-    target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
-    target.chmod(mode)
-
-
-def stage(dest):
-    dest = dest.resolve()
-    if dest in (Path("/"), Path("/usr"), Path.home(), TOP) or dest in TOP.parents:
-        raise ValueError("choose an image staging directory")
-    lib = dest / "usr/lib/cellular"
-    for node in (dest/"usr", dest/"usr/lib", dest/"usr/bin",
-                 dest/"usr/lib/systemd", dest/"usr/lib/systemd/system",
-                 dest/"usr/share", dest/"usr/share/licenses", dest/"usr/share/licenses/cellular"):
-        if node.is_symlink():
-            raise ValueError("refusing redirected destination")
-    lib.mkdir(mode=0o755, parents=True)
-    for path in sorted(TOP.glob("devices/*/modem.json")):
-        copy(path, lib/path.relative_to(TOP))
-    binaries = TOP/"out/target/release"
-    copy(binaries/"cellulard", lib/"cellulard", 0o755)
-    for name in ("out/voice/libvo-amrwbenc.so.0", "out/voice/libd211ims.so",
-                 "out/voice/d211-ims-media", "out/ike/charon", "out/ike/lib/libcharon.so.0",
-                 "out/ike/lib/libsimaka.so.0", "out/ike/lib/libstrongswan.so.0"):
-        copy(TOP/name, lib/name, 0o755)
-    licenses = dest/"usr/share/licenses/cellular"
-    for name in ("LICENSE", "LICENSE.ike", "LICENSE.phone", "out/voice/COPYING",
-                 "out/voice/COPYING.amrwb", "out/voice/NOTICE.amrwb", "out/voice/imsd.commit",
-                 "out/ike/COPYING", "packaging/sources.sha256",
-                 "packaging/voice.sha256"):
-        copy(TOP/name, licenses/name)
-    copy(binaries/"cellular", dest/"usr/bin/cellular", 0o755)
-    unit = "cellular.service"
-    copy(TOP/"packaging"/unit, dest/"usr/lib/systemd/system"/unit)
-    files = sorted(p for p in lib.rglob("*") if p.is_file())
-    manifest = lib/"SHA256SUMS"
-    manifest.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(lib)}\n"
-                                for p in files))
-    manifest.chmod(0o644)
-    print(f"Staged {len(files)} provider files. No service was started.")
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: tools/stage PACKAGE_ROOT")
-    stage(Path(sys.argv[1]))
+#!/usr/bin/env bash
+# Install a prebuilt provider into an image staging tree, without enabling it.
+set -euo pipefail
+test "$#" = 1 || { echo 'Usage: tools/stage PACKAGE_ROOT' >&2; exit 2; }
+exe=$(dirname "$0")/../out/target/release/cellular-dev
+[[ -x $exe ]] || { echo 'Build the provider first with tools/build.' >&2; exit 1; }
+exec "$exe" stage "$1"

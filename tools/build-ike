@@ -17,7 +17,7 @@ timeout -k 5 10 gpgv --homedir "$target/keys" --status-fd 1 --keyring "$target/r
 grep -F -q "VALIDSIG $key " verified
 timeout -k 5 20 tar -xjf "$inputs/$file"
 cd strongswan-6.2.0
-timeout -k 5 10 python3 -IBS "$script/adapt-ike.py"
+timeout -k 5 10 "$script/../out/target/release/cellular-dev" adapt-ike .
 export CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fno-omit-frame-pointer"
 export LDFLAGS="-Wl,-z,relro,-z,now"
 timeout -k 5 95 ./configure --prefix=/opt/d211-ims/ike --sysconfdir=/run/cellular/ims/ike/etc \

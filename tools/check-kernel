@@ -1,82 +1,9 @@
-#!/usr/bin/env python3
-"""Check the archived kernel changes. An optional checkout enables a full replay."""
-import argparse
-from hashlib import sha256
-import json
-import os
-from pathlib import Path
-import re
-import subprocess
-import tempfile
-
-ROOT = Path(__file__).resolve().parent.parent / "kernel"
-
-
-def check(condition, message):
-    if not condition:
-        raise SystemExit(message)
-
-
-def git(directory, *args, env=None):
-    run = subprocess.run(["git", "-C", str(directory), *args], env=env,
-                         stdout=subprocess.PIPE, text=True, timeout=90, check=True)
-    return run.stdout.strip()
-
-
-def verify_series(root):
-    series = json.loads((root / "series.json").read_bytes())
-    folder = root / "patches"
-    patches = series["patches"]
-    check(patches and [p["file"] for p in patches] == sorted(p.name for p in folder.iterdir()),
-          "Patch directory and series disagree")
-    check(patches[-1]["commit"] == series["revision"], "Unexpected final commit")
-    for key in ("base", "revision", "tree"):
-        check(re.fullmatch("[0-9a-f]{40}", series[key]), "Invalid kernel reference")
-    paths = []
-    seen = set()
-    for number, entry in enumerate(patches, start=1):
-        name, commit = entry["file"], entry["commit"]
-        check(re.fullmatch(f"{number:04d}-[a-z0-9-]+[.]patch", name), "Invalid patch order")
-        check(re.fullmatch("[0-9a-f]{40}", commit) and commit not in seen, "Invalid commit")
-        seen.add(commit)
-        file = folder / name
-        check(file.is_file() and not file.is_symlink(), f"Expected a regular file for {name}")
-        content = file.read_bytes()
-        check(sha256(content).hexdigest() == entry["sha256"], f"Checksum mismatch for {name}")
-        mail, separator, diff = content.partition(b"\ndiff --git ")
-        check(mail.startswith(f"From {commit} ".encode()) and separator and diff,
-              f"Unexpected format for {name}")
-        check(b"\nSigned-off-by: " in mail and b"\nAssisted-by: LLM" in mail,
-              f"Missing trailers in {name}")
-        paths.append(file)
-    return series, paths
-
-
-def replay(repo, series, paths):
-    # Only the objects from the reference repository are used. No operation
-    # may change its index, worktree, refs or object database.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
-    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects", env=env)
-    with tempfile.TemporaryDirectory(prefix="cellular-kernel-") as scratch:
-        work = Path(scratch)
-        git(work, "init", "-q", "--bare", env=env)
-        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects
-        env["GIT_INDEX_FILE"] = str(work / "scratch.index")
-        git(work, "read-tree", series["base"], env=env)
-        for path in paths:
-            git(work, "apply", "--cached", "--whitespace=error-all", str(path), env=env)
-        tree = git(work, "write-tree", "--missing-ok", env=env)
-        check(tree == series["tree"], f"Kernel tree mismatch ({tree})")
-        print(f"Replayed tree {tree}")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("linux", nargs="?", type=Path,
-                        help="Linux Git checkout containing the pinned base and affected files")
-    args = parser.parse_args()
-    series, paths = verify_series(ROOT)
-    print(f"Verified {len(paths)} kernel patches through {series['revision'][:12]}")
-    if args.linux:
-        replay(args.linux.resolve(), series, paths)
+#!/usr/bin/env bash
+# Check the archived kernel changes. An optional checkout enables a full replay.
+set -euo pipefail
+test "$#" -le 1 || { echo 'Usage: tools/check-kernel [LINUX_REPO]' >&2; exit 2; }
+repo=()
+[[ $# == 0 ]] || repo=("$(realpath "$1")")
+cd "$(dirname "$0")/.."
+exec cargo run --quiet --frozen --release --target-dir out/target --bin cellular-dev -- \
+  check-kernel "${repo[@]}"

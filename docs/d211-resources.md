@@ -76,19 +76,22 @@ Start with a disposable Linux installation on a supported test phone.
 Keep the display on, Wi-Fi down, the same brightness (2047 of 2047 here)
 and the same USB connection. Check the foreground session before starting.
 Use a trusted SSH alias that routes exclusively over the USB cable. The
-[collector](../tools/measure-resources) runs from stdin without installing files.
-This optional historical benchmark requires a test image with Python 3.
-The cellular package does not install or invoke the collector.
+[collector](../native/src/dev/measure.rs) is part of `cellular-dev`, which `tools/build`
+creates on an aarch64 host. The cellular package does not install or invoke it.
+The figures above came from an earlier Python version of the same collector.
+The `sampler` figure describes that version.
 
 ```sh
 set -o pipefail
-timeout -k 3 85 ssh -T iphone 'timeout -k 3 72 python3 -IBS - idle 60 5' \
-  < tools/measure-resources > idle.jsonl
-timeout -k 3 52 ssh -T iphone 'timeout -k 3 42 python3 -IBS - usb 30 5' \
-  < tools/measure-resources 2> usb.jsonl | wc -c
+scp out/target/release/cellular-dev iphone:/tmp/
+timeout -k 3 85 ssh -T iphone 'timeout -k 3 72 /tmp/cellular-dev measure idle 60 5' \
+  > idle.jsonl
+timeout -k 3 52 ssh -T iphone 'timeout -k 3 42 /tmp/cellular-dev measure usb 30 5' \
+  2> usb.jsonl | wc -c
+ssh -T iphone 'rm /tmp/cellular-dev'
 ```
 
-The first command records 13 observations over 60 seconds. The second
+The `idle` command records 13 observations over 60 seconds. The `usb` command
 writes 31,457,280 zero bytes through the existing SSH session at 1 MiB/s
 and records seven observations over 30 seconds. It exercises SSH and USB
 without contacting a carrier. Verify the byte count, stable display state,
