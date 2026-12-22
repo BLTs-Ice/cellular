@@ -249,3 +249,28 @@ fn a_session_the_modem_does_not_bind_is_replaced() -> Result<()> {
     assert_eq!(rig.modem.phone().linked.as_ref().unwrap()["cid"], 0);
     Ok(())
 }
+
+#[test]
+fn a_port_that_returns_is_used_at_once() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.unplug();
+    rig.until(2., |s| s.state["modem"] == false)?;
+    rig.modem.plug()?;
+    let took = rig.until(20., |s| s.state["registered"] == true)?;
+    eprintln!("registered after the port returned: {took:.1} s");
+    assert!(took < 1.5, "{took:.1} s");
+    assert!(rig.modem.phone().helpers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_port_that_fails_right_away_is_not_opened_in_a_loop() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.modem.cell().asked.clear();
+    rig.modem.phone().hangs_up = true;
+    rig.run(30.)?;
+    let opened = rig.modem.phone().opened;
+    assert!((5..=11).contains(&opened), "{opened}");
+    Ok(())
+}

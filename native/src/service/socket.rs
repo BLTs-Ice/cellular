@@ -278,8 +278,8 @@ impl Service {
             &fds,
             if self.port.as_ref().is_some_and(Port::buffered) {
                 0.
-            } else if self.start.running() || self.start.doubtful() {
-                idle.min(0.5)
+            } else if self.start.urgent() {
+                idle.min(0.3)
             } else {
                 idle
             },

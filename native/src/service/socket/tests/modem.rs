@@ -213,6 +213,9 @@ pub(super) struct Phone {
     pub revive: bool,
     /// The driver does not open the port of a silent modem and removes it.
     pub tells: bool,
+    /// Every opened port is lost at the first use.
+    pub hangs_up: bool,
+    pub opened: u32,
 }
 
 #[derive(Clone)]
@@ -351,7 +354,13 @@ impl Host for Modem {
             self.unplug();
             return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
         }
-        let line = self.phone().line.as_ref().context("no port")?.try_clone()?;
+        let mut phone = self.phone();
+        phone.opened += 1;
+        if phone.hangs_up {
+            let (line, _) = UnixStream::pair()?;
+            return Ok(File::from(OwnedFd::from(line)));
+        }
+        let line = phone.line.as_ref().context("no port")?.try_clone()?;
         Ok(File::from(OwnedFd::from(line)))
     }
     // A socket has no change time. The device node of a port has one.

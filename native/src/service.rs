@@ -271,11 +271,14 @@ impl Service {
         self.resume_reports();
         // Nobody would handle the event the modem wakes the phone for.
         self.power.wake(&self.board.wake_file(), false);
+        // A reloaded driver has the next port ready within a moment. One
+        // that never worked gets more time.
+        self.retry = now() + if self.radio.complete { 0.3 } else { 3. };
+        self.start.gone = now();
         self.port = None;
         self.data.stop_owner = false;
         self.radio = RadioState::default();
         self.health.reset();
-        self.retry = now() + 3.;
         update(
             &mut self.state,
             json!({"modem":false,"registered":false,"data":false,"reachable":null,
@@ -295,11 +298,11 @@ impl Service {
         {
             return Ok(());
         }
+        if self.port.is_none() && (!self.host.present(&self.board, RPC) || self.host.busy()) {
+            return Ok(());
+        }
         self.retry = now() + 3.;
         if self.port.is_none() {
-            if !self.host.present(&self.board, RPC) || self.host.busy() {
-                return Ok(());
-            }
             let port = self.open_port()?;
             let generation = self.host.generation(&port)?;
             if self.data.generation != generation {

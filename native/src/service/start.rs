@@ -13,6 +13,8 @@ const MISSES: u8 = 3;
 const SILENCE: f64 = 10.;
 /// Ask again after this long.
 const PING: f64 = 3.;
+/// A port that is gone may come back by itself within this time.
+const RETURN: f64 = 3.;
 /// The longest that one start keeps the phone awake.
 const AWAKE: f64 = 120.;
 /// Pause between two starts. It doubles up to the second value, and
@@ -31,8 +33,10 @@ pub(super) struct Start {
     helper: Option<Child>,
     restarting: bool,
     began: f64,
-    /// The service had a port. It does not go away by itself.
+    /// The service had a port, and when it was gone. It does not go away
+    /// by itself.
     seen: bool,
+    pub(super) gone: f64,
     heard: u64,
     misses: u8,
     since: f64,
@@ -56,6 +60,7 @@ impl Start {
             restarting: false,
             began: 0.,
             seen: false,
+            gone: 0.,
             heard: 0,
             misses: 0,
             since: 0.,
@@ -113,6 +118,10 @@ impl Start {
     }
     pub(super) fn doubtful(&self) -> bool {
         self.misses > 0
+    }
+    /// The next step is due before anything happens on a socket.
+    pub(super) fn urgent(&self) -> bool {
+        self.running() || self.doubtful() || (self.seen && now() - self.gone < 10.)
     }
     /// Asleep, the phone could neither find out nor bring the modem back.
     pub(super) fn awake(&self) -> bool {
@@ -224,7 +233,8 @@ impl Service {
             return Ok(());
         }
         let rom = self.host.present(&self.board, cellular::board::ROM);
-        if gone && !rom && self.start.seen && !self.start.silent && now() < self.retry {
+        if gone && !rom && self.start.seen && !self.start.silent && now() - self.start.gone < RETURN
+        {
             // Someone may just be loading another driver.
             return Ok(());
         }
