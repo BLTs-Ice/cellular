@@ -41,10 +41,12 @@ service restart, so that it can resume the modem's data session, but not a reboo
 
 ## Local device inputs
 
-At a cold boot the service waits for a saved mobile data preference or an
-explicit `cellular data on` before starting a modem that is still in ROM.
-Turning data on can incur carrier charges. A running service alone does
-not guarantee network registration, calls or SMS.
+At a cold boot the service starts the modem, whatever is chosen for mobile
+data. Calls and messages depend on it. Enabling the unit is therefore the
+decision that makes the SIM available to the carrier. Mobile data stays off
+until it was turned on, which can incur carrier charges. The modem takes
+most of a minute to start. A running service alone does not guarantee
+network registration, calls or SMS.
 
 The provider expects a previously provisioned device. Use only authorized
 inputs from that specific phone. Never commit or distribute them. The

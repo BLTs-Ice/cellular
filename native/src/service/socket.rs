@@ -215,13 +215,11 @@ impl Service {
                 format!("error: {}\n", describe(&e))
             }
         };
-        self.busy(
-            if self.preparing.is_some() && self.state["data_wanted"] == true {
-                "preparing"
-            } else {
-                ""
-            },
-        )?;
+        self.busy(if self.preparing.is_some() {
+            "preparing"
+        } else {
+            ""
+        })?;
         stream.write_all(reply.as_bytes())?;
         Ok(())
     }
@@ -316,6 +314,7 @@ mod tests {
     mod pin;
     mod rat;
     mod recovery;
+    mod start;
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::Shutdown;

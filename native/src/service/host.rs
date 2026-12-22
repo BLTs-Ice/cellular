@@ -35,7 +35,12 @@ pub(super) trait Host {
     }
     /// Run this program again in one of its own modes.
     fn helper(&self, mode: &str, seconds: u32) -> std::io::Result<Child> {
-        command(&["/usr/lib/cellular/cellulard", mode], seconds).spawn()
+        let mut cmd = command(&["/usr/lib/cellular/cellulard", mode], seconds);
+        if mode == "--prepare" {
+            // Its steps and its reason to give up belong in the journal.
+            cmd.stderr(std::process::Stdio::inherit());
+        }
+        cmd.spawn()
     }
 }
 

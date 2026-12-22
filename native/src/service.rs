@@ -296,9 +296,8 @@ impl Service {
                 self.boot_delay
             )
         } else {
+            // Whatever is chosen for data, calls and messages need the modem.
             if self.port.is_some()
-                || self.adopt
-                || self.state["data_wanted"] != true
                 || now() < self.boot_retry
                 || self.host.present(&self.board, RPC)
                 || !self.host.known(&self.board)
@@ -309,7 +308,14 @@ impl Service {
             match self.host.helper("--prepare", 420) {
                 Ok(child) => {
                     self.preparing = Some(child);
-                    self.message("error", notice!(""));
+                    // Announced a while ago, and happening now. Any other
+                    // reason stays visible until the modem is back.
+                    if self.state["error_code"]
+                        .as_str()
+                        .is_some_and(|code| code.starts_with("prepare_"))
+                    {
+                        self.message("error", notice!(""));
+                    }
                     return self.busy("preparing");
                 }
                 Err(_) => notice!("prepare_error_retry", self.boot_delay),
@@ -317,9 +323,7 @@ impl Service {
         };
         self.boot_retry = now() + f64::from(self.boot_delay);
         self.boot_delay = (self.boot_delay * 2).min(1800);
-        if self.state["data_wanted"] == true {
-            self.message("error", failure);
-        }
+        self.message("error", failure);
         self.busy("")
     }
     /// Open the port and set it up. A step that fails is repeated on the

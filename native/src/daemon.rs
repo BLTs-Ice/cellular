@@ -76,10 +76,15 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            if std::env::args_os().nth(1).is_some_and(|s| s == "--check") {
-                eprintln!("Provider verification failed: {e}");
-            } else {
-                eprintln!("Cellular service unavailable");
+            match std::env::args_os()
+                .nth(1)
+                .as_deref()
+                .and_then(|s| s.to_str())
+            {
+                Some("--check") => eprintln!("Provider verification failed: {e}"),
+                // Only fixed texts and system errors. No modem data.
+                Some("--prepare") => eprintln!("cellular: modem not prepared: {e}"),
+                _ => eprintln!("Cellular service unavailable"),
             }
             ExitCode::FAILURE
         }

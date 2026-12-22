@@ -36,6 +36,11 @@ pub fn ticket() -> Result<Vec<u8>> {
     Ok(manifest)
 }
 
+/// Shows in the journal where a slow start spends its time.
+fn step(began: f64, what: &str) {
+    eprintln!("cellular: {what} after {:.1} s", now() - began);
+}
+
 fn until(end: f64, mut condition: impl FnMut() -> Result<bool>) -> Result<()> {
     while !condition()? {
         ensure!(now() < end, "modem readiness timeout");
@@ -44,7 +49,7 @@ fn until(end: f64, mut condition: impl FnMut() -> Result<bool>) -> Result<()> {
     Ok(())
 }
 
-fn ready(port: &mut impl Radio) -> Result<()> {
+pub fn ready(port: &mut impl Radio, ticket: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
     ensure!(
         port.ask((1, 269), vec![])?.require(1)? == 4,
         "modem not ready"
@@ -66,27 +71,20 @@ fn ready(port: &mut impl Radio) -> Result<()> {
     port.request((63, 264), vec![tv(1, manifest, 0)], 10.0)?
         .require(1)?;
     settings(port, true);
-    let mut reg = port.ask((7, 283), vec![int(1, 0)])?;
+    let reg = port.ask((7, 283), vec![int(1, 0)])?;
     if reg.require(6)? == 3 {
         ensure!(
             port.ask((7, 280), ints(&[(1, 0), (3, 0)]))?.require(3)? == 0,
             "automatic attach refused"
         );
     }
-    let end = now() + 55.0;
-    while reg.require(6)? != 0 {
-        ensure!(
-            matches!(reg.require(6)?, 3 | 10) && now() < end,
-            "registration failed"
-        );
-        nap(1.0);
-        reg = port.ask((7, 283), vec![int(1, 0)])?;
-    }
-    ensure!(reg.require(13)? == 0, "home network required");
+    // The modem goes on by itself. The owner follows the registration and
+    // is already of use without one, for Wi-Fi Calling or the SIM.
     Ok(())
 }
 
 pub fn prepare(board: &Board) -> Result<()> {
+    let began = now();
     let lock = OpenOptions::new().append(true).create(true).open(LOCK)?;
     lock.try_lock()?;
     ensure!(
@@ -112,11 +110,14 @@ pub fn prepare(board: &Board) -> Result<()> {
             unlink(record)?;
         }
         firmware::boot(board)?;
+        step(began, "firmware sent");
     }
     let end = now() + 145.0;
     until(end, || Ok(board.present(RPC)))?;
+    step(began, "modem port present");
     let mut port = Port::new(board.open(RPC)?)?;
     until(end, || Ok(port.ask((1, 269), vec![])?.require(1)? == 4))?;
+    step(began, "modem firmware ready");
     until(end, || {
         let sim = port.request((11, 258), vec![int(1, 0)], 12.0)?;
         // Release ownership to the interactive service while the card
@@ -124,5 +125,8 @@ pub fn prepare(board: &Board) -> Result<()> {
         let lock = Status::decode(&sim).lock;
         Ok(sim.require(3)? == 5 || lock.user_action() || lock == Lock::Absent)
     })?;
-    ready(&mut port)
+    step(began, "SIM read");
+    ready(&mut port, ticket)?;
+    step(began, "modem prepared");
+    Ok(())
 }
