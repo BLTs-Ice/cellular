@@ -307,7 +307,7 @@ impl Service {
             return Ok(());
         }
         if self.port.is_none() {
-            ensure!(self.board.detect().is_some(), notice!("no_modem"));
+            ensure!(self.host.known(&self.board), notice!("no_modem"));
             ensure!(!self.host.busy(), notice!("busy_elsewhere"));
             if self.host.present(&self.board, RPC) {
                 self.retry = 0.;

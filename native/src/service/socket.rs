@@ -82,7 +82,7 @@ impl Service {
             bail!(notice!("sim_not_ready"));
         }
         if on && self.port.is_none() {
-            ensure!(self.board.detect().is_some(), notice!("no_modem"));
+            ensure!(self.host.known(&self.board), notice!("no_modem"));
         }
         if on && self.state["data_wanted"] == true {
             return Ok(());

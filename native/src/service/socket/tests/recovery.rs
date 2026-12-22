@@ -74,3 +74,20 @@ fn clients_learn_that_a_lost_port_ended_the_call() -> Result<()> {
     assert_eq!(rig.s.state["error_code"], "modem_lost");
     Ok(())
 }
+
+#[test]
+fn a_modem_back_in_its_boot_rom_is_started_again() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
+    rig.modem.reset();
+    // Starting it is a helper's work. Nothing left from before may block it.
+    let modem = rig.modem.clone();
+    rig.until(6., |_| !modem.phone().helpers.is_empty())?;
+    assert_eq!(modem.phone().helpers, ["--prepare"]);
+    // The start went well and the port is there again.
+    modem.plug()?;
+    rig.until(20., |s| s.state["data"] == true)?;
+    assert_eq!(rig.s.state["error"], "");
+    Ok(())
+}

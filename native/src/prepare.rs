@@ -19,7 +19,7 @@ use std::{
 
 pub const LOCK: &str = "/run/cellular/start.lock";
 pub const PDP: &str = "/run/cellular/pdp.json";
-pub const PENDING: &str = "/run/cellular/pdp-reconnect.json";
+const STOP: &str = "/run/cellular/pdp-stop.json";
 
 pub fn busy() -> bool {
     match File::open(LOCK) {
@@ -99,16 +99,18 @@ pub fn prepare(board: &Board) -> Result<()> {
         until(now() + 10.0, || Ok(driver.exists()))?;
     }
     ensure!(board.bound(), "unexpected PCI driver");
-    ensure!(!Path::new(PENDING).exists(), "stale packet session");
     if board.present(RPC) {
         return Ok(());
     }
-    ensure!(!Path::new(PDP).exists(), "stale packet session");
     until(
         now() + 10.0,
         || Ok(board.present(ROM) || board.present(RPC)),
     )?;
     if !board.present(RPC) {
+        // A modem in its boot ROM has forgotten every session.
+        for record in [PDP, STOP] {
+            unlink(record)?;
+        }
         firmware::boot(board)?;
     }
     let end = now() + 145.0;

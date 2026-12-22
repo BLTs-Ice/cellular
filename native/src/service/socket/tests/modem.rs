@@ -23,6 +23,10 @@ pub(super) struct Cell {
     pub reject: BTreeSet<Key>,
     /// Never report these sessions as active.
     pub unreachable: bool,
+    /// The home network accepts IPv4 sessions only.
+    pub ipv4_only: bool,
+    /// An occupied APN already refuses the request for an IPv4 session.
+    pub strict: bool,
     pub registered: bool,
     pub rat: u32,
     pub sessions: BTreeMap<u32, String>,
@@ -131,9 +135,14 @@ impl Cell {
         let name = f.get(4).split(|&b| b == 0).next().unwrap();
         let apn = String::from_utf8(name.to_vec()).unwrap();
         let id = self.next;
+        let dual = f.num(5) == Some(3);
+        let taken = self.sessions.values().any(|v| *v == apn);
+        if taken && self.strict && !dual {
+            return vec![(answer, ints(&[(1, 0), (3, 1)]))];
+        }
         self.next += 1;
         let mut out = vec![(answer, ints(&[(1, 0), (3, 0), (5, id)]))];
-        if self.sessions.values().any(|v| *v == apn) {
+        if taken || (dual && self.ipv4_only && apn != "ims") {
             // An earlier session still holds this APN: the modem accepts
             // the request and then reports an empty activation.
             let mut refused = ints(&[(1, 0), (2, id), (4, 1), (17, u32::MAX)]);
@@ -211,6 +220,8 @@ impl Modem {
                 lose: BTreeSet::new(),
                 reject: BTreeSet::new(),
                 unreachable: false,
+                ipv4_only: false,
+                strict: false,
                 registered: true,
                 rat: 3,
                 sessions: BTreeMap::new(),
@@ -323,6 +334,9 @@ impl Host for Modem {
     // A socket has no change time. The device node of a port has one.
     fn generation(&self, _: &Port) -> Result<Value> {
         Ok(json!([1, 2, self.phone().since]))
+    }
+    fn known(&self, _: &Board) -> bool {
+        true
     }
     fn busy(&self) -> bool {
         self.phone().busy

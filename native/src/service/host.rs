@@ -5,6 +5,9 @@ use super::*;
 use crate::{apn::Apn, carrier::Plmn};
 
 pub(super) trait Host {
+    fn known(&self, board: &Board) -> bool {
+        board.detect().is_some()
+    }
     fn present(&self, board: &Board, port: &str) -> bool {
         board.present(port)
     }

@@ -299,14 +299,9 @@ impl Service {
             if self.port.is_some()
                 || self.adopt
                 || self.state["data_wanted"] != true
-                || self.data.closing()
-                || self.data.uncertain
-                || self.data.starting.is_some()
                 || now() < self.boot_retry
-                || Path::new(RPC).exists()
-                || Path::new(prepare::PDP).exists()
-                || Path::new(prepare::PENDING).exists()
-                || self.board.detect().is_none()
+                || self.host.present(&self.board, RPC)
+                || !self.host.known(&self.board)
                 || self.host.busy()
             {
                 return Ok(());
@@ -459,11 +454,6 @@ pub fn serve(board: Board, supported: bool) -> Result<()> {
         .append(true)
         .open(svc.run.join("owner.lock"))?;
     lock.try_lock()?;
-    // The runtime directory survives a restart. A session record cannot
-    // outlive the modem's run state, so drop one left by a reset modem.
-    if !svc.board.present(RPC) {
-        unlink(svc.run.join("pdp.json"))?;
-    }
     let path = svc.run.join("control.sock");
     unlink(&path)?;
     let server = socket::listen(&path, gid)?;
