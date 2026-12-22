@@ -64,10 +64,7 @@ impl Cell {
                     field(15, [8, 0x09, 0x10, 0x70, 0, 0, 0, 0, 0]),
                 ],
             )],
-            (11, 274) => vec![(
-                answer,
-                vec![int(3, 0), field(4, [4, 0, 0, 0, 0, 0, 0, 2])],
-            )],
+            (11, 274) => vec![(answer, vec![int(3, 0), field(4, [4, 0, 0, 0, 0, 0, 0, 2])])],
             (63, 263) => {
                 let mut table = vec![0; 8];
                 table[4] = 1;
@@ -193,6 +190,7 @@ pub(super) struct Phone {
     port: Option<&'static str>,
     line: Option<UnixStream>,
     far: Option<UnixStream>,
+    since: u64,
     pub linked: Option<Value>,
     pub helpers: Vec<String>,
     pub busy: bool,
@@ -238,6 +236,7 @@ impl Modem {
         phone.port = Some(RPC);
         phone.line = Some(line);
         phone.far = Some(far.try_clone()?);
+        phone.since = (wall_time() * 1e9) as u64;
         drop(phone);
         let cell = self.cell.clone();
         std::thread::spawn(move || serve(&cell, far));
@@ -262,7 +261,12 @@ impl Modem {
         cell.next = 0;
     }
     pub fn tell(&self, key: Key, fields: Vec<Field>) -> Result<()> {
-        let far = self.phone().far.as_ref().context("unplugged")?.try_clone()?;
+        let far = self
+            .phone()
+            .far
+            .as_ref()
+            .context("unplugged")?
+            .try_clone()?;
         Port::new(File::from(OwnedFd::from(far)))?.send(key, fields, Some(0))?;
         Ok(())
     }
@@ -315,6 +319,10 @@ impl Host for Modem {
     fn open(&self, _: &Board) -> Result<File> {
         let line = self.phone().line.as_ref().context("no port")?.try_clone()?;
         Ok(File::from(OwnedFd::from(line)))
+    }
+    // A socket has no change time. The device node of a port has one.
+    fn generation(&self, _: &Port) -> Result<Value> {
+        Ok(json!([1, 2, self.phone().since]))
     }
     fn busy(&self) -> bool {
         self.phone().busy

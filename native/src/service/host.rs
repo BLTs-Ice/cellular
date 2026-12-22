@@ -11,6 +11,10 @@ pub(super) trait Host {
     fn open(&self, board: &Board) -> Result<File> {
         board.open(RPC)
     }
+    /// Tells one port node from the next: a driver reload makes a new one.
+    fn generation(&self, port: &Port) -> Result<Value> {
+        packet::generation(&port.file)
+    }
     /// Another process is working on the modem.
     fn busy(&self) -> bool {
         prepare::busy()

@@ -187,10 +187,7 @@ impl Service {
             self.radio.ps_home && !self.radio.roaming,
             "home network required"
         );
-        let apn = self
-            .host
-            .apn(card.home)
-            .map_err(|_| notice!("data_apn"))?;
+        let apn = self.host.apn(card.home).map_err(|_| notice!("data_apn"))?;
         if self.data.uncertain || self.data.starting.is_some() {
             ensure!(
                 self.data.apn.as_ref() == Some(&apn),
@@ -337,9 +334,7 @@ impl Service {
             Some(v) => v,
             None => self.establish()?,
         };
-        self.host
-            .configure(&record)
-            .context(notice!("ip_failed"))?;
+        self.host.configure(&record).context(notice!("ip_failed"))?;
         self.data.connected = now();
         self.health.reset();
         self.state["data"] = json!(true);
@@ -348,7 +343,7 @@ impl Service {
         Ok(())
     }
     pub(super) fn retry_data(&mut self) -> Result<()> {
-        if self.port.is_none()
+        if !self.radio.complete
             || self.radio.sim.waiting
             || self.data.closing()
             || !self.radio.ps_home

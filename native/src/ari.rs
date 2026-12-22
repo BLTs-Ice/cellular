@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::HashSet,
     fs::File,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::fd::AsRawFd,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -211,6 +211,17 @@ impl std::fmt::Display for Rejected {
 }
 impl std::error::Error for Rejected {}
 
+/// The port is gone, or its byte stream cannot be followed any more. Only
+/// this is a reason to open it again. A late or refused answer is not.
+#[derive(Debug)]
+pub struct Lost;
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("modem port lost")
+    }
+}
+impl std::error::Error for Lost {}
+
 impl Port {
     pub fn new(file: File) -> Result<Self> {
         file.try_lock()?;
@@ -236,11 +247,11 @@ impl Port {
             }
         }
         let bytes = Zeroizing::new(packed?);
-        ensure!(
-            self.file.write(&bytes)? == bytes.len(),
-            "incomplete ARI request write"
-        );
-        Ok(trx)
+        match self.file.write(&bytes) {
+            Ok(n) if n == bytes.len() => Ok(trx),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(e.into()),
+            _ => bail!(Lost),
+        }
     }
     pub fn buffered(&self) -> bool {
         self.buffer.len() >= 12 && Frame::length(&self.buffer).is_ok_and(|n| n <= self.buffer.len())
@@ -249,16 +260,23 @@ impl Port {
     pub fn read(&mut self, deadline: f64) -> Result<Frame> {
         loop {
             if self.buffered() {
-                let n = Frame::length(&self.buffer)?;
-                let frame = Frame::unpack(&self.buffer[..n])?;
+                let n = Frame::length(&self.buffer).map_err(|_| Lost)?;
+                let frame = Frame::unpack(&self.buffer[..n]);
                 self.buffer.drain(..n);
-                return Ok(frame);
+                match frame {
+                    Ok(frame) => return Ok(frame),
+                    // The next message still starts where this one ends.
+                    Err(_) => eprintln!("cellular: skipped a malformed modem message"),
+                }
+                continue;
             }
             wait(self.file.as_raw_fd(), deadline)?;
             let mut data = [0; 65536];
-            let n = self.file.read(&mut data)?;
-            ensure!(n != 0, "ARI channel disconnected");
-            self.buffer.extend_from_slice(&data[..n]);
+            match self.file.read(&mut data) {
+                Ok(n) if n > 0 => self.buffer.extend_from_slice(&data[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                _ => bail!(Lost),
+            }
         }
     }
 }
@@ -367,6 +385,34 @@ mod tests {
         });
         assert_eq!(port.ask((1, 269), vec![])?.require(1)?, 4);
         peer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_broken_stream_or_a_closed_port_is_lost() -> Result<()> {
+        let (a, mut b) = UnixStream::pair()?;
+        let mut port = Port::new(File::from(OwnedFd::from(a)))?;
+        let late = port.read(now() + 0.05).unwrap_err();
+        assert!(crate::sys::timed_out(&late) && !late.is::<Lost>());
+        // One bad message does not hide the next one.
+        let good = Frame {
+            key: (2, 775),
+            seq: 1,
+            trx: 0,
+            fields: vec![field(2, [3])],
+        };
+        let mut bad = good.pack()?;
+        bad[14] = 0xfc;
+        b.write_all(&bad)?;
+        b.write_all(&good.pack()?)?;
+        assert_eq!(port.read(now() + 1.)?, good);
+        b.write_all(b"not a modem message")?;
+        assert!(port.read(now() + 1.).unwrap_err().is::<Lost>());
+        let (a, b) = UnixStream::pair()?;
+        let mut port = Port::new(File::from(OwnedFd::from(a)))?;
+        drop(b);
+        assert!(port.read(now() + 1.).unwrap_err().is::<Lost>());
+        assert!(port.ask((1, 269), vec![]).unwrap_err().is::<Lost>());
         Ok(())
     }
 }

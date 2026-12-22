@@ -52,9 +52,6 @@ fn rat_limit(umts: bool, lte: bool) -> &'static str {
         _ => "custom",
     }
 }
-fn generation_of(port: &Port) -> Result<Value> {
-    packet::generation(&port.file)
-}
 fn update(v: &mut Value, patch: Value) {
     if let Value::Object(fields) = patch {
         v.as_object_mut().expect("status object").extend(fields);
@@ -65,6 +62,9 @@ fn update(v: &mut Value, patch: Value) {
 struct RadioState {
     sim: sim::Card,
     contacts: contacts::Session,
+    /// The port is set up. Until then attach() goes on where it stopped.
+    complete: bool,
+    unlocked: bool,
     activation: Option<u8>,
     loaded: Option<bool>,
     probed: bool,
@@ -237,6 +237,30 @@ impl Service {
         self.save_prefs()?;
         self.publish()
     }
+    /// The modem can no longer report how its calls end. An IMS call has
+    /// its own worker, which decides about it.
+    fn drop_calls(&mut self) {
+        let modem = |id: &u16| *id <= u16::from(u8::MAX);
+        while let Some(id) = self.calls.keys().copied().find(modem) {
+            let call = self.calls.remove(&id).expect("listed");
+            self.call_state();
+            self.emit(
+                &json!({"event":"call","id":call["id"],"direction":call["direction"],
+                "state":"ended","number":call["number"],"cause":null}),
+            );
+        }
+        self.call_state();
+    }
+    /// Work on the port failed. Only a lost port needs a new one. Anything
+    /// else is repeated with the next poll and must not end a call.
+    fn fault(&mut self, err: &anyhow::Error) {
+        if err.is::<Lost>() {
+            self.detach();
+            self.message("error", notice!("modem_lost"));
+        } else {
+            eprintln!("cellular: {}", describe(err));
+        }
+    }
     fn detach(&mut self) {
         self.resume_reports();
         // Nobody would handle the event the modem wakes the phone for.
@@ -246,13 +270,13 @@ impl Service {
         self.radio = RadioState::default();
         self.health.reset();
         self.retry = now() + 3.;
-        self.calls.clear();
         update(
             &mut self.state,
             json!({"modem":false,"registered":false,"data":false,"reachable":null,
-            "bars":0,"signal":0,"rat":"","call":"idle","call_id":null,
+            "bars":0,"signal":0,"rat":"",
             "gsm_active":null,"lte_active":null,"umts_active":null,"max_active":null}),
         );
+        self.drop_calls();
     }
     fn cold_start(&mut self) -> Result<()> {
         let failure = if let Some(child) = &mut self.preparing {
@@ -303,40 +327,50 @@ impl Service {
         }
         self.busy("")
     }
+    /// Open the port and set it up. A step that fails is repeated on the
+    /// same port, because an indication may already have arrived on it.
     fn attach(&mut self) -> Result<()> {
-        if self.port.is_some() || self.preparing.is_some() || now() < self.retry {
+        if self.radio.complete
+            || self.radio.sim.waiting
+            || self.preparing.is_some()
+            || now() < self.retry
+        {
             return Ok(());
         }
         self.retry = now() + 3.;
-        if !self.host.present(&self.board, RPC) || self.host.busy() {
-            return Ok(());
+        if self.port.is_none() {
+            if !self.host.present(&self.board, RPC) || self.host.busy() {
+                return Ok(());
+            }
+            let port = Port::new(self.host.open(&self.board)?)?;
+            let generation = self.host.generation(&port)?;
+            if self.data.generation != generation {
+                self.data = Session::new(generation, self.data.book.clone())?;
+            }
+            self.port = Some(port);
+            self.radio = RadioState::default();
         }
-        let port = Port::new(self.host.open(&self.board)?)?;
-        let generation = generation_of(&port)?;
-        if self.data.generation != generation {
-            self.data = Session::new(generation, self.data.book.clone())?;
+        if self.state["modem"] != true {
+            ensure!(
+                self.ask((1, 269), vec![])?.require(1)? == 4,
+                notice!("modem_not_ready")
+            );
+            self.ask((1, 18), subscription(INDICATIONS))?;
+            self.state["modem"] = json!(true);
+            self.radio.sim.dirty = true;
+            if !self
+                .probe_sim()
+                .is_ok_and(|s| s.lock == crate::sim_pin::Lock::Ready)
+            {
+                self.radio.sim.waiting = true;
+                self.radio.poll = now() + 2.;
+                return Ok(());
+            }
         }
-        self.port = Some(port);
-        self.radio = RadioState::default();
-        ensure!(
-            self.ask((1, 269), vec![])?.require(1)? == 4,
-            notice!("modem_not_ready")
-        );
-        self.ask((1, 18), subscription(INDICATIONS))?;
-        self.state["modem"] = json!(true);
-        self.radio.sim.dirty = true;
-        if !self
-            .probe_sim()
-            .is_ok_and(|s| s.lock == crate::sim_pin::Lock::Ready)
-        {
-            self.radio.sim.waiting = true;
-            self.radio.poll = now() + 2.;
-            return Ok(());
-        }
-        self.finish_attach(false)
+        self.finish_attach()
     }
 
-    fn finish_attach(&mut self, after_unlock: bool) -> Result<()> {
+    fn finish_attach(&mut self) -> Result<()> {
         let activation = self.activate().unwrap_or("error");
         self.state["activation"] = json!(activation);
         if !matches!(activation, "no-ticket" | "invalid-ticket") {
@@ -368,7 +402,7 @@ impl Service {
         } else if id.is_some() && self.state["data_wanted"] != true && !self.adopt {
             self.data_off(Stop::User)?;
         }
-        if after_unlock && activation == "active" {
+        if self.radio.unlocked && activation == "active" {
             // Cold preparation yielded the port before network attachment.
             // Register using the existing preferences. Do not enable data.
             let reg = self.ask((7, 283), vec![int(1, 0)])?;
@@ -379,6 +413,8 @@ impl Service {
                 );
             }
         }
+        // The polls repeat what is left to do.
+        self.radio.complete = true;
         self.refresh()?;
         if let Err(e) = self.apply_rat() {
             if e.is::<Rejected>() || e.is::<Notice>() {

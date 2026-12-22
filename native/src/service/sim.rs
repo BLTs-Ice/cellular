@@ -121,8 +121,8 @@ impl Service {
                     return Ok(());
                 }
                 self.radio.sim.waiting = false;
-                self.finish_attach(true)?;
-                return Ok(());
+                self.radio.unlocked = true;
+                return self.finish_attach();
             }
         }
         self.refresh()

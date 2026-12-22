@@ -231,7 +231,7 @@ impl Service {
             if p.buffered() || ready.contains(&p.file.as_raw_fd()) {
                 self.until(0.3, |_| false)?;
             }
-            if now() >= self.radio.poll {
+            if now() >= self.radio.poll && self.state["modem"] == true {
                 self.poll_card()?;
             }
             if !self.radio.sim.waiting {
@@ -254,7 +254,9 @@ impl Service {
     /// Wait up to `idle` seconds for input, then do everything that is due.
     fn turn(&mut self, server: &UnixListener, idle: f64) -> Result<()> {
         if let Err(e) = self.attach() {
-            self.detach();
+            if e.is::<Lost>() {
+                self.detach();
+            }
             self.error(&e);
         }
         let mut fds = vec![server.as_raw_fd()];
@@ -280,8 +282,7 @@ impl Service {
             self.error(&e);
         }
         if let Err(e) = self.radio_events(&ready) {
-            self.detach();
-            self.error(&e);
+            self.fault(&e);
         }
         if ready.contains(&server.as_raw_fd()) {
             if let Ok((s, _)) = server.accept() {
