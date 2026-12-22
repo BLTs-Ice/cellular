@@ -30,6 +30,7 @@ use std::{
 mod contacts;
 mod data;
 mod health;
+mod host;
 pub(crate) mod ims;
 mod power;
 mod radio;
@@ -85,6 +86,7 @@ struct Subscriber {
 
 pub struct Service {
     board: Board,
+    host: Box<dyn host::Host>,
     run: PathBuf,
     storage: PathBuf,
     gid: u32,
@@ -140,6 +142,7 @@ impl Service {
         let ims = ims::Ims::new(supported, &storage, &mut state);
         Ok(Self {
             board,
+            host: Box::new(host::Phone),
             run,
             storage,
             gid,
@@ -258,7 +261,7 @@ impl Service {
             };
             self.preparing = None;
             self.retry = 0.;
-            if status.success() && self.board.present(RPC) {
+            if status.success() && self.host.present(&self.board, RPC) {
                 self.boot_delay = 60;
                 self.message("error", notice!(""));
                 return self.busy("");
@@ -280,11 +283,11 @@ impl Service {
                 || Path::new(prepare::PDP).exists()
                 || Path::new(prepare::PENDING).exists()
                 || self.board.detect().is_none()
-                || prepare::busy()
+                || self.host.busy()
             {
                 return Ok(());
             }
-            match command(&["/usr/lib/cellular/cellulard", "--prepare"], 420).spawn() {
+            match self.host.helper("--prepare", 420) {
                 Ok(child) => {
                     self.preparing = Some(child);
                     self.message("error", notice!(""));
@@ -305,10 +308,10 @@ impl Service {
             return Ok(());
         }
         self.retry = now() + 3.;
-        if !self.board.present(RPC) || prepare::busy() {
+        if !self.host.present(&self.board, RPC) || self.host.busy() {
             return Ok(());
         }
-        let port = Port::new(self.board.open(RPC)?)?;
+        let port = Port::new(self.host.open(&self.board)?)?;
         let generation = generation_of(&port)?;
         if self.data.generation != generation {
             self.data = Session::new(generation, self.data.book.clone())?;

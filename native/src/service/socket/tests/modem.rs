@@ -1,0 +1,409 @@
+//! A scripted modem on the far end of the RPC port, and a phone around it.
+//! It keeps what a real one keeps while the service or the driver restarts:
+//! its data sessions and its calls. All identities are synthetic.
+use super::*;
+use crate::{apn::Apn, carrier::Plmn, service::host::Host};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    os::fd::OwnedFd,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+pub(super) const INTERNET: &str = "data.example";
+
+/// What the modem knows and how it behaves.
+pub(super) struct Cell {
+    /// Powered, but it answers nothing, like after a lost sleep.
+    pub silent: bool,
+    /// Hold back the answers to this request.
+    pub late: Option<(Key, f64)>,
+    /// Do the work, but lose the answers to these requests.
+    pub lose: BTreeSet<Key>,
+    /// Reject these requests outright.
+    pub reject: BTreeSet<Key>,
+    /// Never report these sessions as active.
+    pub unreachable: bool,
+    pub registered: bool,
+    pub rat: u32,
+    pub sessions: BTreeMap<u32, String>,
+    pub next: u32,
+    pub calls: BTreeSet<u8>,
+    pub asked: Vec<Key>,
+}
+
+impl Cell {
+    pub fn count(&self, key: Key) -> usize {
+        self.asked.iter().filter(|&&k| k == key).count()
+    }
+    fn reply(&mut self, f: &Frame) -> Vec<(Key, Vec<Field>)> {
+        let answer = (f.key.0, f.key.1 + 256);
+        let ok = || int(1, 0);
+        match f.key {
+            // One-way requests.
+            (9, 258) | (4, 260) => vec![],
+            (1, 269) => vec![(answer, vec![int(1, 4)])],
+            (1, 18) => {
+                let mut ack = [0; 8];
+                ack[..4].copy_from_slice(&((1u32 << 26) | (18 << 15)).to_le_bytes());
+                vec![((1, 10), vec![field(1, ack)])]
+            }
+            (1, 271) => {
+                let mut mode = [0; 24];
+                mode[8] = 1;
+                vec![(answer, vec![field(1, mode)])]
+            }
+            (11, 258) => vec![(
+                answer,
+                vec![
+                    ok(),
+                    int(3, 5),
+                    int(4, 2),
+                    int(17, 3),
+                    int(19, 2),
+                    field(21, [3, 3, 10, 10]),
+                    field(15, [8, 0x09, 0x10, 0x70, 0, 0, 0, 0, 0]),
+                ],
+            )],
+            (11, 274) => vec![(
+                answer,
+                vec![int(3, 0), field(4, [4, 0, 0, 0, 0, 0, 0, 2])],
+            )],
+            (63, 263) => {
+                let mut table = vec![0; 8];
+                table[4] = 1;
+                vec![
+                    (answer, vec![int(1, 0)]),
+                    ((63, 775), vec![field(1, [0]), field(8, table)]),
+                ]
+            }
+            (7, 283) => vec![(answer, self.registration(6, 11, 13))],
+            (8, 259) => {
+                let modes = [1u32, 1, 1].map(u32::to_le_bytes).concat();
+                vec![(answer, vec![ok(), field(3, modes)])]
+            }
+            (8, 258) => vec![(answer, vec![ok(), int(3, 1)])],
+            (3, 258) => self.start(answer, f),
+            (3, 259) => {
+                let id = f.num(3).unwrap();
+                if self.sessions.remove(&id).is_none() {
+                    return vec![(answer, ints(&[(1, 0), (3, 1), (5, id)]))];
+                }
+                vec![
+                    (answer, ints(&[(1, 0), (3, 0), (5, id)])),
+                    ((3, 770), ints(&[(1, 0), (2, id)])),
+                ]
+            }
+            (3, 264) => vec![(answer, ints(&[(1, 0), (3, 0)]))],
+            (2, 257) => {
+                self.calls.insert(1);
+                vec![
+                    (answer, vec![ok(), int(4, 0), field(3, [1])]),
+                    ((2, 783), vec![field(2, [1]), int(3, 0)]),
+                ]
+            }
+            (2, 259) => vec![
+                (answer, vec![ok(), int(4, 0)]),
+                ((2, 772), vec![field(2, f.get(3).to_vec())]),
+            ],
+            (2, 258) => {
+                let id = f.get(4)[0];
+                if !self.calls.remove(&id) {
+                    return vec![(answer, ints(&[(1, 0), (5, 1), (6, 39)]))];
+                }
+                vec![
+                    (answer, vec![ok(), int(5, 0)]),
+                    ((2, 774), vec![field(2, [id]), int(3, 16)]),
+                ]
+            }
+            _ => vec![(answer, vec![ok()])],
+        }
+    }
+    pub fn registration(&self, ps: u16, plmn: u16, roaming: u16) -> Vec<Field> {
+        let mut network = 1u16.to_le_bytes().to_vec();
+        network.extend(7u16.to_le_bytes());
+        network.extend([0; 4]);
+        network.extend(self.rat.to_le_bytes());
+        vec![
+            int(1, 0),
+            int(ps, if self.registered { 0 } else { 10 }),
+            field(plmn, network),
+            int(roaming, 0),
+        ]
+    }
+    fn start(&mut self, answer: Key, f: &Frame) -> Vec<(Key, Vec<Field>)> {
+        let name = f.get(4).split(|&b| b == 0).next().unwrap();
+        let apn = String::from_utf8(name.to_vec()).unwrap();
+        let id = self.next;
+        self.next += 1;
+        let mut out = vec![(answer, ints(&[(1, 0), (3, 0), (5, id)]))];
+        if self.sessions.values().any(|v| *v == apn) {
+            // An earlier session still holds this APN: the modem accepts
+            // the request and then reports an empty activation.
+            let mut refused = ints(&[(1, 0), (2, id), (4, 1), (17, u32::MAX)]);
+            refused.extend([
+                field(5, [0; 24]),
+                field(6, [0; 101]),
+                field(16, [50, 0, 0, 0, 1, 0, 0, 0]),
+            ]);
+            self.sessions.insert(id, String::new());
+            out.push(((3, 769), refused));
+            return out;
+        }
+        self.sessions.insert(id, apn.clone());
+        if !self.unreachable {
+            out.push(((3, 769), active(id, &apn)));
+        }
+        out
+    }
+}
+
+/// The report of a session that carries traffic.
+pub(super) fn active(id: u32, apn: &str) -> Vec<Field> {
+    if apn == "ims" {
+        let record = |ip: &str| {
+            let mut data = 2u32.to_le_bytes().to_vec();
+            data.extend(ip.parse::<std::net::Ipv6Addr>().unwrap().octets());
+            data.extend([0; 4]);
+            data
+        };
+        let mut name = vec![0; 101];
+        name[..3].copy_from_slice(b"ims");
+        let mut pco = vec![0; 1152];
+        pco[232] = 1;
+        pco[236..260].copy_from_slice(&record("2001:db8::4"));
+        let mut fields = ints(&[(1, 0), (2, id), (3, u32::MAX), (4, 0), (15, 1), (21, 1)]);
+        fields.extend([field(5, record("fe80::7")), field(6, name), field(22, pco)]);
+        return fields;
+    }
+    let mut address = [0; 24];
+    address[0] = 1;
+    address[4..8].copy_from_slice(&[10, 0, 0, 1]);
+    vec![
+        int(1, 0),
+        int(2, id),
+        int(4, 0),
+        field(5, address),
+        field(6, format!("{apn}\0").into_bytes()),
+    ]
+}
+
+/// The phone around the modem, as far as the service can see it.
+#[derive(Default)]
+pub(super) struct Phone {
+    port: Option<&'static str>,
+    line: Option<UnixStream>,
+    far: Option<UnixStream>,
+    pub linked: Option<Value>,
+    pub helpers: Vec<String>,
+    pub busy: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Modem {
+    cell: Arc<Mutex<Cell>>,
+    phone: Arc<Mutex<Phone>>,
+}
+
+impl Modem {
+    pub fn new() -> Result<Self> {
+        let modem = Self {
+            cell: Arc::new(Mutex::new(Cell {
+                silent: false,
+                late: None,
+                lose: BTreeSet::new(),
+                reject: BTreeSet::new(),
+                unreachable: false,
+                registered: true,
+                rat: 3,
+                sessions: BTreeMap::new(),
+                next: 0,
+                calls: BTreeSet::new(),
+                asked: Vec::new(),
+            })),
+            phone: Arc::default(),
+        };
+        modem.plug()?;
+        Ok(modem)
+    }
+    pub fn cell(&self) -> MutexGuard<'_, Cell> {
+        self.cell.lock().unwrap()
+    }
+    pub fn phone(&self) -> MutexGuard<'_, Phone> {
+        self.phone.lock().unwrap()
+    }
+    /// The driver creates a new port. The modem itself is the same.
+    pub fn plug(&self) -> Result<()> {
+        let (line, far) = UnixStream::pair()?;
+        let mut phone = self.phone();
+        phone.port = Some(RPC);
+        phone.line = Some(line);
+        phone.far = Some(far.try_clone()?);
+        drop(phone);
+        let cell = self.cell.clone();
+        std::thread::spawn(move || serve(&cell, far));
+        Ok(())
+    }
+    /// The port goes away, as if the driver had been removed.
+    pub fn unplug(&self) {
+        let mut phone = self.phone();
+        phone.port = None;
+        if let Some(line) = phone.line.take() {
+            let _ = line.shutdown(Shutdown::Both);
+        }
+        phone.far = None;
+    }
+    /// The modem lost its power: only the boot ROM is left of it.
+    pub fn reset(&self) {
+        self.unplug();
+        self.phone().port = Some(cellular::board::ROM);
+        let mut cell = self.cell();
+        cell.sessions.clear();
+        cell.calls.clear();
+        cell.next = 0;
+    }
+    pub fn tell(&self, key: Key, fields: Vec<Field>) -> Result<()> {
+        let far = self.phone().far.as_ref().context("unplugged")?.try_clone()?;
+        Port::new(File::from(OwnedFd::from(far)))?.send(key, fields, Some(0))?;
+        Ok(())
+    }
+    pub fn ring(&self, id: u8) -> Result<()> {
+        self.cell().calls.insert(id);
+        self.tell(
+            (2, 775),
+            vec![field(2, [id]), field(4, b"+15550100000\0".to_vec())],
+        )
+    }
+}
+
+fn serve(cell: &Mutex<Cell>, far: UnixStream) {
+    let Ok(mut port) = Port::new(File::from(OwnedFd::from(far))) else {
+        return;
+    };
+    while let Ok(f) = port.read(now() + 600.) {
+        let mut state = cell.lock().unwrap();
+        state.asked.push(f.key);
+        if state.silent {
+            continue;
+        }
+        if state.reject.contains(&f.key) {
+            let _ = port.send((1, 15), vec![], Some(f.trx));
+            continue;
+        }
+        let answers = state.reply(&f);
+        let lost = state.lose.contains(&f.key);
+        let late = state.late.filter(|(key, _)| *key == f.key);
+        drop(state);
+        if let Some((_, delay)) = late {
+            nap(delay);
+        }
+        for (i, (key, fields)) in answers.into_iter().enumerate() {
+            if i == 0 && lost {
+                continue;
+            }
+            let trx = if i == 0 { f.trx } else { 0 };
+            if port.send(key, fields, Some(trx)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+impl Host for Modem {
+    fn present(&self, _: &Board, port: &str) -> bool {
+        self.phone().port == Some(port)
+    }
+    fn open(&self, _: &Board) -> Result<File> {
+        let line = self.phone().line.as_ref().context("no port")?.try_clone()?;
+        Ok(File::from(OwnedFd::from(line)))
+    }
+    fn busy(&self) -> bool {
+        self.phone().busy
+    }
+    fn apn(&self, _: Plmn) -> Result<Apn> {
+        Apn::parse(INTERNET)
+    }
+    fn configure(&self, record: &Value) -> Result<()> {
+        self.phone().linked = Some(record.clone());
+        Ok(())
+    }
+    fn clear(&self, _: &Board) {
+        self.phone().linked = None;
+    }
+    fn helper(&self, mode: &str, _: u32) -> std::io::Result<Child> {
+        self.phone().helpers.push(mode.to_owned());
+        std::process::Command::new("/usr/bin/true").spawn()
+    }
+}
+
+/// A running service with its socket, its files and the modem.
+pub(super) struct Rig {
+    pub s: Service,
+    pub modem: Modem,
+    pub server: UnixListener,
+    dir: TempDir,
+}
+
+impl Rig {
+    pub fn new() -> Result<Self> {
+        let modem = Modem::new()?;
+        let dir = tempdir()?;
+        for name in ["run", "state"] {
+            fs::create_dir(dir.path().join(name))?;
+        }
+        let server = UnixListener::bind(dir.path().join("control.sock"))?;
+        server.set_nonblocking(true)?;
+        Ok(Self {
+            s: service(dir.path(), &modem)?,
+            modem,
+            server,
+            dir,
+        })
+    }
+    /// A new instance of the service finds the files of the previous one.
+    pub fn restart(&mut self) -> Result<()> {
+        self.s = service(self.dir.path(), &self.modem)?;
+        Ok(())
+    }
+    pub fn turn(&mut self) -> Result<()> {
+        self.s.turn(&self.server, 0.05)
+    }
+    /// Run the event loop until `done`. Returns the time it took.
+    pub fn until(&mut self, seconds: f64, done: impl Fn(&Service) -> bool) -> Result<f64> {
+        let start = now();
+        while !done(&self.s) {
+            ensure!(
+                now() - start < seconds,
+                "not reached within {seconds} s: {}",
+                self.s.state
+            );
+            self.turn()?;
+        }
+        Ok(now() - start)
+    }
+    /// Run the event loop for a while.
+    pub fn run(&mut self, seconds: f64) -> Result<()> {
+        let end = now() + seconds;
+        while now() < end {
+            self.turn()?;
+        }
+        Ok(())
+    }
+    pub fn attached(&mut self) -> Result<()> {
+        self.until(10., |s| s.state["registered"] == true).map(drop)
+    }
+}
+
+fn service(dir: &Path, modem: &Modem) -> Result<Service> {
+    let state = dir.join("state");
+    let gid = state.metadata()?.gid();
+    let mut s = Service::new(
+        Board::system(dir.into()),
+        dir.join("run"),
+        state,
+        gid,
+        false,
+    )?;
+    s.host = Box::new(modem.clone());
+    s.power.helper = &["/usr/bin/sleep", "60"];
+    Ok(s)
+}

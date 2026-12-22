@@ -30,9 +30,7 @@ impl Service {
         if forget {
             unlink(self.run.join("pdp.json"))?;
         }
-        if self.board.detect().is_some() {
-            network::clear();
-        }
+        self.host.clear(&self.board);
         self.state["data"] = json!(false);
         Ok(())
     }
@@ -189,7 +187,10 @@ impl Service {
             self.radio.ps_home && !self.radio.roaming,
             "home network required"
         );
-        let apn = crate::apn::Apn::for_home(card.home).map_err(|_| notice!("data_apn"))?;
+        let apn = self
+            .host
+            .apn(card.home)
+            .map_err(|_| notice!("data_apn"))?;
         if self.data.uncertain || self.data.starting.is_some() {
             ensure!(
                 self.data.apn.as_ref() == Some(&apn),
@@ -310,8 +311,8 @@ impl Service {
         }
         if self.port.is_none() {
             ensure!(self.board.detect().is_some(), notice!("no_modem"));
-            ensure!(!prepare::busy(), notice!("busy_elsewhere"));
-            if self.board.present(RPC) {
+            ensure!(!self.host.busy(), notice!("busy_elsewhere"));
+            if self.host.present(&self.board, RPC) {
                 self.retry = 0.;
                 self.attach()?;
             } else {
@@ -336,7 +337,9 @@ impl Service {
             Some(v) => v,
             None => self.establish()?,
         };
-        network::configure(&record).context(notice!("ip_failed"))?;
+        self.host
+            .configure(&record)
+            .context(notice!("ip_failed"))?;
         self.data.connected = now();
         self.health.reset();
         self.state["data"] = json!(true);

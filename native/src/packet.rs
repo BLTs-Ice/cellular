@@ -296,11 +296,10 @@ mod tests {
         let mut first = Session::new(generation.clone(), json!({}))?;
         let trx = first.intent(&path, 2047, 0, Stop::Activation)?;
         assert_eq!(trx, 1);
-        // A normal build user cannot pass the daemon's root-owner check.
         let read_book = || -> Result<Value> {
             let file = File::open(&path)?;
             assert_eq!(file.metadata()?.mode() & 0o777, 0o600);
-            Ok(serde_json::from_reader(file)?)
+            private_json(&path)
         };
         let mut restored = Session::new(generation, read_book()?)?;
         assert!(

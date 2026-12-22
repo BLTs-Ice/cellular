@@ -178,7 +178,7 @@ impl Service {
             || self.data.book["health_recycled"] == true
         {
             self.health.probe_at = at + 30.;
-            let p = command(&["/usr/lib/cellular/cellulard", "--probe-link"], 45).spawn()?;
+            let p = self.host.helper("--probe-link", 45)?;
             self.health.probe = Some((p, rx, tx));
         }
         Ok(())

@@ -17,7 +17,7 @@ const HOLD: &[&str] = &[
 const HOLD_SECONDS: u32 = 6 * 3600;
 
 pub(super) struct Power {
-    helper: &'static [&'static str],
+    pub(super) helper: &'static [&'static str],
     hold: Option<Child>,
     armed: Option<PathBuf>,
 }

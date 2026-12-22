@@ -1,0 +1,36 @@
+//! What the service does to the phone itself: open the modem's port,
+//! configure the network and run its helper processes. The tests put a
+//! scripted modem here, so they never touch the computer they run on.
+use super::*;
+use crate::{apn::Apn, carrier::Plmn};
+
+pub(super) trait Host {
+    fn present(&self, board: &Board, port: &str) -> bool {
+        board.present(port)
+    }
+    fn open(&self, board: &Board) -> Result<File> {
+        board.open(RPC)
+    }
+    /// Another process is working on the modem.
+    fn busy(&self) -> bool {
+        prepare::busy()
+    }
+    fn apn(&self, home: Plmn) -> Result<Apn> {
+        Apn::for_home(home)
+    }
+    fn configure(&self, record: &Value) -> Result<()> {
+        network::configure(record)
+    }
+    fn clear(&self, board: &Board) {
+        if board.detect().is_some() {
+            network::clear();
+        }
+    }
+    /// Run this program again in one of its own modes.
+    fn helper(&self, mode: &str, seconds: u32) -> std::io::Result<Child> {
+        command(&["/usr/lib/cellular/cellulard", mode], seconds).spawn()
+    }
+}
+
+pub(super) struct Phone;
+impl Host for Phone {}

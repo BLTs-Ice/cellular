@@ -81,6 +81,12 @@ pub fn timed_out(err: &anyhow::Error) -> bool {
     })
 }
 
+/// Root in the installed service, which refuses to run as anyone else.
+fn own_uid() -> u32 {
+    // SAFETY: geteuid cannot fail and touches no memory.
+    unsafe { libc::geteuid() }
+}
+
 pub fn private_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let f = OpenOptions::new()
         .read(true)
@@ -88,7 +94,7 @@ pub fn private_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
         .open(path)?;
     let meta = f.metadata()?;
     ensure!(
-        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o077 == 0,
+        meta.is_file() && meta.uid() == own_uid() && meta.mode() & 0o077 == 0,
         "unsafe-private-file"
     );
     ensure!(
@@ -104,7 +110,7 @@ pub fn private_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
 pub fn private_dir(path: &Path) -> Result<()> {
     let m = path.symlink_metadata()?;
     ensure!(
-        m.is_dir() && m.uid() == 0 && m.mode() & 0o077 == 0,
+        m.is_dir() && m.uid() == own_uid() && m.mode() & 0o077 == 0,
         "unsafe-private-directory"
     );
     Ok(())

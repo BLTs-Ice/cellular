@@ -209,7 +209,7 @@ impl Service {
             Ok(answer) => format!("ok {answer}\n"),
             Err(e) => {
                 self.error(&e);
-                if self.port.is_some() && !self.board.present(RPC) {
+                if self.port.is_some() && !self.host.present(&self.board, RPC) {
                     self.detach();
                 }
                 format!("error: {}\n", describe(&e))
@@ -245,69 +245,76 @@ impl Service {
     pub(super) fn event_loop(&mut self, server: &UnixListener) -> Result<()> {
         self.publish()?;
         while RUNNING.load(Ordering::Relaxed) {
-            if let Err(e) = self.attach() {
-                self.detach();
-                self.error(&e);
-            }
-            let mut fds = vec![server.as_raw_fd()];
-            if let Some(port) = &self.port {
-                fds.push(port.file.as_raw_fd());
-            }
-            fds.extend(self.ims.waiters());
-            fds.extend(self.subscribers.iter().map(|s| s.stream.as_raw_fd()));
-            let ready = poll(
-                &fds,
-                if self.port.as_ref().is_some_and(Port::buffered) {
-                    0.
-                } else {
-                    2.
-                },
-            )?;
-            if !RUNNING.load(Ordering::Relaxed) {
-                break;
-            }
-            self.subscribers
-                .retain(|c| !ready.contains(&c.stream.as_raw_fd()));
-            if let Err(e) = self.tick_ims() {
-                self.error(&e);
-            }
-            if let Err(e) = self.radio_events(&ready) {
-                self.detach();
-                self.error(&e);
-            }
-            if ready.contains(&server.as_raw_fd()) {
-                if let Ok((s, _)) = server.accept() {
-                    let _ = self.handle(s);
-                }
-            }
-            if let Err(e) = self.check_stopped() {
-                self.error(&e);
-            }
-            self.power.call(self.state["call"] != "idle");
-            self.bridge();
-            self.cold_start()?;
-            self.retry_data()?;
-            if let Err(e) = self.monitor() {
-                self.error(&e);
-            }
-            if let Err(e) = self.reconcile() {
-                self.error(&e);
-            }
-            if let Some(port) = self.port.as_mut() {
-                self.radio.reports.update(port, now());
-            }
-            self.publish()?;
+            self.turn(server, 2.)?;
         }
         self.health.reset();
         Ok(())
+    }
+
+    /// Wait up to `idle` seconds for input, then do everything that is due.
+    fn turn(&mut self, server: &UnixListener, idle: f64) -> Result<()> {
+        if let Err(e) = self.attach() {
+            self.detach();
+            self.error(&e);
+        }
+        let mut fds = vec![server.as_raw_fd()];
+        if let Some(port) = &self.port {
+            fds.push(port.file.as_raw_fd());
+        }
+        fds.extend(self.ims.waiters());
+        fds.extend(self.subscribers.iter().map(|s| s.stream.as_raw_fd()));
+        let ready = poll(
+            &fds,
+            if self.port.as_ref().is_some_and(Port::buffered) {
+                0.
+            } else {
+                idle
+            },
+        )?;
+        if !RUNNING.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.subscribers
+            .retain(|c| !ready.contains(&c.stream.as_raw_fd()));
+        if let Err(e) = self.tick_ims() {
+            self.error(&e);
+        }
+        if let Err(e) = self.radio_events(&ready) {
+            self.detach();
+            self.error(&e);
+        }
+        if ready.contains(&server.as_raw_fd()) {
+            if let Ok((s, _)) = server.accept() {
+                let _ = self.handle(s);
+            }
+        }
+        if let Err(e) = self.check_stopped() {
+            self.error(&e);
+        }
+        self.power.call(self.state["call"] != "idle");
+        self.bridge();
+        self.cold_start()?;
+        self.retry_data()?;
+        if let Err(e) = self.monitor() {
+            self.error(&e);
+        }
+        if let Err(e) = self.reconcile() {
+            self.error(&e);
+        }
+        if let Some(port) = self.port.as_mut() {
+            self.radio.reports.update(port, now());
+        }
+        self.publish()
     }
 }
 
 #[cfg(test)]
 mod tests {
     mod contacts;
+    mod modem;
     mod pin;
     mod rat;
+    mod recovery;
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::Shutdown;
