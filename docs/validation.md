@@ -214,6 +214,9 @@ revision has not been run on a phone.
 * A national number with a leading zero was placed over VoLTE and connected.
 * Unplugged, the phone slept for 134 seconds. An incoming call woke it
   through the modem, and it stayed awake for the 21 seconds it rang.
+* One outgoing 2G call carried audio in both directions through the new
+  audio worker, within the microphone limit described below. The worker
+  stopped when the call ended.
 * Mobile data and VoLTE came back by themselves after each service restart.
 
 The IPv4-only retry now also applies on 2G and LTE. This part has unit

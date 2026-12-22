@@ -6,7 +6,7 @@ pkgdesc='Experimental Intel cellular service for iPhones with an XMM7480 modem'
 arch=('aarch64')
 url='https://github.com/BLTs-Ice/cellular'
 license=('GPL-3.0-only' 'GPL-2.0-or-later' 'Apache-2.0' 'MIT')
-depends=('abseil-cpp' 'ca-certificates' 'coreutils' 'curl' 'gcc-libs' 'glibc'
+depends=('abseil-cpp' 'alsa-lib' 'ca-certificates' 'coreutils' 'curl' 'gcc-libs' 'glibc'
          'iproute2' 'kmod' 'libpulse' 'mobile-broadband-provider-info' 'networkmanager' 'opencore-amr'
          'openssl' 'systemd' 'systemd-libs' 'webrtc-audio-processing-1')
 makedepends=('bzip2' 'cargo' 'file' 'git' 'gnupg' 'pkgconf' 'rust')

@@ -10,6 +10,7 @@ const REQUIRED: &[&str] = &[
     "devices/d211/modem.json",
     "devices/d221/modem.json",
     "out/voice/d211-ims-media",
+    "out/voice/d211-voice",
     "out/voice/libd211ims.so",
     "out/voice/libvo-amrwbenc.so.0",
     "out/ike/charon",

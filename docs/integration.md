@@ -14,8 +14,9 @@ device tree, iproute2, kmod, systemd, NetworkManager, mobile-broadband-provider-
 runtime libraries from the build. IMS also needs XFRM, ESP for IPv4 and IPv6,
 the XFRM statistics interface and a supported audio path. The D211 media worker
 expects the `tablet` session at UID 1000 with D-Bus and PulseAudio-compatible
-sockets. Install [Phone](https://github.com/BLTs-Ice/phone) with its user agent
-and the PCM helper for circuit-switched calls.
+sockets. The provider also carries the audio of circuit-switched calls. Install
+[Phone](https://github.com/BLTs-Ice/phone) with its user agent for a dialer. If
+its older PCM helper is running, the provider leaves the audio to that helper.
 
 Install `cellular-intel` for the Intel XMM7480. It provides one client,
 `/usr/bin/cellular`, and the disabled system unit

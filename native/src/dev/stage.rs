@@ -8,10 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const LIBRARIES: [&str; 7] = [
+const LIBRARIES: [&str; 8] = [
     "out/voice/libvo-amrwbenc.so.0",
     "out/voice/libd211ims.so",
     "out/voice/d211-ims-media",
+    "out/voice/d211-voice",
     "out/ike/charon",
     "out/ike/lib/libcharon.so.0",
     "out/ike/lib/libsimaka.so.0",

@@ -37,6 +37,7 @@ mod region;
 mod reporting;
 mod sim;
 mod socket;
+mod voice;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
 extern "C" fn shutdown(_: libc::c_int) {
@@ -96,6 +97,7 @@ pub struct Service {
     adopt: bool,
     calls: Calls,
     power: power::Power,
+    voice: voice::Voice,
     subscribers: Vec<Subscriber>,
     sms_ref: u8,
     retry: f64,
@@ -154,6 +156,7 @@ impl Service {
             adopt: prefs.get("data").is_none(),
             calls: Calls::new(),
             power: power::Power::default(),
+            voice: voice::Voice::default(),
             subscribers: Vec::new(),
             sms_ref: 0,
             retry: 0.0,
@@ -204,6 +207,16 @@ impl Service {
         let current = telephony::current(&self.calls);
         self.state["call"] = current.map_or_else(|| json!("idle"), |v| v["state"].clone());
         self.state["call_id"] = current.map_or(Value::Null, |v| v["id"].clone());
+    }
+    /// Circuit-switched speech needs the board's modem PCM link. An IMS
+    /// call has its own media worker and never comes this way.
+    fn bridge(&mut self) {
+        let call = self.state["call_id"]
+            .as_u64()
+            // The modem numbers its own calls in one byte.
+            .filter(|id| *id <= u64::from(u8::MAX) && self.state["call"] == "active")
+            .filter(|_| self.board.detect().is_some_and(|b| b.voice_pcm));
+        self.voice.call(call);
     }
     fn save_prefs(&self) -> Result<()> {
         let mut prefs = json!({"umts":self.state["umts"],"lte":self.state["lte"]});
