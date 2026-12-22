@@ -150,3 +150,102 @@ fn a_modem_back_in_its_boot_rom_is_started_again() -> Result<()> {
     assert_eq!(rig.s.state["error"], "");
     Ok(())
 }
+
+/// A stopwatch far enough along, without waiting for it.
+fn connect(rig: &mut Rig) -> Result<()> {
+    rig.attached()?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.until(30., |s| s.state["data"] == true).map(drop)
+}
+
+#[test]
+fn a_lost_answer_to_a_stop_does_not_block_data_for_good() -> Result<()> {
+    let mut rig = Rig::new()?;
+    connect(&mut rig)?;
+    // Neither the answer nor the report of the closed session arrives.
+    rig.modem.cell().silent_stop = true;
+    let reply = request(&mut rig.s, b"data off\n")?;
+    eprintln!("{reply}");
+    assert!(rig.s.data.closing());
+    rig.modem.cell().silent_stop = false;
+    assert!(request(&mut rig.s, b"data on\n").is_ok());
+    let took = rig.until(60., |s| s.state["data"] == true)?;
+    eprintln!("data after a lost STOP: {took:.1} s");
+    assert_eq!(rig.s.state["error"], "");
+    Ok(())
+}
+
+#[test]
+fn a_lost_answer_to_a_start_does_not_block_data_for_good() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.cell().silent_start = true;
+    let reply = request(&mut rig.s, b"data on\n")?;
+    eprintln!("{reply}");
+    assert!(rig.s.data.uncertain);
+    rig.modem.cell().silent_start = false;
+    let took = rig.until(60., |s| s.state["data"] == true)?;
+    eprintln!("data after a lost START: {took:.1} s");
+    Ok(())
+}
+
+#[test]
+fn a_session_that_never_becomes_active_is_replaced() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    // Used up by an earlier attempt that no later probe has confirmed.
+    rig.s.data.book["activation_recycled"] = json!(true);
+    rig.modem.cell().unreachable = true;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.modem.cell().unreachable = false;
+    let took = rig.until(150., |s| s.state["data"] == true)?;
+    eprintln!("data after a dead session: {took:.1} s");
+    assert!(took < 60.);
+    Ok(())
+}
+
+#[test]
+fn a_late_activation_connects_at_once() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.cell().unreachable = true;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    assert_eq!(rig.s.state["data"], false);
+    // Several failures have stretched the delay in the meantime.
+    rig.s.data.retry_at = now() + 100.;
+    rig.modem.tell((3, 769), active(0, INTERNET))?;
+    let took = rig.until(10., |s| s.state["data"] == true)?;
+    assert!(took < 3., "{took:.1} s");
+    Ok(())
+}
+
+#[test]
+fn a_session_that_appears_after_all_is_used() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    // The answer to START was lost, and data turned off in the meantime.
+    rig.s.data.apn = Some(crate::apn::Apn::parse(INTERNET)?);
+    rig.modem.cell().sessions.insert(4, INTERNET.into());
+    rig.modem.tell((3, 769), active(4, INTERNET))?;
+    rig.run(0.3)?;
+    assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
+    assert_eq!(rig.s.state["data"], true);
+    assert_eq!(rig.modem.phone().linked.as_ref().unwrap()["cid"], 4);
+    assert_eq!(rig.modem.cell().count((3, 258)), 0);
+    Ok(())
+}
+
+#[test]
+fn a_session_the_modem_does_not_bind_is_replaced() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    // The report of its end got lost: the service still takes it for active.
+    rig.s.data.apn = Some(crate::apn::Apn::parse(INTERNET)?);
+    rig.modem.tell((3, 769), active(4, INTERNET))?;
+    rig.run(0.3)?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    let took = rig.until(30., |s| s.state["data"] == true)?;
+    assert!(took < 15., "{took:.1} s");
+    assert_eq!(rig.modem.phone().linked.as_ref().unwrap()["cid"], 0);
+    Ok(())
+}

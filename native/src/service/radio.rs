@@ -90,6 +90,10 @@ impl Radio for Service {
                 if f.key.1 != 515 {
                     self.data.observe_data(f, self.saved_cid());
                 }
+                if self.state["data"] != true && !self.data.active.is_empty() {
+                    // Whatever the delay was for, the session is there.
+                    self.data.retry_at = 0.;
+                }
             }
             (4, 769) => {
                 // Delivery is acknowledged only once the file AND directory

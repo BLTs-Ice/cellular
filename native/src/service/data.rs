@@ -56,7 +56,7 @@ impl Service {
     pub(super) fn finish_stop(&mut self) -> Result<()> {
         self.clear_link(true)?;
         self.data.stop_pending = None;
-        if self.data.confirmed() {
+        if self.data.confirmed() || self.data.refused() {
             if self.data.rejected
                 && self.data.book["activation_recycled"] == true
                 && packet::cid(&self.data.book["pending"]["cid"]) == self.data.accepted
@@ -106,24 +106,61 @@ impl Service {
         }
         result
     }
-    fn stop_packet(&mut self, id: u32, trx: u16) -> Result<()> {
+    fn send_stop(&mut self, id: u32, trx: u16) -> Result<()> {
         self.port()?.send(
             (3, 259),
             ints(&[(1, 0), (3, id), (5, 0), (6, 255)]),
             Some(trx),
         )?;
+        Ok(())
+    }
+    fn stop_packet(&mut self, id: u32, trx: u16) -> Result<()> {
+        self.send_stop(id, trx)?;
         let end = now() + 15.;
-        while !self.data.confirmed() {
+        while !self.data.confirmed() && !self.data.refused() {
             let f = self.receive(end)?;
             ensure!(f.trx != trx || f.key != (1, 15), notice!("stop_refused"));
         }
         Ok(())
     }
+    /// The answer about a session got lost. Ask again, and in the end assume
+    /// that the modem has settled it. If it has not, it refuses the next
+    /// START, which has its own way out. Waiting for good has none.
+    fn settle(&mut self) -> Result<()> {
+        if !self.radio.complete || !(self.data.closing() || self.data.uncertain) {
+            self.data.doubt = None;
+            return Ok(());
+        }
+        let (since, tries) = *self.data.doubt.get_or_insert((now(), 0));
+        if now() - since < 10. {
+            return Ok(());
+        }
+        let journal = self.run.join("pdp-stop.json");
+        if self.data.closing() && tries < 2 {
+            let id = packet::cid(&self.data.book["pending"]["cid"]).context("missing context")?;
+            let seq = self.port()?.seq;
+            let trx = self.data.intent(&journal, seq, id, Stop::User)?;
+            self.data.doubt = Some((now(), tries + 1));
+            self.send_stop(id, trx)?;
+        } else if self.data.closing() {
+            let mut b = self.data.book.clone();
+            b["pending"] = Value::Null;
+            self.data.journal(&journal, b)?;
+            self.message("error", notice!(""));
+        } else if now() - since >= 30. {
+            self.data.uncertain = false;
+        }
+        Ok(())
+    }
     pub(super) fn check_stopped(&mut self) -> Result<()> {
-        if self.data.closing() {
-            if self.port.is_some() && self.data.confirmed() {
+        if self.data.closing() && (self.data.confirmed() || self.data.refused()) {
+            if self.port.is_some() {
                 self.finish_stop()?;
             }
+            return Ok(());
+        }
+        self.settle()?;
+        if self.data.closing() {
             return Ok(());
         }
         let Some(id) = self.data.stop_pending.take() else {
@@ -224,7 +261,7 @@ impl Service {
     fn establish(&mut self) -> Result<Value> {
         self.internet_ready()?;
         let mut previous = std::mem::take(&mut self.data.timed_out);
-        if self.data.uncertain {
+        if self.data.uncertain || (self.data.starting.is_none() && self.data.active.len() == 1) {
             // Only a single unambiguous Internet activation can resolve a
             // lost START response. Do not send a duplicate on timeout.
             ensure!(self.data.active.len() == 1, notice!("previous_unknown"));
@@ -260,24 +297,12 @@ impl Service {
             bail!(notice!("closed_while_connecting"));
         }
         if !self.data.active.contains_key(&id) {
-            if self.data.may_recycle(id)
-                && self.saved().is_none()
-                && self.radio.ps_home
-                && self.state["data_wanted"] == true
-            {
-                // A recognized rejection needs no second wait: close the
-                // refused context now and retry with IPv4 only.
-                if previous || self.data.rejected {
-                    self.data.recovering = true;
-                    self.data_off(Stop::Activation)?;
-                    bail!(notice!("activation_missing"));
-                }
-                self.data.timed_out = true;
-            } else if self.data.rejected
+            let wanted =
+                self.saved().is_none() && self.radio.ps_home && self.state["data_wanted"] == true;
+            if wanted
+                && self.data.rejected
+                && !self.data.may_recycle(id)
                 && !self.data.swept
-                && self.saved().is_none()
-                && self.radio.ps_home
-                && self.state["data_wanted"] == true
                 && self.ims.access != Some(ims::Access::Lte)
             {
                 // The refusal survived closing our own context: a session
@@ -293,6 +318,17 @@ impl Service {
                 self.data.starting = None;
                 bail!(notice!("activation_missing"));
             }
+            if wanted && self.data.owns(id) {
+                // A recognized rejection needs no second wait: close the
+                // refused context now and retry with IPv4 only. After two
+                // waits in vain, begin with a new context.
+                if previous || self.data.rejected {
+                    self.data.recovering = true;
+                    self.data_off(Stop::Activation)?;
+                    bail!(notice!("activation_missing"));
+                }
+                self.data.timed_out = true;
+            }
             bail!("activation not confirmed");
         }
         self.bind_card_after_attach()?;
@@ -300,15 +336,19 @@ impl Service {
             self.radio.ps_home && !self.radio.roaming,
             "home network required"
         );
-        ensure!(
-            !self.data.other.contains(&id) && self.data.active.contains_key(&id),
-            "bearer ownership conflict"
-        );
-        let reply = self.ask((3, 264), ints(&[(1, 0), (3, id), (4, 0)]))?;
-        ensure!(
-            reply.require(3)? == 0 && !self.data.other.contains(&id),
-            "binding refused"
-        );
+        let bound = self
+            .ask((3, 264), ints(&[(1, 0), (3, id), (4, 0)]))?
+            .require(3)?;
+        if self.data.other.contains(&id) {
+            // Reported for another APN as well. Leave it alone from now on.
+            self.data.starting = None;
+            bail!("bearer ownership conflict");
+        }
+        if bound != 0 {
+            // The modem does not know it any more. Never bind it again.
+            self.data_off(Stop::User)?;
+            bail!(notice!("closed_while_connecting"));
+        }
         let mut record = self
             .data
             .active

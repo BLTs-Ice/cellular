@@ -17,8 +17,9 @@ pub(super) struct Cell {
     pub silent: bool,
     /// Hold back the answers to this request.
     pub late: Option<(Key, f64)>,
-    /// Do the work, but lose the answers to these requests.
-    pub lose: BTreeSet<Key>,
+    /// Requests to end or begin a session get lost on the way.
+    pub silent_stop: bool,
+    pub silent_start: bool,
     /// Reject these requests outright.
     pub reject: BTreeSet<Key>,
     /// Never report these sessions as active.
@@ -94,7 +95,10 @@ impl Cell {
                     ((3, 770), ints(&[(1, 0), (2, id)])),
                 ]
             }
-            (3, 264) => vec![(answer, ints(&[(1, 0), (3, 0)]))],
+            (3, 264) => {
+                let known = self.sessions.contains_key(&f.num(3).unwrap());
+                vec![(answer, ints(&[(1, 0), (3, u32::from(!known))]))]
+            }
             (2, 257) => {
                 self.calls.insert(1);
                 vec![
@@ -217,7 +221,8 @@ impl Modem {
             cell: Arc::new(Mutex::new(Cell {
                 silent: false,
                 late: None,
-                lose: BTreeSet::new(),
+                silent_stop: false,
+                silent_start: false,
                 reject: BTreeSet::new(),
                 unreachable: false,
                 ipv4_only: false,
@@ -312,17 +317,16 @@ fn serve(cell: &Mutex<Cell>, far: UnixStream) {
             let _ = port.send((1, 15), vec![], Some(f.trx));
             continue;
         }
+        if (state.silent_stop && f.key == (3, 259)) || (state.silent_start && f.key == (3, 258)) {
+            continue;
+        }
         let answers = state.reply(&f);
-        let lost = state.lose.contains(&f.key);
         let late = state.late.filter(|(key, _)| *key == f.key);
         drop(state);
         if let Some((_, delay)) = late {
             nap(delay);
         }
         for (i, (key, fields)) in answers.into_iter().enumerate() {
-            if i == 0 && lost {
-                continue;
-            }
             let trx = if i == 0 { f.trx } else { 0 };
             if port.send(key, fields, Some(trx)).is_err() {
                 return;

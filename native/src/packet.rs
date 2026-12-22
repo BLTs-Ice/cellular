@@ -70,6 +70,9 @@ pub struct Session {
     pub retry_at: f64,
     pub retry_delay: u32,
     pub connected: f64,
+    /// Since when the outcome of a START or STOP is unknown, and how often
+    /// the STOP was repeated since.
+    pub doubt: Option<(f64, u8)>,
 }
 
 impl Session {
@@ -119,6 +122,16 @@ impl Session {
     }
     pub fn confirmed(&self) -> bool {
         self.book["pending"]["confirmed"] == true
+    }
+    /// The modem answered the pending STOP, but not with success. It does
+    /// not know this session, or no longer lets go of it.
+    pub fn refused(&self) -> bool {
+        self.closing()
+            && !self.confirmed()
+            && self.stop_owner
+            && self.book["unanswered"]
+                .as_object()
+                .is_some_and(|m| !m.contains_key(&self.book["pending"]["trx"].to_string()))
     }
     pub fn journal(&mut self, path: &Path, book: Value) -> Result<()> {
         write_json(path, &book, 0o600)?;
@@ -245,14 +258,18 @@ impl Session {
         }
     }
 
+    /// The one quick retry for a session that did not become active.
     pub fn may_recycle(&self, id: u32) -> bool {
+        self.owns(id) && self.book["activation_recycled"] != true
+    }
+    /// A STOP for this session can only end our own attempt.
+    pub fn owns(&self, id: u32) -> bool {
         self.accepted == Some(id)
             && self.starting == Some(id)
             && !self.other.contains(&id)
             && !self.stopped.contains(&id)
             && self.stop_pending != Some(id)
             && !self.closing()
-            && self.book["activation_recycled"] != true
             && self.book["unanswered"]
                 .as_object()
                 .is_some_and(|m| !m.values().any(|v| v.is_null() || *v == id))
