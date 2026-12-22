@@ -239,6 +239,9 @@ impl Service {
             }
             if !self.radio.sim.waiting {
                 self.check_region()?;
+                if self.radio.complete && now() >= self.radio.activate_at && !self.occupied() {
+                    self.ensure_active()?;
+                }
             }
             self.ack_sms()?;
         }

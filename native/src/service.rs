@@ -67,6 +67,8 @@ struct RadioState {
     complete: bool,
     unlocked: bool,
     activation: Option<u8>,
+    activate_at: f64,
+    opened: f64,
     loaded: Option<bool>,
     probed: bool,
     pri_status: Option<u32>,
@@ -309,7 +311,10 @@ impl Service {
                 self.data = Session::new(generation, self.data.book.clone())?;
             }
             self.port = Some(port);
-            self.radio = RadioState::default();
+            self.radio = RadioState {
+                opened: now(),
+                ..RadioState::default()
+            };
         }
         if self.state["modem"] != true {
             ensure!(
@@ -332,7 +337,10 @@ impl Service {
     }
 
     fn finish_attach(&mut self) -> Result<()> {
+        let began = now();
         let activation = self.activate().unwrap_or("error");
+        let checked = now();
+        self.radio.activate_at = checked + 60.;
         self.state["activation"] = json!(activation);
         if !matches!(activation, "no-ticket" | "invalid-ticket") {
             settings(self, false);
@@ -381,6 +389,12 @@ impl Service {
         // The polls repeat what is left to do.
         self.radio.complete = true;
         self.refresh()?;
+        // Where the time went, should it ever take long.
+        eprintln!(
+            "cellular: ready {:.1} s after opening the port ({activation}, checked in {:.1} s)",
+            now() - self.radio.opened,
+            checked - began
+        );
         if let Err(e) = self.apply_rat() {
             if e.is::<Rejected>() || e.is::<Notice>() {
                 self.message("radio_error", describe(&e));

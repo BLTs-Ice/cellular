@@ -22,6 +22,9 @@ pub(super) trait Host {
     fn busy(&self) -> bool {
         prepare::busy()
     }
+    fn ticket(&self) -> Result<Vec<u8>> {
+        prepare::ticket()
+    }
     fn apn(&self, home: Plmn) -> Result<Apn> {
         Apn::for_home(home)
     }

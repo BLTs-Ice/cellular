@@ -40,3 +40,34 @@ fn preparing_does_not_wait_for_a_network() -> Result<()> {
     assert!(took < 5., "{took:.1} s");
     Ok(())
 }
+
+#[test]
+fn a_late_activation_report_counts() -> Result<()> {
+    let mut rig = Rig::new()?;
+    // After a cold start the modem needs a while to check the ticket.
+    rig.modem.cell().activation = 2;
+    rig.attached()?;
+    assert_eq!(rig.s.state["activation"], "not-ready");
+    let mut table = vec![0; 8];
+    table[4] = 1;
+    rig.modem.cell().activation = 0;
+    rig.modem
+        .tell((63, 775), vec![field(1, [0]), field(8, table)])?;
+    rig.until(2., |s| s.state["activation"] == "active")?;
+    Ok(())
+}
+
+#[test]
+fn an_activation_that_failed_is_repeated_without_mobile_data() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.modem.cell().activation = 1;
+    rig.attached()?;
+    assert_eq!(rig.s.state["activation"], "restricted");
+    let tickets = rig.modem.cell().count((63, 264));
+    rig.run(30.)?;
+    assert_eq!(rig.modem.cell().count((63, 264)), tickets);
+    rig.until(60., |s| s.state["activation"] == "active")?;
+    assert_eq!(rig.modem.cell().count((63, 264)), tickets + 1);
+    assert_eq!(rig.s.state["data_wanted"], false);
+    Ok(())
+}

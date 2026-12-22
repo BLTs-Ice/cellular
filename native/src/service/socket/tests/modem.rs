@@ -31,6 +31,8 @@ pub(super) struct Cell {
     /// An occupied APN already refuses the request for an IPv4 session.
     pub strict: bool,
     pub registered: bool,
+    /// What it reports about its activation. Zero is active.
+    pub activation: u8,
     pub rat: u32,
     pub sessions: BTreeMap<u32, String>,
     pub next: u32,
@@ -77,7 +79,20 @@ impl Cell {
                 table[4] = 1;
                 vec![
                     (answer, vec![int(1, 0)]),
-                    ((63, 775), vec![field(1, [0]), field(8, table)]),
+                    (
+                        (63, 775),
+                        vec![field(1, [self.activation]), field(8, table)],
+                    ),
+                ]
+            }
+            (63, 264) => {
+                // The second ticket convinces a modem that was restricted.
+                if self.count(f.key) > 1 && self.activation == 1 {
+                    self.activation = 0;
+                }
+                vec![
+                    (answer, vec![int(1, 0)]),
+                    ((63, 775), vec![field(1, [self.activation])]),
                 ]
             }
             (7, 283) => vec![(answer, self.registration(6, 11, 13))],
@@ -237,6 +252,7 @@ impl Modem {
                 ipv4_only: false,
                 strict: false,
                 registered: true,
+                activation: 0,
                 rat: 3,
                 sessions: BTreeMap::new(),
                 next: 0,
@@ -372,6 +388,9 @@ impl Host for Modem {
     }
     fn busy(&self) -> bool {
         self.phone().busy
+    }
+    fn ticket(&self) -> Result<Vec<u8>> {
+        Ok(vec![0; 2050])
     }
     fn apn(&self, _: Plmn) -> Result<Apn> {
         Apn::parse(INTERNET)

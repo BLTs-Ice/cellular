@@ -214,13 +214,7 @@ impl Service {
         let card = telephony::subscription(self, &sim).context(notice!("sim_network"))?;
         self.bind_card(&card)?;
         self.ask((1, 18), subscription(INDICATIONS))?;
-        if self.radio.activation != Some(0) {
-            let status = self.activate()?;
-            self.state["activation"] = json!(status);
-            if !matches!(status, "invalid-ticket" | "no-ticket") {
-                settings(self, false);
-            }
-        }
+        self.ensure_active()?;
         let mut reg = self.ask((7, 283), vec![int(1, 0)])?;
         if reg.require(6)? == 3 {
             ensure!(

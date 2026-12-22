@@ -65,6 +65,15 @@ impl RadioState {
     }
 }
 
+fn activation(state: Option<u8>) -> &'static str {
+    match state {
+        Some(0) => "active",
+        Some(1) => "restricted",
+        Some(2) => "not-ready",
+        _ => "unknown",
+    }
+}
+
 impl Radio for Service {
     fn port(&mut self) -> Result<&mut Port> {
         self.port.as_mut().context(notice!("modem_not_connected"))
@@ -158,6 +167,9 @@ impl Radio for Service {
             (63, 775) => {
                 if let &[state] = f.get(1) {
                     self.radio.activation = Some(state);
+                    if self.radio.complete {
+                        self.state["activation"] = json!(activation(Some(state)));
+                    }
                     if let Ok(v) = word(f.get(8), 4) {
                         self.radio.loaded = Some(v != 0);
                     }
@@ -184,7 +196,7 @@ impl Service {
         Ok(())
     }
     pub(super) fn activate(&mut self) -> Result<&'static str> {
-        let ticket = match prepare::ticket() {
+        let ticket = match self.host.ticket() {
             Ok(v) => v,
             Err(e) if e.is::<std::io::Error>() => return Ok("no-ticket"),
             Err(_) => return Ok("invalid-ticket"),
@@ -196,12 +208,25 @@ impl Service {
                 .require(1)?;
             self.until(5., |s| s.radio.activation == Some(0))?;
         }
-        Ok(match self.radio.activation {
-            Some(0) => "active",
-            Some(1) => "restricted",
-            Some(2) => "not-ready",
-            _ => "unknown",
-        })
+        Ok(activation(self.radio.activation))
+    }
+    /// Without it there is no service, not even over Wi-Fi.
+    pub(super) fn ensure_active(&mut self) -> Result<()> {
+        self.radio.activate_at = now() + 60.;
+        if self.radio.activation == Some(0) {
+            return Ok(());
+        }
+        let began = now();
+        let status = self.activate()?;
+        self.state["activation"] = json!(status);
+        if matches!(status, "invalid-ticket" | "no-ticket") {
+            // Only the owner of the phone can change that.
+            self.radio.activate_at = f64::INFINITY;
+            return Ok(());
+        }
+        eprintln!("cellular: {status} after {:.1} s", now() - began);
+        settings(self, false);
+        Ok(())
     }
 
     fn rat_mode(&mut self, data: &[u8]) -> Result<()> {
