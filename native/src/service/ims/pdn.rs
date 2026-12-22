@@ -65,6 +65,63 @@ fn bearer(f: &Frame) -> Result<Bearer> {
     Ok(Bearer { link, peers })
 }
 
+/// An activation of the IMS access point, whoever asked for it.
+fn activated(f: &Frame) -> Option<u32> {
+    let apn = f.get(6);
+    let ims = f.key == (3, 769)
+        && f.instance()
+        && apn.len() == 101
+        && apn[..3].eq_ignore_ascii_case(b"ims")
+        && apn[3..].iter().all(|&b| b == 0);
+    f.num(2).filter(|&id| ims && id != u32::MAX)
+}
+
+/// IMS sessions that nobody uses, but that may still be open in the modem.
+/// It refuses the next one as long as they are. No other program starts any.
+#[derive(Default)]
+pub struct Leftover {
+    open: BTreeSet<u32>,
+    /// A START got no answer. What comes of it may show up until then.
+    lost: f64,
+    next: f64,
+    tries: u8,
+}
+const LOST: f64 = 30.;
+const AGAIN: f64 = 30.;
+const TRIES: u8 = 3;
+impl Leftover {
+    pub fn load(run: &Path) -> Self {
+        let saved = private_json(&run.join(JOURNAL)).unwrap_or_default();
+        let ids = saved["cid"].as_array().into_iter().flatten();
+        Self {
+            open: ids.filter_map(crate::packet::cid).collect(),
+            ..Self::default()
+        }
+    }
+    pub fn observe(&mut self, f: &Frame) {
+        if f.key == (3, 770) && f.instance() {
+            if let Some(id) = f.num(2) {
+                self.open.remove(&id);
+            }
+        } else if let Some(id) = activated(f) {
+            self.open.insert(id);
+            self.lost = 0.;
+            self.next = 0.;
+            self.tries = 0;
+        }
+    }
+    /// The port is gone before the modem could be asked to close them.
+    pub fn adopt(&mut self, p: &Pdn) {
+        self.open.extend(p.open());
+        (self.next, self.tries) = (0., 0);
+    }
+    /// The next session has to wait.
+    pub fn blocks(&self) -> bool {
+        (!self.open.is_empty() && self.tries < TRIES) || now() < self.lost
+    }
+}
+const JOURNAL: &str = "ims-pdn.json";
+
 #[derive(Default)]
 pub struct Pdn {
     internet: u32,
@@ -79,6 +136,12 @@ pub struct Pdn {
     refused: bool,
 }
 impl Pdn {
+    /// The sessions of this attempt that the modem has not closed.
+    fn open(&self) -> BTreeSet<u32> {
+        let ours = self.observed.keys().chain(&self.accepted).copied();
+        ours.filter(|id| !self.stopped.contains(id) && !self.known.contains(id))
+            .collect()
+    }
     /// The session is as it was. That is enough for a call on it, whatever
     /// becomes of the one for data in the meantime.
     fn intact(&self, s: &Session) -> bool {
@@ -169,8 +232,21 @@ impl Service {
     pub(super) fn ims_intact(&self) -> bool {
         self.ims.pdn.as_ref().is_some_and(|p| p.intact(&self.data))
     }
+    /// What a crash of the service must not leave open.
+    pub(super) fn journal_ims(&self) -> Result<()> {
+        let path = self.run.join(JOURNAL);
+        let mut ids = self.ims.leftover.open.clone();
+        ids.extend(self.ims.pdn.iter().flat_map(Pdn::open));
+        if ids.is_empty() {
+            unlink(path)
+        } else {
+            write_json(&path, &json!({"cid":ids}), 0o600)
+        }
+    }
     pub(super) fn start_pdn(&mut self, transfer: bool) -> Result<Bearer> {
         ensure!(self.ims.pdn.is_none() && self.lte_available(), "not-ready");
+        self.ims.leftover.next = 0.;
+        self.close_leftover_ims();
         let internet = self.saved_cid().context("missing-internet")?;
         let known = self
             .data
@@ -189,16 +265,25 @@ impl Service {
         let reply = self.request(
             (3, 258),
             start_fields(transfer),
-            if transfer { 6. } else { 20. },
-        )?;
-        ensure!(reply.instance(), "response-invalid");
+            if transfer { 6. } else { 10. },
+        );
         let p = self.ims.pdn.as_mut().unwrap();
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(e) => {
+                p.refused = e.is::<Rejected>();
+                return Err(e);
+            }
+        };
+        ensure!(reply.instance(), "response-invalid");
         if reply.require(3)? != 0 {
-            p.refused = transfer && p.observed.is_empty() && p.conflicts.is_empty();
+            p.refused = true;
             bail!("start-refused");
         }
         let id = reply.require(5)?;
         p.accepted = Some(id);
+        self.ims.leftover.open.remove(&id);
+        self.journal_ims()?;
         let end = now() + if transfer { 5. } else { 12. };
         let bearer = loop {
             let p = self.ims.pdn.as_ref().unwrap();
@@ -209,6 +294,8 @@ impl Service {
             if let Some(b) = p.observed.get(&id) {
                 break b.clone();
             }
+            // A call through the modem goes first.
+            ensure!(transfer || self.modem_calls() == 0, "state-changed");
             self.receive(end)?;
         };
         self.ims.pdn.as_mut().unwrap().owned = Some(id);
@@ -224,53 +311,57 @@ impl Service {
         Ok(bearer)
     }
 
+    /// Close the session of the worker that has just ended.
     pub(super) fn release_pdn(&mut self) -> &'static str {
-        let Some(p) = self.ims.pdn.as_ref() else {
+        let Some(p) = self.ims.pdn.take() else {
             return "none";
         };
-        let result = if p.closed {
-            if p.closed_by_network(self.saved_cid(), &self.data) {
-                "released"
-            } else {
-                "ownership-lost"
-            }
-        } else if p.refused {
-            "none"
-        } else if let Some(id) = p.owned {
-            if !self.owns_ims() {
-                "ownership-lost"
-            } else {
-                let response =
-                    self.request((3, 259), ints(&[(1, 0), (3, id), (5, 0), (6, 255)]), 8.);
-                // A link event during STOP can invalidate the context
-                // before its response. Never credit a recycled identifier.
-                if !self
-                    .ims
-                    .pdn
-                    .as_ref()
-                    .is_some_and(|p| p.same_context(id, self.saved_cid(), &self.data))
-                {
-                    "ownership-lost"
-                } else if self.ims.pdn.as_ref().is_some_and(|p| p.closed)
-                    || response
-                        .is_ok_and(|f| f.instance() && f.num(3) == Some(0) && f.num(5) == Some(id))
-                {
-                    "released"
-                } else {
-                    "unconfirmed"
-                }
-            }
-        } else {
+        let left = &mut self.ims.leftover;
+        left.adopt(&p);
+        if p.accepted.is_none() && !p.refused {
+            left.lost = now() + LOST;
+        }
+        self.close_leftover_ims();
+        if self.ims.leftover.blocks() {
             "unconfirmed"
+        } else if p.accepted.is_some() {
+            "released"
+        } else {
+            "none"
+        }
+    }
+
+    /// Ask the modem to close what is left. An answer of any kind settles
+    /// it. Without one, ask a few times more, and then once before each new
+    /// session. The modem refuses that as long as an old one is open.
+    pub(super) fn close_leftover_ims(&mut self) {
+        let left = &mut self.ims.leftover;
+        if left.open.is_empty() || now() < left.next || self.port.is_none() {
+            return;
+        }
+        left.tries = left.tries.saturating_add(1);
+        left.next = if left.tries < TRIES {
+            now() + AGAIN
+        } else {
+            f64::INFINITY
         };
-        if let Some(p) = self.ims.pdn.take() {
-            if let Some(id) = p.owned.filter(|id| {
-                result == "released" && p.same_context(*id, self.saved_cid(), &self.data)
-            }) {
+        for id in left.open.clone() {
+            // Never one that has become the session for data since.
+            let data = self.saved_cid() == Some(id)
+                || self.data.active.contains_key(&id)
+                || [self.data.accepted, self.data.starting].contains(&Some(id));
+            let answered = data
+                || match self.request((3, 259), ints(&[(1, 0), (3, id), (5, 0), (6, 255)]), 8.) {
+                    Ok(_) => true,
+                    Err(e) if e.is::<Lost>() => return,
+                    Err(e) => e.is::<Rejected>(),
+                };
+            if answered {
+                self.ims.leftover.open.remove(&id);
                 self.data.other.remove(&id);
             }
         }
-        result
+        let _ = self.journal_ims();
     }
 }
 

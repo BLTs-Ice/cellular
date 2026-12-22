@@ -164,6 +164,10 @@ impl Service {
             Some("ready") => {
                 self.ims.online.get_or_insert_with(boot_time);
                 self.ims.reserved = false;
+                if let Some(path) = self.ims.access {
+                    self.ims.policy.gate(path).accepted();
+                    self.state["ims_blocked"] = self.ims.policy.blocked();
+                }
                 self.state["ims"] = json!(self.ims.transport());
                 self.state["ims_pending"] = json!("");
             }

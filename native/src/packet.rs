@@ -211,6 +211,8 @@ impl Session {
         if f.key == (3, 770) {
             self.stopped.insert(id);
             self.active.remove(&id);
+            // The modem may give this number to the next session.
+            self.other.remove(&id);
             if Some(id) == self.starting {
                 self.starting = None;
             }

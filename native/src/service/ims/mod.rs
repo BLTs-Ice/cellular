@@ -36,6 +36,7 @@ pub(super) struct Ims {
     probe_at: f64,
     watcher: Option<socket2::Socket>,
     pdn: Option<pdn::Pdn>,
+    leftover: pdn::Leftover,
     worker: Option<worker::Worker>,
     closing: bool,
     online: Option<f64>,
@@ -51,7 +52,7 @@ pub(super) struct Ims {
     reserved: bool,
 }
 impl Ims {
-    pub(super) fn new(supported: bool, storage: &Path, state: &mut Value) -> Self {
+    pub(super) fn new(supported: bool, run: &Path, storage: &Path, state: &mut Value) -> Self {
         let policy = if supported {
             Policy::read(storage)
         } else {
@@ -68,16 +69,21 @@ impl Ims {
             transfer: json!({}),
             last: json!({}),
             media: json!({}),
+            leftover: pdn::Leftover::load(run),
             ..Self::default()
         }
     }
     pub(super) fn observe(&mut self, f: &Frame) {
         if let Some(p) = &mut self.pdn {
             p.observe(f);
+        } else if self.supported {
+            self.leftover.observe(f);
         }
     }
+    /// Another SIM. Whatever was open belonged to the old one.
     pub(super) fn forget_pdn(&mut self) {
         self.pdn = None;
+        self.leftover = pdn::Leftover::default();
     }
     pub(super) fn moving(&self) -> bool {
         self.transfer_at.is_some() || self.returning.is_some()
@@ -226,7 +232,8 @@ impl Service {
     pub(super) fn retire_ims_card(&mut self) {
         // The identifiers of the old SIM may already have been reused.
         // Discard the association locally, without a STOP on the new SIM.
-        self.ims.pdn = None;
+        self.ims.forget_pdn();
+        let _ = self.journal_ims();
         self.cleanup_ims("state-changed");
         self.ims.policy.change_sim();
         self.state["ims_blocked"] = self.ims.policy.blocked();
@@ -320,6 +327,13 @@ impl Service {
         {
             return Ok(());
         }
+        if self.ims.access.is_none() {
+            self.close_leftover_ims();
+            if !self.ims.leftover.blocks() {
+                self.ims.policy.lte.lift();
+                self.state["ims_blocked"] = self.ims.policy.blocked();
+            }
+        }
         let settling = self.ims.link.is_some() && t - self.ims.link_since < 5.;
         let policy = &self.ims.policy;
         let want = policy.choose(
@@ -388,7 +402,10 @@ impl Service {
             w.stop();
         }
         let release = if self.port.is_none() {
-            self.ims.pdn = None;
+            // Its number stays in the journal and is closed on the next port.
+            if let Some(p) = self.ims.pdn.take() {
+                self.ims.leftover.adopt(&p);
+            }
             "disconnected"
         } else {
             self.release_pdn()
@@ -408,7 +425,7 @@ impl Service {
         let t = boot_time();
         let gate = ims.policy.gate(path);
         let released = outcome.starts_with("registered-released-");
-        if matches!(release, "unconfirmed" | "ownership-lost") {
+        if release == "unconfirmed" {
             gate.failed(outcome, release, t);
         } else if ims.closing && (ims.online.is_none() || released) {
             gate.reset();

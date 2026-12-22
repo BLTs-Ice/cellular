@@ -22,6 +22,7 @@ use std::{
 pub const LOCK: &str = "/run/cellular/start.lock";
 pub const PDP: &str = "/run/cellular/pdp.json";
 const STOP: &str = "/run/cellular/pdp-stop.json";
+const IMS: &str = "/run/cellular/ims-pdn.json";
 
 pub fn busy() -> bool {
     match File::open(LOCK) {
@@ -139,7 +140,7 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
         return Ok(());
     }
     // A modem in its boot ROM has forgotten every session.
-    for record in [PDP, STOP] {
+    for record in [PDP, STOP, IMS] {
         unlink(record)?;
     }
     firmware::boot(board)?;

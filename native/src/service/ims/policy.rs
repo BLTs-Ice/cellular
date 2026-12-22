@@ -19,12 +19,26 @@ pub(super) struct Gate {
     pub enabled: bool,
     pub hold: bool,
     pub after: f64,
+    /// Even the network's final word is asked for again then. It may have
+    /// been wrong, or the subscription has changed.
+    until: f64,
     failures: u8,
     transport_hold: bool,
+    denied: bool,
 }
+const HOLD: f64 = 6. * 3600.;
 impl Gate {
     pub fn ready(self, t: f64) -> bool {
-        self.enabled && !self.hold && t >= self.after
+        self.enabled && (!self.hold || (self.denied && t >= self.until)) && t >= self.after
+    }
+    /// The network has let us in.
+    pub fn accepted(&mut self) {
+        (self.hold, self.denied, self.transport_hold) = (false, false, false);
+    }
+    /// Nothing is left in the modem that would be in the way.
+    pub fn lift(&mut self) {
+        self.transport_hold = false;
+        self.hold = self.denied;
     }
     pub fn reset(&mut self) {
         *self = Self {
@@ -33,37 +47,37 @@ impl Gate {
         };
     }
     pub fn failed(&mut self, reason: &str, release: &str, t: f64) {
-        self.transport_hold |= matches!(reason, "cid-conflict" | "response-invalid" | "mux-in-use")
-            || matches!(release, "unconfirmed" | "ownership-lost");
-        self.hold |= self.transport_hold
-            || matches!(
-                reason,
-                "usim-denied"
-                    | "usim-network-auth"
-                    | "usim-unsupported"
-                    | "usim-input"
-                    | "usim-rejected"
-                    | "usim-bad-response"
-                    | "sip-identity"
-                    | "sip-realm"
-                    | "sip-403"
-                    | "protected-403"
-                    | "protected-401"
-                    | "sip-security"
-                    | "sip-auth-method"
-                    | "wifi-certificate"
-                    | "wifi-identity"
-                    | "wifi-wrong-gateway"
-                    | "wifi-peer-bad-msk"
-                    | "wifi-peer-eap-failure"
-                    | "wifi-peer-reject-first"
-                    | "wifi-peer-reject-later"
-                    | "wifi-auth-refused"
-                    | "wifi-no-trust"
-                    | "wifi-peer-no-proof"
-                    | "wifi-peer-no-id"
-                    | "wifi-profile"
-            );
+        self.transport_hold |= matches!(release, "unconfirmed" | "ownership-lost");
+        self.until = t + HOLD;
+        self.denied = matches!(
+            reason,
+            "usim-denied"
+                | "usim-network-auth"
+                | "usim-unsupported"
+                | "usim-input"
+                | "usim-rejected"
+                | "usim-bad-response"
+                | "sip-identity"
+                | "sip-realm"
+                | "sip-403"
+                | "protected-403"
+                | "protected-401"
+                | "sip-security"
+                | "sip-auth-method"
+                | "wifi-certificate"
+                | "wifi-identity"
+                | "wifi-wrong-gateway"
+                | "wifi-peer-bad-msk"
+                | "wifi-peer-eap-failure"
+                | "wifi-peer-reject-first"
+                | "wifi-peer-reject-later"
+                | "wifi-auth-refused"
+                | "wifi-no-trust"
+                | "wifi-peer-no-proof"
+                | "wifi-peer-no-id"
+                | "wifi-profile"
+        );
+        self.hold = self.transport_hold || self.denied;
         self.failures = (self.failures + 1).min(8);
         let floor = if matches!(reason, "sip-throttle" | "sip-503" | "protected-503") {
             600
@@ -178,6 +192,27 @@ mod tests {
         ] {
             assert_eq!(Policy::saved(&v).choose(0., true, true), None);
         }
+    }
+    #[test]
+    fn no_hold_lasts_until_a_restart() {
+        let mut p = Policy::default();
+        p.lte.enabled = true;
+        // A session that may still be open in the modem.
+        p.lte.failed("worker-timeout", "unconfirmed", 0.);
+        assert_eq!(p.blocked(), json!(["volte"]));
+        assert_eq!(p.choose(40., false, true), None);
+        p.lte.lift();
+        assert_eq!(p.blocked(), json!([]));
+        assert_eq!(p.choose(29., false, true), None);
+        assert_eq!(p.choose(30., false, true), Some(Access::Lte));
+        // The network said no. Nothing but time can change that.
+        p.lte.failed("sip-403", "released", 100.);
+        p.lte.lift();
+        assert_eq!(p.blocked(), json!(["volte"]));
+        assert_eq!(p.choose(99. + HOLD, false, true), None);
+        assert_eq!(p.choose(100. + HOLD, false, true), Some(Access::Lte));
+        p.lte.accepted();
+        assert_eq!(p.blocked(), json!([]));
     }
     #[test]
     fn defaults_priority_and_backoff() {

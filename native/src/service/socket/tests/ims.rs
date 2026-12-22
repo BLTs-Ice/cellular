@@ -4,7 +4,7 @@ use super::{modem::*, *};
 use std::sync::Arc;
 
 /// A phone with VoLTE registered. There is no Wi-Fi.
-pub(super) fn volte() -> Result<(Rig, Arc<Worker>)> {
+fn volte() -> Result<(Rig, Arc<Worker>)> {
     volte_at(PACE)
 }
 fn volte_at(times: f64) -> Result<(Rig, Arc<Worker>)> {
@@ -30,6 +30,9 @@ fn answered(rig: &mut Rig, worker: &Worker) -> Result<()> {
     worker.call("active")?;
     rig.until(2., |s| s.state["call"] == "active")?;
     Ok(())
+}
+fn sessions(rig: &Rig) -> Vec<String> {
+    rig.modem.cell().sessions.values().cloned().collect()
 }
 
 #[test]
@@ -72,5 +75,111 @@ fn a_volte_call_survives_the_end_of_the_data_session() -> Result<()> {
     rig.until(60., |s| s.state["data"] == true)?;
     assert_eq!(rig.s.state["call"], "active");
     assert_eq!(rig.s.state["ims"], "volte");
+    worker.call("ended")?;
+    rig.until(2., |s| s.state["call"] == "idle")?;
+    // Nothing is left behind that would keep VoLTE from coming back.
+    rig.run(20.)?;
+    assert_eq!(rig.s.state["ims_blocked"], json!([]));
+    assert_eq!(sessions(&rig).iter().filter(|s| *s == "ims").count(), 1);
+    Ok(())
+}
+
+/// VoLTE comes back by itself, and nothing in the modem was left behind.
+fn volte_returns(rig: &mut Rig, seconds: f64) -> Result<()> {
+    let start = now();
+    let workers = rig.modem.phone().workers.len();
+    let modem = rig.modem.clone();
+    rig.until(seconds, |_| modem.phone().workers.len() > workers)?;
+    eprintln!("VoLTE again after {:.0} s", now() - start);
+    let worker = rig.modem.phone().workers.last().unwrap().clone();
+    worker.say(json!({"kind":"ready"}))?;
+    rig.until(5., |s| s.state["ims"] == "volte")?;
+    assert_eq!(rig.s.state["ims_blocked"], json!([]));
+    assert_eq!(sessions(rig).iter().filter(|s| *s == "ims").count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_refused_volte_session_is_tried_again() -> Result<()> {
+    let mut rig = Rig::with_ims(PACE)?;
+    rig.modem.cell().no_ims = true;
+    rig.attached()?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.run(20.)?;
+    assert!(rig.modem.phone().workers.is_empty());
+    rig.modem.cell().no_ims = false;
+    volte_returns(&mut rig, 90.)
+}
+
+#[test]
+fn a_volte_session_that_never_became_active_is_closed() -> Result<()> {
+    let mut rig = Rig::with_ims(PACE)?;
+    rig.attached()?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.until(20., |s| s.state["data"] == true)?;
+    rig.modem.cell().unreachable = true;
+    rig.run(30.)?;
+    assert!(rig.modem.phone().workers.is_empty());
+    rig.modem.cell().unreachable = false;
+    volte_returns(&mut rig, 120.)
+}
+
+#[test]
+fn a_lost_answer_about_volte_is_not_the_end_of_it() -> Result<()> {
+    for start in [true, false] {
+        let (mut rig, worker) = volte_at(24.)?;
+        if start {
+            // The next session starts, but nobody hears about it.
+            rig.modem.cell().silent_start = true;
+        } else {
+            rig.modem.cell().silent_stop = true;
+        }
+        worker.say(json!({"kind":"result","result":"ims-timeout"}))?;
+        rig.run(75.)?;
+        assert_eq!(rig.s.state["ims"], "");
+        let mut cell = rig.modem.cell();
+        (cell.silent_start, cell.silent_stop) = (false, false);
+        drop(cell);
+        volte_returns(&mut rig, 300.)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crash_leaves_nothing_that_blocks_volte() -> Result<()> {
+    let (mut rig, _worker) = volte()?;
+    rig.restart()?;
+    volte_returns(&mut rig, 30.)
+}
+
+#[test]
+fn volte_returns_soon_after_a_driver_reload() -> Result<()> {
+    let (mut rig, _worker) = volte()?;
+    rig.modem.unplug();
+    rig.until(5., |s| s.state["ims"] == "")?;
+    rig.modem.plug()?;
+    volte_returns(&mut rig, 30.)
+}
+
+#[test]
+fn the_network_may_close_both_sessions() -> Result<()> {
+    let (mut rig, _worker) = volte()?;
+    // First the one for data, which takes the registration with it.
+    rig.modem.hang_session(INTERNET)?;
+    rig.modem.hang_session("ims")?;
+    rig.until(5., |s| s.state["ims"] == "")?;
+    volte_returns(&mut rig, 60.)
+}
+
+#[test]
+fn a_number_that_the_modem_uses_again_is_no_conflict() -> Result<()> {
+    let (mut rig, _worker) = volte()?;
+    rig.modem.cell().reuse = true;
+    for _ in 0..2 {
+        rig.modem.hang_session("ims")?;
+        rig.until(5., |s| s.state["ims"] == "")?;
+        volte_returns(&mut rig, 60.)?;
+    }
+    assert_eq!(rig.modem.cell().sessions.len(), 2);
     Ok(())
 }

@@ -39,6 +39,8 @@ pub(super) struct Cell {
     pub rat: u32,
     pub sessions: BTreeMap<u32, String>,
     pub next: u32,
+    /// Numbers of closed sessions are used again.
+    pub reuse: bool,
     pub calls: BTreeSet<u8>,
     pub asked: Vec<Key>,
 }
@@ -158,13 +160,14 @@ impl Cell {
     fn start(&mut self, answer: Key, f: &Frame) -> Vec<(Key, Vec<Field>)> {
         let name = f.get(4).split(|&b| b == 0).next().unwrap();
         let apn = String::from_utf8(name.to_vec()).unwrap();
-        let id = self.next;
+        let free = (0..).find(|n| !self.sessions.contains_key(n));
+        let id = free.filter(|_| self.reuse).unwrap_or(self.next);
         let dual = f.num(5) == Some(3);
         let taken = self.sessions.values().any(|v| *v == apn);
         if (taken && self.strict && !dual) || (self.no_ims && apn == "ims") {
             return vec![(answer, ints(&[(1, 0), (3, 1)]))];
         }
-        self.next += 1;
+        self.next = self.next.max(id + 1);
         let mut out = vec![(answer, ints(&[(1, 0), (3, 0), (5, id)]))];
         if taken || (dual && self.ipv4_only && apn != "ims") {
             // An earlier session still holds this APN: the modem accepts
@@ -301,6 +304,7 @@ impl Modem {
                 rat: 3,
                 sessions: BTreeMap::new(),
                 next: 0,
+                reuse: false,
                 calls: BTreeSet::new(),
                 asked: Vec::new(),
             })),

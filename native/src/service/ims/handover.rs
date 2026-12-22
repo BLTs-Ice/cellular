@@ -226,7 +226,7 @@ impl Service {
                 }
                 let release = self.release_pdn();
                 self.ims.transfer["release"] = json!(release);
-                if matches!(release, "unconfirmed" | "ownership-lost") {
+                if release == "unconfirmed" {
                     self.ims
                         .policy
                         .lte

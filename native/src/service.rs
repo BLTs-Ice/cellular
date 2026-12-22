@@ -148,7 +148,7 @@ impl Service {
         } else {
             json!({})
         };
-        let ims = ims::Ims::new(supported, &storage, &mut state);
+        let ims = ims::Ims::new(supported, &run, &storage, &mut state);
         let start = start::Start::load(&run);
         Ok(Self {
             board,
