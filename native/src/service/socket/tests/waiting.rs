@@ -3,22 +3,6 @@
 use super::{modem::*, *};
 use std::thread;
 
-/// Another program, which talks to the service while it is busy. Returns
-/// the reply and how long it took.
-fn client(rig: &Rig, after: f64, line: &'static [u8]) -> thread::JoinHandle<(String, f64)> {
-    let path = rig.path();
-    thread::spawn(move || {
-        pace::set(PACE);
-        nap(after);
-        let mut stream = UnixStream::connect(path).unwrap();
-        let start = now();
-        stream.write_all(line).unwrap();
-        let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply).unwrap();
-        (reply, now() - start)
-    })
-}
-
 #[test]
 fn a_call_can_be_answered_while_data_connects() -> Result<()> {
     let mut rig = Rig::new()?;
@@ -32,7 +16,7 @@ fn a_call_can_be_answered_while_data_connects() -> Result<()> {
         nap(3.);
         modem.ring(3)
     });
-    let answer = client(&rig, 5., b"answer\n");
+    let answer = rig.client(5., b"answer\n");
     rig.until(60., |_| answer.is_finished())?;
     caller.join().unwrap()?;
     let (reply, took) = answer.join().unwrap();
@@ -42,7 +26,7 @@ fn a_call_can_be_answered_while_data_connects() -> Result<()> {
     // The attempt goes on during the call, and so does the call.
     rig.run(5.)?;
     assert_eq!(rig.s.state["call"], "active");
-    let end = client(&rig, 0., b"hang-up\n");
+    let end = rig.client(0., b"hang-up\n");
     rig.until(60., |_| end.is_finished())?;
     let (reply, took) = end.join().unwrap();
     assert_eq!(reply, "ok call=3\n");
@@ -64,8 +48,8 @@ fn a_call_can_be_answered_while_the_user_turns_data_on() -> Result<()> {
         nap(3.);
         modem.ring(3)
     });
-    let data = client(&rig, 0.5, b"data on\n");
-    let answer = client(&rig, 5., b"answer\n");
+    let data = rig.client(0.5, b"data on\n");
+    let answer = rig.client(5., b"answer\n");
     rig.until(90., |_| answer.is_finished())?;
     caller.join().unwrap()?;
     let (reply, took) = answer.join().unwrap();
@@ -83,7 +67,7 @@ fn a_client_does_not_wait_for_the_network() -> Result<()> {
     rig.attached()?;
     rig.modem.cell().unreachable = true;
     rig.s.wanted(true)?;
-    let calls = client(&rig, 5., b"calls\n");
+    let calls = rig.client(5., b"calls\n");
     rig.until(60., |_| calls.is_finished())?;
     let (reply, took) = calls.join().unwrap();
     eprintln!("a client during a connection attempt: {took:.1} s");
@@ -91,12 +75,12 @@ fn a_client_does_not_wait_for_the_network() -> Result<()> {
     assert!(took < 2., "{took:.1} s");
     // Clients that ask all the time do not keep data away.
     rig.modem.cell().unreachable = false;
-    let mut last = client(&rig, 0., b"calls\n");
+    let mut last = rig.client(0., b"calls\n");
     let end = now() + 90.;
     while rig.s.state["data"] != true && now() < end {
         rig.turn()?;
         if last.is_finished() {
-            last = client(&rig, 0.2, b"calls\n");
+            last = rig.client(0.2, b"calls\n");
         }
     }
     assert_eq!(rig.s.state["data"], true);
@@ -126,8 +110,8 @@ fn a_call_is_not_held_up_by_the_end_of_volte() -> Result<()> {
         nap(3.);
         modem.ring(3)
     });
-    let off = client(&rig, 0., b"data off\n");
-    let answer = client(&rig, 6., b"answer\n");
+    let off = rig.client(0., b"data off\n");
+    let answer = rig.client(6., b"answer\n");
     rig.until(60., |_| answer.is_finished())?;
     caller.join().unwrap()?;
     let (reply, took) = answer.join().unwrap();

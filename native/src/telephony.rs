@@ -186,39 +186,54 @@ pub fn action(port: &mut impl Radio, answer: bool, id: u8) -> Result<String> {
     Ok(format!("call={id}"))
 }
 
-pub fn send(port: &mut impl Radio, reference: u8, number: &str, text: &str) -> Result<String> {
-    ensure!(!text.is_empty(), notice!("empty_message"));
-    // Always obtain the current card's service centre. No cached SIM data
-    // can leak across a modem detach or a SIM replacement.
-    let reply = port.ask((4, 266), vec![int(1, 0), field(3, [1])])?;
-    ensure!(reply.require(3)? == 0, notice!("smsc_unreadable"));
-    let smsc = sms::centre(reply.get(5))?;
-    let parts = sms::containers(number, text, reference, &smsc)?;
-    let mut refs = Vec::new();
-    let total = parts.len();
-    for (i, pdu) in parts.into_iter().enumerate() {
-        let reply = port.request(
-            (4, 262),
-            vec![
-                int(1, 0),
-                field(3, pdu),
-                int(4, 0),
-                int(5, 0),
-                field(6, [0]),
-                int(7, 0),
-                int(8, 0),
-                field(9, [i as u8 + 1, reference]),
-            ],
-            60.0,
-        )?;
+pub const SEND: Key = (4, 262);
+/// A message in the parts that the network takes one by one.
+pub struct Message {
+    parts: Vec<Vec<u8>>,
+    reference: u8,
+    refs: Vec<String>,
+}
+impl Message {
+    pub fn new(port: &mut impl Radio, reference: u8, number: &str, text: &str) -> Result<Self> {
+        ensure!(!text.is_empty(), notice!("empty_message"));
+        // Always obtain the current card's service centre. No cached SIM data
+        // can leak across a modem detach or a SIM replacement.
+        let reply = port.ask((4, 266), vec![int(1, 0), field(3, [1])])?;
+        ensure!(reply.require(3)? == 0, notice!("smsc_unreadable"));
+        let smsc = sms::centre(reply.get(5))?;
+        Ok(Self {
+            parts: sms::containers(number, text, reference, &smsc)?,
+            reference,
+            refs: Vec::new(),
+        })
+    }
+    /// The request for the next part, if there is one left.
+    pub fn part(&self) -> Option<Vec<Field>> {
+        let i = self.refs.len();
+        Some(vec![
+            int(1, 0),
+            field(3, self.parts.get(i)?.clone()),
+            int(4, 0),
+            int(5, 0),
+            field(6, [0]),
+            int(7, 0),
+            int(8, 0),
+            field(9, [i as u8 + 1, self.reference]),
+        ])
+    }
+    pub fn sent(&mut self, reply: &Frame) -> Result<()> {
         let rc = reply.require(3)?;
         ensure!(
             matches!(rc, 0 | 541),
-            notice!("sms_failed", i + 1, total, rc)
+            notice!("sms_failed", self.refs.len() + 1, self.parts.len(), rc)
         );
-        refs.push(reply.get(4).first().copied().unwrap_or(0).to_string());
+        let number = reply.get(4).first().copied().unwrap_or(0);
+        self.refs.push(number.to_string());
+        Ok(())
     }
-    Ok(format!("reference={}", refs.join(",")))
+    pub fn result(&self) -> String {
+        format!("reference={}", self.refs.join(","))
+    }
 }
 
 fn read_sim(port: &mut impl Radio, id: u16) -> Option<Vec<u8>> {
@@ -355,6 +370,14 @@ mod service_tests {
         assert_eq!(select(&calls, Some("1"), PRIORITY).unwrap(), 1);
         assert!(select(&calls, Some("3"), PRIORITY).is_err());
         assert!(dial_number("+").is_err());
+    }
+    /// The service does the same, but goes on with its work in between.
+    fn send(port: &mut impl Radio, reference: u8, number: &str, text: &str) -> Result<String> {
+        let mut message = Message::new(port, reference, number, text)?;
+        while let Some(fields) = message.part() {
+            message.sent(&port.request(SEND, fields, 60.)?)?;
+        }
+        Ok(message.result())
     }
     struct Fake {
         asked: Vec<(Key, Vec<Field>)>,

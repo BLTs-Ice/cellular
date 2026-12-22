@@ -8,6 +8,7 @@ use std::{
     net::Ipv4Addr,
     os::fd::{BorrowedFd, OwnedFd},
     sync::{Arc, Mutex, MutexGuard},
+    thread::JoinHandle,
 };
 
 pub(super) const INTERNET: &str = "data.example";
@@ -18,7 +19,7 @@ pub(super) const PACE: f64 = 8.;
 pub(super) struct Cell {
     /// Powered, but it answers nothing, like after a lost sleep.
     pub silent: bool,
-    /// Hold back the answers to this request.
+    /// Hold back the answers to this request. Others are answered.
     pub late: Option<(Key, f64)>,
     /// Requests to end or begin a session get lost on the way.
     pub silent_stop: bool,
@@ -106,6 +107,14 @@ impl Cell {
                 vec![(answer, vec![ok(), field(3, modes)])]
             }
             (8, 258) => vec![(answer, vec![ok(), int(3, 1)])],
+            (4, 266) => vec![(
+                answer,
+                vec![ok(), int(3, 0), field(5, b"+15550100000\0".to_vec())],
+            )],
+            (4, 262) => {
+                let sent = self.count(f.key) as u8;
+                vec![(answer, vec![ok(), int(3, 541), field(4, [sent])])]
+            }
             (3, 258) => self.start(answer, f),
             (3, 259) => {
                 let id = f.num(3).unwrap();
@@ -399,15 +408,23 @@ fn serve(cell: &Mutex<Cell>, far: UnixStream) {
         let late = state.late.filter(|(key, _)| *key == f.key);
         drop(state);
         if let Some((_, delay)) = late {
-            nap(delay);
-        }
-        for (i, (key, fields)) in answers.into_iter().enumerate() {
-            let trx = if i == 0 { f.trx } else { 0 };
-            if port.send(key, fields, Some(trx)).is_err() {
-                return;
-            }
+            let file = port.file.try_clone().unwrap();
+            std::thread::spawn(move || {
+                pace::set(PACE);
+                nap(delay);
+                reply(&mut Port::new(file).unwrap(), f.trx, answers)
+            });
+        } else if reply(&mut port, f.trx, answers).is_err() {
+            return;
         }
     }
+}
+/// The first one is the answer. The others report what has happened.
+fn reply(port: &mut Port, trx: u16, answers: Vec<(Key, Vec<Field>)>) -> Result<()> {
+    for (i, (key, fields)) in answers.into_iter().enumerate() {
+        port.send(key, fields, Some(if i == 0 { trx } else { 0 }))?;
+    }
+    Ok(())
 }
 
 impl Host for Modem {
@@ -548,9 +565,21 @@ impl Rig {
         self.until(5., |s| s.state["ims"] == access)?;
         Ok(worker)
     }
-    /// Where clients connect.
-    pub fn path(&self) -> PathBuf {
-        self.dir.path().join("control.sock")
+    /// Another program, which talks to the service while it is busy. It
+    /// returns the reply and how long that took.
+    pub fn client(&self, after: f64, line: &[u8]) -> JoinHandle<(String, f64)> {
+        let path = self.dir.path().join("control.sock");
+        let line = line.to_vec();
+        std::thread::spawn(move || {
+            pace::set(PACE);
+            nap(after);
+            let mut stream = UnixStream::connect(path).unwrap();
+            let start = now();
+            stream.write_all(&line).unwrap();
+            let mut reply = String::new();
+            BufReader::new(stream).read_line(&mut reply).unwrap();
+            (reply, now() - start)
+        })
     }
     pub fn turn(&mut self) -> Result<()> {
         self.s.turn(&self.server, 0.05)

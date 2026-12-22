@@ -35,6 +35,7 @@ mod data;
 mod health;
 mod host;
 pub(crate) mod ims;
+mod outbox;
 mod power;
 mod radio;
 mod region;
@@ -111,6 +112,7 @@ pub struct Service {
     /// Where clients connect. It lives as long as the event loop.
     server: Option<RawFd>,
     sms_ref: u8,
+    outbox: VecDeque<outbox::Outgoing>,
     retry: f64,
     region_at: f64,
     region_tries: u8,
@@ -174,6 +176,7 @@ impl Service {
             subscribers: Vec::new(),
             server: None,
             sms_ref: 0,
+            outbox: VecDeque::new(),
             retry: 0.0,
             region_at: 0.,
             region_tries: 0,

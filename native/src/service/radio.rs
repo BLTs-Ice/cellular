@@ -89,6 +89,7 @@ impl Radio for Service {
     }
     fn observe(&mut self, f: &Frame) -> Result<()> {
         self.start.heard();
+        self.message_reply(f);
         match f.key {
             (11, 776 | 778) => self.sim_event(f),
             (2, 786 | 787) => {

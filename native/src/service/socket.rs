@@ -129,8 +129,7 @@ impl Service {
             ["sms-send", number, payload] => {
                 let bytes = STANDARD.decode(payload).context(notice!("bad_text"))?;
                 let text = std::str::from_utf8(&bytes).context(notice!("bad_text"))?;
-                self.sms_ref = self.sms_ref.wrapping_add(1);
-                return telephony::send(self, self.sms_ref, number, text);
+                self.queue_message(number, text)?;
             }
             ["sms-ack", name] => {
                 let stem = name.strip_suffix(".json").context(notice!("bad_record"))?;
@@ -214,7 +213,13 @@ impl Service {
             self.subscribers.push(Subscriber { stream, sim_only });
             return Ok(());
         }
-        let reply = match self.command(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        let result = self.command(&words.iter().map(String::as_str).collect::<Vec<_>>());
+        if let Some(m) = self.outbox.back_mut().filter(|m| m.client.is_none()) {
+            // The reply follows when the message is sent.
+            m.client = Some(stream);
+            return Ok(());
+        }
+        let reply = match result {
             Ok(answer) if answer.is_empty() => "ok\n".to_owned(),
             Ok(answer) => format!("ok {answer}\n"),
             Err(e) => {
@@ -309,6 +314,7 @@ impl Service {
                 let _ = self.handle(s);
             }
         }
+        self.deliver();
         if let Err(e) = self.check_stopped() {
             self.error(&e);
         }
@@ -333,6 +339,7 @@ impl Service {
 mod tests {
     mod contacts;
     mod ims;
+    mod messages;
     mod modem;
     mod pin;
     mod rat;
