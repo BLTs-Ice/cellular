@@ -115,3 +115,25 @@ fn a_ringing_call_blocks_sleep_at_once() -> Result<()> {
     assert!(now() - start < 1., "{:.1} s", now() - start);
     Ok(())
 }
+
+#[test]
+fn a_call_is_not_held_up_by_the_end_of_volte() -> Result<()> {
+    // This worker does not get its farewell through to the network.
+    let (mut rig, _worker) = super::ims::volte()?;
+    let modem = rig.modem.clone();
+    let caller = thread::spawn(move || {
+        pace::set(PACE);
+        nap(3.);
+        modem.ring(3)
+    });
+    let off = client(&rig, 0., b"data off\n");
+    let answer = client(&rig, 6., b"answer\n");
+    rig.until(60., |_| answer.is_finished())?;
+    caller.join().unwrap()?;
+    let (reply, took) = answer.join().unwrap();
+    eprintln!("answered while VoLTE ends: {took:.1} s");
+    assert_eq!(reply, "ok call=3\n");
+    assert!(took < 2., "{took:.1} s");
+    assert!(off.join().unwrap().0.starts_with("error: "));
+    Ok(())
+}

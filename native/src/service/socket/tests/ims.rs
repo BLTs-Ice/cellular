@@ -4,7 +4,7 @@ use super::{modem::*, *};
 use std::sync::Arc;
 
 /// A phone with VoLTE registered. There is no Wi-Fi.
-fn volte() -> Result<(Rig, Arc<Worker>)> {
+pub(super) fn volte() -> Result<(Rig, Arc<Worker>)> {
     volte_at(PACE)
 }
 fn volte_at(times: f64) -> Result<(Rig, Arc<Worker>)> {

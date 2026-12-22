@@ -374,15 +374,37 @@ impl Service {
             w.deadline = now() + 22.;
         }
     }
+    /// The worker gets time to sign off with the network. Until then a call
+    /// may come in through the modem. It matters more.
     pub(super) fn close_ims(&mut self) {
         self.request_close();
-        let until = now() + 24.;
+        let mut until = now() + 24.;
+        let mut listen = true;
         while self.ims.worker.is_some() && now() < until {
             if self.tick_ims().is_err() {
                 break;
             }
-            if self.ims.worker.is_some() {
-                let _ = poll(&self.ims.waiters(), 0.2);
+            if self.ims.worker.is_none() {
+                break;
+            }
+            let port = self.port.as_ref().filter(|_| listen);
+            let mut fds = self.ims.waiters();
+            fds.extend(port.map(|p| p.file.as_raw_fd()));
+            let ready = if port.is_some_and(Port::buffered) {
+                Ok(fds)
+            } else {
+                poll(&fds, 0.2)
+            };
+            let port = port.map(|p| p.file.as_raw_fd());
+            if port.is_some_and(|fd| ready.is_ok_and(|r| r.contains(&fd))) {
+                // The event loop finds out what is wrong with a lost port.
+                listen = match self.receive(now() + 0.1) {
+                    Err(e) => timed_out(&e),
+                    Ok(_) => true,
+                };
+            }
+            if self.modem_calls() > 0 {
+                until = until.min(now() + 1.);
             }
         }
         if self.ims.access.is_some() {
