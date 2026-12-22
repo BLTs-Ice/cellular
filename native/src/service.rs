@@ -108,6 +108,7 @@ pub struct Service {
     power: power::Power,
     attention: Option<power::Attention>,
     voice: voice::Voice,
+    clients: Vec<socket::Client>,
     subscribers: Vec<Subscriber>,
     /// Where clients connect. It lives as long as the event loop.
     server: Option<RawFd>,
@@ -173,6 +174,7 @@ impl Service {
             power: power::Power::default(),
             attention: None,
             voice: voice::Voice::default(),
+            clients: Vec::new(),
             subscribers: Vec::new(),
             server: None,
             sms_ref: 0,

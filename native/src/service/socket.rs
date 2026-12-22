@@ -37,29 +37,58 @@ pub(super) fn listen(path: &Path, gid: u32) -> Result<UnixListener> {
     Ok(server)
 }
 
-fn read_request(s: &mut UnixStream) -> Result<Zeroizing<Vec<String>>> {
-    // All valid PIN lines fit the initial allocation. Wipe the socket
-    // buffer and the parsed words even on errors or disconnects.
-    let mut buf = Zeroizing::new(Vec::with_capacity(128));
-    let mut chunk = Zeroizing::new([0; 4096]);
-    let end = now() + 2.;
-    loop {
-        let left = end - now();
-        ensure!(left > 0., "timeout");
-        s.set_read_timeout(Some(Duration::from_secs_f64(left)))?;
-        let n = s.read(&mut *chunk)?;
-        ensure!(n > 0 && buf.len() + n <= cellular::LIMIT, "invalid line");
-        buf.extend_from_slice(&chunk[..n]);
-        if chunk[..n].contains(&b'\n') {
-            break;
+type Words = Zeroizing<Vec<String>>;
+
+/// It has connected, and the rest of its line is on the way.
+pub(super) struct Client {
+    pub(super) stream: UnixStream,
+    line: Zeroizing<Vec<u8>>,
+    until: f64,
+}
+const CLIENTS: usize = 64;
+impl Client {
+    fn new(stream: UnixStream) -> Result<Self> {
+        stream.set_nonblocking(true)?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        Ok(Self {
+            stream,
+            // All valid PIN lines fit the initial allocation. Wipe the socket
+            // buffer and the parsed words even on errors or disconnects.
+            line: Zeroizing::new(Vec::with_capacity(128)),
+            until: now() + 2.,
+        })
+    }
+    /// The request, once its line is complete. Never waits for it.
+    fn read(&mut self) -> Result<Option<Words>> {
+        let mut chunk = Zeroizing::new([0; 4096]);
+        loop {
+            let n = match self.stream.read(&mut *chunk) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    ensure!(now() < self.until, "timeout");
+                    return Ok(None);
+                }
+                n => n?,
+            };
+            ensure!(
+                n > 0 && self.line.len() + n <= cellular::LIMIT,
+                "invalid line"
+            );
+            self.line.extend_from_slice(&chunk[..n]);
+            if chunk[..n].contains(&b'\n') {
+                return parse(&self.line).map(Some);
+            }
         }
     }
+}
+fn parse(line: &[u8]) -> Result<Words> {
+    let line = line.strip_suffix(b"\n").context("invalid line")?;
     ensure!(
-        buf.pop() == Some(b'\n') && !buf.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')),
+        !line.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')),
         "invalid line"
     );
     let mut words = Zeroizing::new(
-        std::str::from_utf8(&buf)?
+        std::str::from_utf8(line)?
             .split_whitespace()
             .map(str::to_string)
             .collect::<Vec<_>>(),
@@ -180,12 +209,27 @@ impl Service {
         }
         Ok(String::new())
     }
-    fn handle(&mut self, mut stream: UnixStream) -> Result<()> {
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let Ok(words) = read_request(&mut stream) else {
-            stream.write_all(b"error: Invalid command line\n")?;
-            return Ok(());
-        };
+    /// Serve the first client that has sent its line. The others wait for
+    /// their turn, which comes after a look at the modem.
+    fn next_client(&mut self) {
+        for i in 0..self.clients.len() {
+            match self.clients[i].read() {
+                Ok(None) => {}
+                Ok(Some(words)) => {
+                    let client = self.clients.remove(i);
+                    let _ = self.serve(client.stream, &words);
+                    return;
+                }
+                Err(_) => {
+                    let mut client = self.clients.remove(i);
+                    let _ = client.stream.write_all(b"error: Invalid command line\n");
+                    return;
+                }
+            }
+        }
+    }
+    fn serve(&mut self, mut stream: UnixStream, words: &Words) -> Result<()> {
+        stream.set_nonblocking(false)?;
         let sim_only = words.as_slice() == ["sim", "events"];
         if sim_only || words.as_slice() == ["events"] {
             ensure!(self.subscribers.len() < 64, "subscriber limit");
@@ -286,12 +330,13 @@ impl Service {
             fds.push(port.file.as_raw_fd());
         }
         fds.extend(self.ims.waiters());
+        fds.extend(self.clients.iter().map(|c| c.stream.as_raw_fd()));
         fds.extend(self.subscribers.iter().map(|s| s.stream.as_raw_fd()));
         let ready = poll(
             &fds,
             if self.port.as_ref().is_some_and(Port::buffered) {
                 0.
-            } else if self.start.urgent() {
+            } else if self.start.urgent() || !self.clients.is_empty() {
                 idle.min(0.3)
             } else {
                 idle
@@ -310,10 +355,13 @@ impl Service {
         }
         self.settled();
         if ready.contains(&server.as_raw_fd()) {
-            if let Ok((s, _)) = server.accept() {
-                let _ = self.handle(s);
+            while let Ok((s, _)) = server.accept() {
+                if self.clients.len() < CLIENTS {
+                    self.clients.extend(Client::new(s).ok());
+                }
             }
         }
+        self.next_client();
         self.deliver();
         if let Err(e) = self.check_stopped() {
             self.error(&e);
@@ -337,6 +385,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    mod clients;
     mod contacts;
     mod ims;
     mod messages;
@@ -362,6 +411,23 @@ mod tests {
         // No board data or endpoints. Only the fixture sockets can be used.
         let service = Service::new(Board::system(root.path().into()), run, state, gid, false)?;
         Ok((root, service))
+    }
+    fn read_request(s: &mut UnixStream) -> Result<Words> {
+        let mut client = Client::new(s.try_clone()?)?;
+        loop {
+            if let Some(words) = client.read()? {
+                return Ok(words);
+            }
+            poll(&[s.as_raw_fd()], 2.)?;
+        }
+    }
+    impl Service {
+        fn handle(&mut self, mut stream: UnixStream) -> Result<()> {
+            match read_request(&mut stream) {
+                Ok(words) => self.serve(stream, &words),
+                Err(_) => Ok(stream.write_all(b"error: Invalid command line\n")?),
+            }
+        }
     }
     fn request(s: &mut Service, bytes: &[u8]) -> Result<String> {
         let (a, mut b) = UnixStream::pair()?;

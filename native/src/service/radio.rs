@@ -209,6 +209,7 @@ impl Service {
                 let fd = port.file.as_raw_fd();
                 let mut fds = vec![fd];
                 fds.extend(self.server);
+                fds.extend(self.clients.iter().map(|c| c.stream.as_raw_fd()));
                 fds.extend(self.ims.waiters());
                 // The network may take its time. The phone need not stay up.
                 self.settled();

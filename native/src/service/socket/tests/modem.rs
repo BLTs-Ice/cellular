@@ -565,6 +565,11 @@ impl Rig {
         self.until(5., |s| s.state["ims"] == access)?;
         Ok(worker)
     }
+    pub fn connect(&self) -> Result<UnixStream> {
+        let stream = UnixStream::connect(self.dir.path().join("control.sock"))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        Ok(stream)
+    }
     /// Another program, which talks to the service while it is busy. It
     /// returns the reply and how long that took.
     pub fn client(&self, after: f64, line: &[u8]) -> JoinHandle<(String, f64)> {
