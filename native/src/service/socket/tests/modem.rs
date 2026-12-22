@@ -10,6 +10,8 @@ use std::{
 };
 
 pub(super) const INTERNET: &str = "data.example";
+/// The modem answers at once, so that time can pass faster while waiting.
+const PACE: f64 = 8.;
 
 /// What the modem knows and how it behaves.
 pub(super) struct Cell {
@@ -304,6 +306,7 @@ impl Modem {
 }
 
 fn serve(cell: &Mutex<Cell>, far: UnixStream) {
+    pace::set(PACE);
     let Ok(mut port) = Port::new(File::from(OwnedFd::from(far))) else {
         return;
     };
@@ -379,6 +382,7 @@ pub(super) struct Rig {
 
 impl Rig {
     pub fn new() -> Result<Self> {
+        pace::set(PACE);
         let modem = Modem::new()?;
         let dir = tempdir()?;
         for name in ["run", "state"] {

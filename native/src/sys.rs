@@ -13,6 +13,25 @@ use std::{
     time::Duration,
 };
 
+/// Tests of long waits let time pass faster for their own thread. The
+/// processes and threads around them keep the normal pace.
+#[cfg(test)]
+pub mod pace {
+    thread_local!(static PACE: std::cell::Cell<f64> = const { std::cell::Cell::new(1.) });
+    pub fn set(times: f64) {
+        PACE.set(times);
+    }
+    pub fn get() -> f64 {
+        PACE.get()
+    }
+}
+#[cfg(not(test))]
+mod pace {
+    pub const fn get() -> f64 {
+        1.
+    }
+}
+
 pub fn clock(id: libc::clockid_t) -> f64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -24,16 +43,16 @@ pub fn clock(id: libc::clockid_t) -> f64 {
 }
 
 pub fn now() -> f64 {
-    clock(libc::CLOCK_MONOTONIC)
+    clock(libc::CLOCK_MONOTONIC) * pace::get()
 }
 pub fn boot_time() -> f64 {
-    clock(libc::CLOCK_BOOTTIME)
+    clock(libc::CLOCK_BOOTTIME) * pace::get()
 }
 pub fn wall_time() -> f64 {
     clock(libc::CLOCK_REALTIME)
 }
 pub fn nap(seconds: f64) {
-    std::thread::sleep(Duration::from_secs_f64(seconds.max(0.0)))
+    std::thread::sleep(Duration::from_secs_f64(seconds.max(0.0) / pace::get()))
 }
 
 pub fn poll(fds: &[RawFd], timeout: f64) -> Result<Vec<RawFd>> {
@@ -47,7 +66,7 @@ pub fn poll(fds: &[RawFd], timeout: f64) -> Result<Vec<RawFd>> {
         .collect();
     let end = now() + timeout;
     loop {
-        let ms = ((end - now()).max(0.0) * 1000.0).ceil() as i32;
+        let ms = ((end - now()).max(0.0) * 1000.0 / pace::get()).ceil() as i32;
         // SAFETY: items is valid for exactly len pollfd records. No FD is consumed.
         let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, ms) };
         if rc >= 0 {
