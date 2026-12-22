@@ -11,7 +11,7 @@ use std::{
 
 pub(super) const INTERNET: &str = "data.example";
 /// The modem answers at once, so that time can pass faster while waiting.
-const PACE: f64 = 8.;
+pub(super) const PACE: f64 = 8.;
 
 /// What the modem knows and how it behaves.
 pub(super) struct Cell {
@@ -452,6 +452,10 @@ impl Rig {
     pub fn restart(&mut self) -> Result<()> {
         self.s = service(self.dir.path(), &self.modem)?;
         Ok(())
+    }
+    /// Where clients connect.
+    pub fn path(&self) -> PathBuf {
+        self.dir.path().join("control.sock")
     }
     pub fn turn(&mut self) -> Result<()> {
         self.s.turn(&self.server, 0.05)

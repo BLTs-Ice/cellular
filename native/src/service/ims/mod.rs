@@ -3,10 +3,7 @@
 //! handovers. Workers have their own anonymous namespaces.
 use super::*;
 use crate::carrier::Subscription;
-use std::{
-    net::{Ipv4Addr, Ipv6Addr},
-    os::fd::RawFd,
-};
+use std::net::{Ipv4Addr, Ipv6Addr};
 mod card;
 mod control;
 mod handover;

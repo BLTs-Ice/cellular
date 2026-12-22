@@ -46,6 +46,8 @@ pub fn leftover(path: &Path) -> Option<Value> {
 pub struct Session {
     pub generation: Value,
     pub starting: Option<u32>,
+    /// The session that is about to become active, and until when.
+    pub waiting: Option<(u32, f64)>,
     pub uncertain: bool,
     pub accepted: Option<u32>,
     pub stopped: BTreeSet<u32>,

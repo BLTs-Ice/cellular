@@ -182,7 +182,48 @@ impl Radio for Service {
     }
 }
 
+/// A wait for the network ended early, because something else needs the
+/// service. The work goes on with the next turn of the event loop.
+#[derive(Debug)]
+pub(super) struct Interrupted;
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("interrupted")
+    }
+}
+impl std::error::Error for Interrupted {}
+
 impl Service {
+    /// Wait for something that only the network can bring about. That can
+    /// take long, so a call, a client or the IMS worker goes first.
+    pub(super) fn patiently(&mut self, end: f64, done: impl Fn(&Service) -> bool) -> Result<()> {
+        let call = self.state["call"].clone();
+        while !done(self) && now() < end {
+            ensure!(
+                self.state["call"] == call && RUNNING.load(Ordering::Relaxed),
+                Interrupted
+            );
+            let port = self.port()?;
+            if !port.buffered() {
+                let fd = port.file.as_raw_fd();
+                let mut fds = vec![fd];
+                fds.extend(self.server);
+                fds.extend(self.ims.waiters());
+                let ready = poll(&fds, (end - now()).min(1.))?;
+                ensure!(ready.iter().all(|&n| n == fd), Interrupted);
+                if ready.is_empty() {
+                    continue;
+                }
+            }
+            match self.receive(end) {
+                Err(e) if timed_out(&e) => break,
+                other => {
+                    other?;
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn until(&mut self, seconds: f64, done: impl Fn(&Service) -> bool) -> Result<()> {
         let end = now() + seconds;
         while !done(self) {

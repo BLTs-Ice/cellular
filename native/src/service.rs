@@ -21,7 +21,10 @@ use std::{
     collections::VecDeque,
     fs::{self, File},
     io::Write,
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
     path::{Path, PathBuf},
     process::Child,
     sync::atomic::{AtomicBool, Ordering},
@@ -104,6 +107,8 @@ pub struct Service {
     power: power::Power,
     voice: voice::Voice,
     subscribers: Vec<Subscriber>,
+    /// Where clients connect. It lives as long as the event loop.
+    server: Option<RawFd>,
     sms_ref: u8,
     retry: f64,
     region_at: f64,
@@ -165,6 +170,7 @@ impl Service {
             power: power::Power::default(),
             voice: voice::Voice::default(),
             subscribers: Vec::new(),
+            server: None,
             sms_ref: 0,
             retry: 0.0,
             region_at: 0.,

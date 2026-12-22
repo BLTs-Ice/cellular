@@ -190,7 +190,9 @@ impl Service {
 
     fn request_context(&mut self) -> Result<u32> {
         let fields = self.data.start_fields()?;
-        let reply = self.request((3, 258), fields, 25.)?;
+        // The modem answers at once. Its answer may get lost, and then the
+        // report about the session settles the question.
+        let reply = self.request((3, 258), fields, 10.)?;
         if reply.require(3)? != 0 {
             bail!(Rejected);
         }
@@ -228,7 +230,7 @@ impl Service {
                 matches!(reg.require(6)?, 3 | 10) && now() < end,
                 "not registered"
             );
-            nap(1.);
+            self.patiently(now() + 1., |_| false)?;
             reg = self.ask((7, 283), vec![int(1, 0)])?;
         }
         ensure!(reg.require(13)? == 0, "home network required");
@@ -253,7 +255,11 @@ impl Service {
     }
 
     fn establish(&mut self) -> Result<Value> {
-        self.internet_ready()?;
+        let waiting = self.data.waiting.take();
+        let waiting = waiting.filter(|&(id, _)| Some(id) == self.data.starting);
+        if waiting.is_none() {
+            self.internet_ready()?;
+        }
         let mut previous = std::mem::take(&mut self.data.timed_out);
         if self.data.uncertain || (self.data.starting.is_none() && self.data.active.len() == 1) {
             // Only a single unambiguous Internet activation can resolve a
@@ -280,9 +286,14 @@ impl Service {
             }
         }
         let id = self.data.starting.context("missing context")?;
-        self.until(20., |s| {
+        let end = waiting.map_or_else(|| now() + 20., |(_, end)| end);
+        if let Err(e) = self.patiently(end, |s| {
             s.data.active.contains_key(&id) || s.data.stopped.contains(&id) || s.data.rejected
-        })?;
+        }) {
+            self.data.waiting = Some((id, end));
+            self.data.timed_out = previous;
+            return Err(e);
+        }
         if previous && !self.data.active.contains_key(&id) {
             self.until(0.3, |_| false)?;
         }
@@ -409,12 +420,17 @@ impl Service {
             || self.state["data_wanted"] != true
             || now() < self.data.retry_at
             || (self.data.uncertain && self.data.active.is_empty())
+            // Someone is about to answer it, or waits for the other end.
+            || !matches!(self.state["call"].as_str(), Some("idle" | "active" | "held"))
         {
             return Ok(());
         }
-        if let Err(e) = self.data_on() {
-            self.data.retry();
-            self.error(&e);
+        match self.data_on() {
+            Err(e) if !e.is::<radio::Interrupted>() => {
+                self.data.retry();
+                self.error(&e);
+            }
+            _ => {}
         }
         self.busy("")
     }

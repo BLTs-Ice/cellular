@@ -90,9 +90,13 @@ impl Service {
         self.wanted(on)?;
         if on {
             self.data.retry_delay = 5;
-            if let Err(e) = self.data_on() {
-                self.data.retry();
-                return Err(e);
+            match self.data_on() {
+                // The preference is saved, and the rest goes on by itself.
+                Err(e) if !e.is::<radio::Interrupted>() => {
+                    self.data.retry();
+                    return Err(e);
+                }
+                _ => {}
             }
         } else {
             self.data_off(Stop::User)?;
@@ -259,6 +263,7 @@ impl Service {
 
     /// Wait up to `idle` seconds for input, then do everything that is due.
     fn turn(&mut self, server: &UnixListener, idle: f64) -> Result<()> {
+        self.server = Some(server.as_raw_fd());
         let slept = boot_time() - now();
         if slept - self.slept > 1. {
             // Waking up is when a modem turns out to be lost.
@@ -333,6 +338,7 @@ mod tests {
     mod recovery;
     mod silence;
     mod start;
+    mod waiting;
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::Shutdown;
