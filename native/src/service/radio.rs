@@ -209,6 +209,8 @@ impl Service {
                 let mut fds = vec![fd];
                 fds.extend(self.server);
                 fds.extend(self.ims.waiters());
+                // The network may take its time. The phone need not stay up.
+                self.settled();
                 let ready = poll(&fds, (end - now()).min(1.))?;
                 ensure!(ready.iter().all(|&n| n == fd), Interrupted);
                 if ready.is_empty() {

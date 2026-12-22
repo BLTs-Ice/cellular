@@ -303,6 +303,7 @@ impl Service {
         if let Err(e) = self.radio_events(&ready) {
             self.fault(&e);
         }
+        self.settled();
         if ready.contains(&server.as_raw_fd()) {
             if let Ok((s, _)) = server.accept() {
                 let _ = self.handle(s);
@@ -311,8 +312,7 @@ impl Service {
         if let Err(e) = self.check_stopped() {
             self.error(&e);
         }
-        self.power
-            .hold(self.state["call"] != "idle" || self.start.awake());
+        self.stay_awake();
         self.bridge();
         self.start_modem()?;
         self.retry_data()?;

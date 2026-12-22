@@ -497,6 +497,6 @@ fn service(dir: &Path, modem: &Modem) -> Result<Service> {
         false,
     )?;
     s.host = Box::new(modem.clone());
-    s.power.helper = &["/usr/bin/sleep", "60"];
+    s.power.helper = &["/usr/bin/cat"];
     Ok(s)
 }

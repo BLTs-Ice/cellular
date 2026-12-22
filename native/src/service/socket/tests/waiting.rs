@@ -102,3 +102,16 @@ fn a_client_does_not_wait_for_the_network() -> Result<()> {
     assert_eq!(rig.s.state["data"], true);
     Ok(())
 }
+
+#[test]
+fn a_ringing_call_blocks_sleep_at_once() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.ring(3)?;
+    // Whatever the service is waiting for, the phone may be on its way back
+    // to sleep in the meantime.
+    let start = now();
+    rig.s.until(20., |s| s.power.holding())?;
+    assert!(now() - start < 1., "{:.1} s", now() - start);
+    Ok(())
+}

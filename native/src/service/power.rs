@@ -2,7 +2,13 @@
 //! up, and let the modem wake the phone for the next call. Both end with
 //! the service.
 use super::*;
-use std::os::unix::process::CommandExt;
+use std::{
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    process::Stdio,
+};
 
 const HOLD: &[&str] = &[
     "/usr/bin/systemd-inhibit",
@@ -11,9 +17,11 @@ const HOLD: &[&str] = &[
     "--mode=block",
     "--who=cellular",
     "--why=Phone call or modem start",
-    "/usr/bin/sleep",
-    "infinity",
+    // Runs once the lock is held, and ends with its input.
+    "/usr/bin/cat",
 ];
+// The lock usually takes less than a tenth of this.
+const CONFIRM: f64 = 1.;
 // Long enough for any call. A longer one takes a new hold on the next tick.
 const HOLD_SECONDS: u32 = 6 * 3600;
 
@@ -35,12 +43,49 @@ impl Default for Power {
 
 fn stop(mut child: Child) {
     // The helper leads its own process group, so one signal ends the
-    // timeout, the inhibitor and its sleep together.
+    // timeout, the inhibitor and its command together.
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
         // SAFETY: signals only the group this process created and still owns.
         unsafe { libc::kill(-pid, libc::SIGTERM) };
     }
     let _ = child.wait();
+}
+
+/// The phone may already be on its way back to sleep. Go on only when the
+/// lock is held, which the helper tells by returning the line.
+fn confirm(child: &mut Child) {
+    if let (Some(input), Some(output)) = (&mut child.stdin, &child.stdout) {
+        let _ = input.write_all(b"\n");
+        let _ = poll(&[output.as_raw_fd()], CONFIRM);
+    }
+}
+
+/// Keeps the system awake from the moment a message of the modem arrives
+/// until it is dealt with, that is until the lock is held if it announces a
+/// call. A suspend that has already begun is given up.
+pub(super) struct Attention(OwnedFd);
+impl Attention {
+    pub(super) fn new(port: RawFd) -> Option<Self> {
+        let mut event = libc::epoll_event {
+            events: (libc::EPOLLIN | libc::EPOLLWAKEUP) as u32,
+            u64: 0,
+        };
+        // SAFETY: the new descriptor is owned here at once, and the event is
+        // only read during the call. The kernel drops the entry when the
+        // port is closed.
+        unsafe {
+            let raw = libc::epoll_create1(libc::EPOLL_CLOEXEC);
+            let epoll = (raw >= 0).then(|| OwnedFd::from_raw_fd(raw))?;
+            let added = libc::epoll_ctl(raw, libc::EPOLL_CTL_ADD, port, &mut event);
+            (added == 0).then_some(Self(epoll))
+        }
+    }
+    /// What has arrived so far is dealt with. Never waits.
+    pub(super) fn done(&self) {
+        let mut event = libc::epoll_event { events: 0, u64: 0 };
+        // SAFETY: event has room for the one entry that is asked for.
+        unsafe { libc::epoll_wait(self.0.as_raw_fd(), &mut event, 1, 0) };
+    }
 }
 
 impl Power {
@@ -56,13 +101,21 @@ impl Power {
                 // A failed helper only loses the hold. Calls still work
                 // while the phone is otherwise kept awake.
                 self.held = command(self.helper, HOLD_SECONDS)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
                     .process_group(0)
                     .spawn()
                     .ok();
+                self.held.as_mut().map(confirm);
             }
             (false, true) => stop(self.held.take().expect("held")),
             _ => {}
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn holding(&self) -> bool {
+        self.held.is_some()
     }
 
     /// Allow or forbid the modem to end s2idle. A kernel without the wake
@@ -116,6 +169,38 @@ mod tests {
         let mut power = Power::default();
         power.wake(&tmp.path().join("missing/wakeup"), true);
         assert!(power.armed.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_hold_counts_once_the_lock_is_taken() {
+        let mut power = Power::default();
+        power.helper = &["/usr/bin/sh", "-c", "sleep 0.3; exec cat"];
+        let started = now();
+        power.hold(true);
+        assert!((0.3..0.9).contains(&(now() - started)));
+        power.hold(false);
+        // Without an answer the call matters more than the lock.
+        power.helper = &["/usr/bin/sleep", "30"];
+        let started = now();
+        power.hold(true);
+        assert!((1. ..1.5).contains(&(now() - started)));
+        assert!(power.holding());
+    }
+
+    #[test]
+    fn attention_never_waits_and_leaves_the_message_alone() -> Result<()> {
+        let (mut modem, port) = UnixStream::pair()?;
+        let attention = Attention::new(port.as_raw_fd()).unwrap();
+        attention.done();
+        modem.write_all(b"ring")?;
+        let started = now();
+        attention.done();
+        attention.done();
+        assert!(now() - started < 0.1);
+        assert_eq!(poll(&[port.as_raw_fd()], 0.)?, [port.as_raw_fd()]);
+        drop(port);
+        attention.done();
         Ok(())
     }
 

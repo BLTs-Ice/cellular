@@ -105,6 +105,7 @@ pub struct Service {
     adopt: bool,
     calls: Calls,
     power: power::Power,
+    attention: Option<power::Attention>,
     voice: voice::Voice,
     subscribers: Vec<Subscriber>,
     /// Where clients connect. It lives as long as the event loop.
@@ -168,6 +169,7 @@ impl Service {
             adopt: prefs.get("data").is_none(),
             calls: Calls::new(),
             power: power::Power::default(),
+            attention: None,
             voice: voice::Voice::default(),
             subscribers: Vec::new(),
             server: None,
@@ -215,6 +217,21 @@ impl Service {
         self.subscribers.retain_mut(|c| {
             (c.sim_only && v["event"] != "sim") || c.stream.write_all(line.as_bytes()).is_ok()
         });
+        if v["event"] == "call" {
+            // Whatever the service is waiting for right now, the phone must
+            // not go back to sleep in the meantime.
+            self.stay_awake();
+        }
+    }
+    fn stay_awake(&mut self) {
+        self.power
+            .hold(self.state["call"] != "idle" || self.start.awake());
+    }
+    /// The modem's messages up to now need nothing more from the phone.
+    fn settled(&self) {
+        if let Some(attention) = &self.attention {
+            attention.done();
+        }
     }
     fn call_state(&mut self) {
         let current = telephony::current(&self.calls);
@@ -284,6 +301,7 @@ impl Service {
         self.retry = now() + if self.radio.complete { 0.3 } else { 3. };
         self.start.gone = now();
         self.port = None;
+        self.attention = None;
         self.data.stop_owner = false;
         self.radio = RadioState::default();
         self.health.reset();
@@ -316,6 +334,7 @@ impl Service {
             if self.data.generation != generation {
                 self.data = Session::new(generation, self.data.book.clone())?;
             }
+            self.attention = power::Attention::new(port.file.as_raw_fd());
             self.port = Some(port);
             self.radio = RadioState {
                 opened: now(),
