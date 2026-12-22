@@ -15,10 +15,12 @@ mod sip;
 mod wifi;
 mod worker;
 use ipc::Channel;
+pub(super) use link::{check_parent, wifi_link};
 use pdn::{unicast, Bearer};
 pub(crate) use policy::Access;
 use policy::Policy;
 pub(crate) use sip::check_library;
+pub(super) use worker::launch;
 pub(crate) use worker::run_worker;
 const CALL_ID: u16 = 256;
 
@@ -143,7 +145,23 @@ impl Service {
             && d.retry_v4.is_none()
             && (self.ims.access == Some(Access::Lte) || (!d.recovering && s["reachable"] != false))
     }
+    /// The link under a call is as it was. A call needs nothing else. What
+    /// the registration depends on besides can wait until it has ended.
+    fn call_carried(&self) -> bool {
+        self.ims.worker.is_some()
+            && self.calls.contains_key(&CALL_ID)
+            && match self.ims.access {
+                Some(Access::Wifi) => self.ims.bound.is_some() && self.ims.link == self.ims.bound,
+                Some(Access::Lte) => {
+                    self.port.is_some() && !self.radio.roaming && self.ims_intact()
+                }
+                None => false,
+            }
+    }
     fn access_ready(&self) -> bool {
+        self.call_carried() || self.registration_ready()
+    }
+    fn registration_ready(&self) -> bool {
         self.have_modem()
             && match self.ims.access {
                 Some(Access::Wifi) => self.ims.bound.is_some() && self.ims.link == self.ims.bound,
@@ -167,6 +185,7 @@ impl Service {
     fn sample_wifi(&mut self, t: f64) {
         let answered = self.active_ims(Access::Wifi)
             || (self.ims.policy.wifi.enabled && self.active_ims(Access::Lte));
+        let host = &self.host;
         let ims = &mut self.ims;
         if answered {
             if ims.watcher.is_none() {
@@ -195,7 +214,7 @@ impl Service {
             2.
         };
         let current = if ims.policy.wifi.enabled || ims.access == Some(Access::Wifi) {
-            link::wifi_link().ok()
+            host.wifi()
         } else {
             None
         };
@@ -227,7 +246,7 @@ impl Service {
     }
     fn begin_ims(&mut self, path: Access) -> Result<()> {
         if path == Access::Lte {
-            link::check_parent()?;
+            self.host.room_for_ims()?;
         }
         let id = card::subscription(self)?;
         self.bind_card(&id)?;
@@ -248,7 +267,8 @@ impl Service {
             self.access_ready() && self.radio.permits_ims(id.home, path == Access::Lte),
             "state-changed"
         );
-        self.ims.worker = Some(worker::Worker::start(id, pdn, self.ims.bound.as_ref())?);
+        let wifi = self.ims.bound.as_ref();
+        self.ims.worker = Some(worker::Worker::start(id, pdn, wifi, &*self.host)?);
         Ok(())
     }
     fn begin_transfer(&mut self) -> Result<()> {
@@ -261,7 +281,7 @@ impl Service {
             "state-changed"
         );
         self.confirm_ims_card()?;
-        link::check_parent()?;
+        self.host.room_for_ims()?;
         self.ims.watcher = None;
         self.ims.channel()?.send(b"pause")?;
         let started = boot_time();

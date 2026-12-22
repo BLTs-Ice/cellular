@@ -24,13 +24,9 @@ impl Health {
         }
         *self = Self::default();
     }
-    fn counts(&mut self) -> Result<(u64, u64)> {
+    fn counts(&mut self, host: &dyn host::Host) -> Result<(u64, u64)> {
         if self.stats.is_none() {
-            self.stats = Some(
-                Path::new("/sys/class/net")
-                    .join(network::interface()?)
-                    .join("statistics"),
-            );
+            self.stats = Some(host.statistics()?);
         }
         let read = |key: &str| -> Result<u64> {
             Ok(fs::read_to_string(self.stats.as_ref().unwrap().join(key))?
@@ -130,7 +126,7 @@ impl Service {
             return Ok(());
         }
         self.health.sample = at + 3.;
-        let Ok((rx, tx)) = self.health.counts() else {
+        let Ok((rx, tx)) = self.health.counts(&*self.host) else {
             self.health.stats = None;
             self.state["reachable"] = Value::Null;
             return Ok(());

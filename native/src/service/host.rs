@@ -3,6 +3,7 @@
 //! scripted modem here, so they never touch the computer they run on.
 use super::*;
 use crate::{apn::Apn, carrier::Plmn};
+use std::net::Ipv4Addr;
 
 pub(super) trait Host {
     fn known(&self, board: &Board) -> bool {
@@ -35,6 +36,23 @@ pub(super) trait Host {
         if board.detect().is_some() {
             network::clear();
         }
+    }
+    /// Where the kernel counts the packets of the data link.
+    fn statistics(&self) -> Result<PathBuf> {
+        let name = network::interface()?;
+        Ok(Path::new("/sys/class/net").join(name).join("statistics"))
+    }
+    /// The Wi-Fi interface and its address.
+    fn wifi(&self) -> Option<(String, Ipv4Addr)> {
+        ims::wifi_link().ok()
+    }
+    /// The data link is up, and the place next to it is free.
+    fn room_for_ims(&self) -> Result<()> {
+        ims::check_parent()
+    }
+    /// Run an IMS worker that owns the far end of these channels.
+    fn worker(&self, channels: &[RawFd]) -> Result<Child> {
+        ims::launch(channels)
     }
     /// Run this program again in one of its own modes.
     fn helper(&self, mode: &str, seconds: u32) -> std::io::Result<Child> {

@@ -332,6 +332,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     mod contacts;
+    mod ims;
     mod modem;
     mod pin;
     mod rat;

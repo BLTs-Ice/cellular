@@ -79,6 +79,17 @@ pub struct Pdn {
     refused: bool,
 }
 impl Pdn {
+    /// The session is as it was. That is enough for a call on it, whatever
+    /// becomes of the one for data in the meantime.
+    fn intact(&self, s: &Session) -> bool {
+        self.generation == s.generation
+            && self.owned.is_some_and(|id| {
+                !self.stopped.contains(&id)
+                    && !self.conflicts.contains(&id)
+                    && !s.active.contains_key(&id)
+                    && s.accepted != Some(id)
+            })
+    }
     pub fn observe(&mut self, f: &Frame) {
         if !matches!(f.key, (3, 769 | 770)) {
             return;
@@ -154,6 +165,9 @@ impl Service {
             p.owned
                 .is_some_and(|id| p.exclusive(id, self.saved_cid(), &self.data))
         })
+    }
+    pub(super) fn ims_intact(&self) -> bool {
+        self.ims.pdn.as_ref().is_some_and(|p| p.intact(&self.data))
     }
     pub(super) fn start_pdn(&mut self, transfer: bool) -> Result<Bearer> {
         ensure!(self.ims.pdn.is_none() && self.lte_available(), "not-ready");

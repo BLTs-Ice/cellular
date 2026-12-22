@@ -75,10 +75,11 @@ impl Service {
         Ok(())
     }
     pub(super) fn data_off(&mut self, why: Stop) -> Result<()> {
-        if self.ims.access == Some(ims::Access::Lte) {
-            self.close_ims();
-        }
         if why != Stop::Activation {
+            // An attempt that failed leaves a call on the IMS session alone.
+            if self.ims.access == Some(ims::Access::Lte) {
+                self.close_ims();
+            }
             self.data.cancel_v4();
         }
         if self.start.running() {

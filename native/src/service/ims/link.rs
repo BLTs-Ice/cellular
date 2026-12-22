@@ -36,7 +36,7 @@ fn up(l: &Value) -> bool {
 fn mux(l: &Value, n: u32) -> bool {
     l["linkinfo"]["info_kind"] == "wwan" && l["linkinfo"]["info_data"]["linkid"] == n
 }
-pub(super) fn check_parent() -> Result<()> {
+pub(in crate::service) fn check_parent() -> Result<()> {
     let data = links()?;
     ensure!(
         data.iter()
@@ -308,7 +308,7 @@ pub(super) fn wifi_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
-pub(super) fn wifi_link() -> Result<(String, Ipv4Addr)> {
+pub(in crate::service) fn wifi_link() -> Result<(String, Ipv4Addr)> {
     let mut found = None;
     // Use the primary address exactly as the Wi-Fi socket will see it.
     let s = Socket::new(Domain::IPV4, Type::DGRAM, None)?;

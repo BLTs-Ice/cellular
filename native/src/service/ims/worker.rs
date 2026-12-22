@@ -8,11 +8,16 @@ pub(super) struct Worker {
     pub deadline: f64,
     pub finished: bool,
 }
+pub(in crate::service) fn launch(channels: &[RawFd]) -> Result<Child> {
+    let mut cmd = ipc::child_process("/usr/lib/cellular/cellulard");
+    ipc::spawn(cmd.arg("--ims"), channels)
+}
 impl Worker {
     pub fn start(
         id: Subscription,
         pdn: Option<Bearer>,
         wifi: Option<&(String, Ipv4Addr)>,
+        host: &dyn host::Host,
     ) -> Result<Self> {
         let (control, remote) = Channel::pair()?;
         let (card, sim) = Channel::pair()?;
@@ -34,11 +39,7 @@ impl Worker {
             _ => bail!("invalid-link-parameters"),
         }
         control.send(&hello)?;
-        let mut cmd = ipc::child_process("/usr/lib/cellular/cellulard");
-        let child = ipc::spawn(
-            cmd.arg("--ims"),
-            &[remote.as_raw_fd(), sim.as_raw_fd(), eap.as_raw_fd()],
-        )?;
+        let child = host.worker(&[remote.as_raw_fd(), sim.as_raw_fd(), eap.as_raw_fd()])?;
         Ok(Self {
             subscriber: id,
             child,

@@ -294,7 +294,11 @@ impl Service {
                     notice!("no_call")
                 );
                 if answer {
-                    self.confirm_ims_card().context(notice!("sim_network"))?;
+                    // Without a modem nobody can be asked about the SIM, and
+                    // the call is still the one that this SIM registered for.
+                    if self.port.is_some() && !self.start.doubtful() {
+                        self.confirm_ims_card().context(notice!("sim_network"))?;
+                    }
                     ensure!(self.access_ready(), notice!("no_call"));
                 }
                 self.ims.channel()?.send(op.as_bytes())?;

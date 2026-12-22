@@ -5,7 +5,8 @@ use super::*;
 use crate::{apn::Apn, carrier::Plmn, service::host::Host};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    os::fd::OwnedFd,
+    net::Ipv4Addr,
+    os::fd::{BorrowedFd, OwnedFd},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -26,6 +27,8 @@ pub(super) struct Cell {
     pub reject: BTreeSet<Key>,
     /// Never report these sessions as active.
     pub unreachable: bool,
+    /// The modem refuses IMS sessions.
+    pub no_ims: bool,
     /// The home network accepts IPv4 sessions only.
     pub ipv4_only: bool,
     /// An occupied APN already refuses the request for an IPv4 session.
@@ -158,7 +161,7 @@ impl Cell {
         let id = self.next;
         let dual = f.num(5) == Some(3);
         let taken = self.sessions.values().any(|v| *v == apn);
-        if taken && self.strict && !dual {
+        if (taken && self.strict && !dual) || (self.no_ims && apn == "ims") {
             return vec![(answer, ints(&[(1, 0), (3, 1)]))];
         }
         self.next += 1;
@@ -231,6 +234,47 @@ pub(super) struct Phone {
     /// Every opened port is lost at the first use.
     pub hangs_up: bool,
     pub opened: u32,
+    /// The packet counters of the data link.
+    pub statistics: PathBuf,
+    /// The Wi-Fi interface has an address.
+    pub wifi: bool,
+    /// The far ends of the channels to the IMS workers, one after another.
+    pub workers: Vec<Arc<Worker>>,
+}
+
+/// An IMS worker, played by the test: the channel for its commands, and
+/// those for the SIM, which it only keeps open.
+pub(super) struct Worker(socket2::Socket, Vec<OwnedFd>);
+impl Worker {
+    pub fn say(&self, v: Value) -> Result<()> {
+        self.0.send(&serde_json::to_vec(&v)?)?;
+        Ok(())
+    }
+    /// The channels that this worker would use for the SIM are still open.
+    pub fn cards(&self) -> usize {
+        self.1.len()
+    }
+    pub fn call(&self, state: &str) -> Result<()> {
+        self.say(json!({"kind":"call","state":state,"direction":"incoming",
+            "number":"+15550100000"}))
+    }
+    /// The commands since the last time.
+    pub fn told(&self) -> Vec<String> {
+        let mut out = vec![];
+        let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+        while let Ok(n) = self.0.recv_with_flags(&mut buf, libc::MSG_DONTWAIT) {
+            if n == 0 {
+                break;
+            }
+            // SAFETY: recv has initialized the first n bytes.
+            let bytes: Vec<_> = buf[..n]
+                .iter()
+                .map(|b| unsafe { b.assume_init() })
+                .collect();
+            out.push(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        out
+    }
 }
 
 #[derive(Clone)]
@@ -249,6 +293,7 @@ impl Modem {
                 silent_start: false,
                 reject: BTreeSet::new(),
                 unreachable: false,
+                no_ims: false,
                 ipv4_only: false,
                 strict: false,
                 registered: true,
@@ -402,6 +447,29 @@ impl Host for Modem {
     fn clear(&self, _: &Board) {
         self.phone().linked = None;
     }
+    fn statistics(&self) -> Result<PathBuf> {
+        Ok(self.phone().statistics.clone())
+    }
+    fn wifi(&self) -> Option<(String, Ipv4Addr)> {
+        let up = self.phone().wifi;
+        up.then(|| ("wlan0".to_owned(), Ipv4Addr::new(192, 0, 2, 42)))
+    }
+    fn room_for_ims(&self) -> Result<()> {
+        ensure!(self.phone().linked.is_some(), "missing-main-link");
+        Ok(())
+    }
+    fn worker(&self, channels: &[RawFd]) -> Result<Child> {
+        // SAFETY: the caller keeps the descriptors open during this call.
+        let own = |fd: &RawFd| unsafe { BorrowedFd::borrow_raw(*fd) }.try_clone_to_owned();
+        let cards = channels[1..].iter().map(own).collect::<Result<_, _>>()?;
+        let worker = Arc::new(Worker(own(&channels[0])?.into(), cards));
+        // The identity and the link come first.
+        assert_eq!(worker.told().len(), 1);
+        self.phone().workers.push(worker);
+        Ok(std::process::Command::new("/usr/bin/sleep")
+            .arg("600")
+            .spawn()?)
+    }
     fn helper(&self, mode: &str, _: u32) -> std::io::Result<Child> {
         let mut phone = self.phone();
         phone.helpers.push(mode.to_owned());
@@ -426,6 +494,8 @@ pub(super) struct Rig {
     pub modem: Modem,
     pub server: UnixListener,
     dir: TempDir,
+    /// This phone can use VoLTE and Wi-Fi Calling.
+    ims: bool,
 }
 
 impl Rig {
@@ -433,25 +503,46 @@ impl Rig {
         Self::paced(PACE)
     }
     pub fn paced(times: f64) -> Result<Self> {
+        Self::phone(times, false)
+    }
+    pub fn with_ims(times: f64) -> Result<Self> {
+        Self::phone(times, true)
+    }
+    fn phone(times: f64, ims: bool) -> Result<Self> {
         pace::set(times);
         let modem = Modem::new()?;
         let dir = tempdir()?;
-        for name in ["run", "state"] {
+        for name in ["run", "state", "link"] {
             fs::create_dir(dir.path().join(name))?;
         }
+        for name in ["rx_packets", "tx_packets"] {
+            fs::write(dir.path().join("link").join(name), "1\n")?;
+        }
+        modem.phone().statistics = dir.path().join("link");
         let server = UnixListener::bind(dir.path().join("control.sock"))?;
         server.set_nonblocking(true)?;
         Ok(Self {
-            s: service(dir.path(), &modem)?,
+            s: service(dir.path(), &modem, ims)?,
             modem,
             server,
             dir,
+            ims,
         })
     }
     /// A new instance of the service finds the files of the previous one.
     pub fn restart(&mut self) -> Result<()> {
-        self.s = service(self.dir.path(), &self.modem)?;
+        self.s = service(self.dir.path(), &self.modem, self.ims)?;
         Ok(())
+    }
+    /// Wait for the next IMS worker and let it register.
+    pub fn registered(&mut self, access: &str) -> Result<Arc<Worker>> {
+        let workers = self.modem.phone().workers.len();
+        let modem = self.modem.clone();
+        self.until(60., |_| modem.phone().workers.len() > workers)?;
+        let worker = self.modem.phone().workers.last().unwrap().clone();
+        worker.say(json!({"kind":"ready"}))?;
+        self.until(5., |s| s.state["ims"] == access)?;
+        Ok(worker)
     }
     /// Where clients connect.
     pub fn path(&self) -> PathBuf {
@@ -486,16 +577,10 @@ impl Rig {
     }
 }
 
-fn service(dir: &Path, modem: &Modem) -> Result<Service> {
+fn service(dir: &Path, modem: &Modem, ims: bool) -> Result<Service> {
     let state = dir.join("state");
     let gid = state.metadata()?.gid();
-    let mut s = Service::new(
-        Board::system(dir.into()),
-        dir.join("run"),
-        state,
-        gid,
-        false,
-    )?;
+    let mut s = Service::new(Board::system(dir.into()), dir.join("run"), state, gid, ims)?;
     s.host = Box::new(modem.clone());
     s.power.helper = &["/usr/bin/cat"];
     Ok(s)
