@@ -282,9 +282,13 @@ identities, negotiate operator entitlement or implement a custom gateway
 directory. The provider requires a matching home LTE registration and an
 active user-requested data connection for VoLTE. Wi-Fi Calling can
 register without cellular coverage and still requires a provisioned SIM
-and a verified gateway. For an IMS call,
-supply the full international number starting with `+` and the country
-code. Short codes and emergency calling are unsupported.
+and a verified gateway. For an IMS call, supply the full international
+number starting with `+` and the country code, or a national number with
+its leading zero. The service completes a national number with the country
+code of the subscriber's own number. It refuses this for Italy and San
+Marino, where the zero is part of the international form. Other numbers,
+such as short codes, use circuit-switched calling even while IMS is
+registered. Emergency calling is unsupported.
 
 ## Verify the image
 

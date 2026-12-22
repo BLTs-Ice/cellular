@@ -29,6 +29,19 @@ struct AudioCodec {
         if (frame.empty() || !(frame[0]&4)) return Samples(n);
         return dec.Decode(frame.data(),frame.size());
     }
+    // A silence descriptor starts a stretch where the peer sends one frame in
+    // eight. The decoder fills the rest with comfort noise when it is told
+    // that no data arrived (frame type 15).
+    bool silence(const Bytes& frame) const {
+        if (!IsAmr(type) || frame.empty()) return false;
+        int ft=(frame[0]>>3)&15;
+        return type==Codec::AmrWb ? ft==9 : ft>=8 && ft<=11;
+    }
+    Samples comfort() {
+        Bytes none(64);
+        none[0]=15<<3|4;
+        return dec.Decode(none.data(),1);
+    }
     std::vector<Bytes> unpack(std::span<const uint8_t> pl) {
         std::vector<Bytes> frames;
         if (pl.empty() || pl.size() > 1200) return frames;
@@ -62,7 +75,7 @@ class Playout {
     int pt;
     std::optional<uint32_t> source;
     uint32_t cursor = 0;
-    bool primed = false, started = false;
+    bool primed = false, started = false, quiet = false;
     unsigned wait = 0, gaps = 0;
     std::map<uint32_t, Bytes> frames;
     Samples last;
@@ -134,10 +147,14 @@ public:
         if (it==frames.end()) {
             ++missing;
             ++gaps;
-            for (auto& x:last) x=gaps>2 ? 0 : int16_t(x/3);
-            if (gaps>=8) started=false;
+            // Silence suppression is not loss: keep the comfort noise steady
+            // instead of one burst per descriptor, and allow two late ones.
+            if (quiet) last=codec.comfort();
+            else for (auto& x:last) x=gaps>2 ? 0 : int16_t(x/3);
+            if (gaps>=(quiet ? 24U : 8U)) started=quiet=false;
         } else {
             ++played;
+            quiet=codec.silence(it->second);
             last=codec.decode(it->second);
             frames.erase(it);
             gaps=0;
@@ -191,6 +208,24 @@ int selftest() {
                 q.packet(std::span(p.data(),size_t(11)));
             }
             if (q.received!=18) return 24;
+            if (IsAmr(c)) {
+                // One descriptor in eight frames plays as unbroken comfort noise.
+                Playout quiet(codec,97);
+                int ft=c==Codec::AmrWb ? 9 : 8;
+                Bytes sid(1+AmrBytes(c,ft));
+                sid[0]=ft<<3|4;
+                auto body=PayloadFromFrame(c,sid,octet);
+                for (int k=0;k<3;++k) {
+                    uint32_t at=8*codec.n*k;
+                    Bytes pkt{0x80,97,0,uint8_t(k),uint8_t(at>>24),uint8_t(at>>16),
+                              uint8_t(at>>8),uint8_t(at),0,0,0,2};
+                    pkt.insert(pkt.end(),body.begin(),body.end());
+                    quiet.packet(pkt);
+                    for (int slot=0;slot<8;++slot)
+                        if (quiet.play().size()!=size_t(codec.n)) return 27;
+                }
+                if (quiet.played!=3 || quiet.missing<14) return 28;
+            }
         }
     std::puts("Codec, RTP, wrap, reorder, loss and duplicate checks passed");
     return 0;
@@ -254,6 +289,11 @@ int session(int fd, bool simulated) {
     if (!(in>>name>>tx.pt>>octets>>dtmf) || tx.pt<0 || tx.pt>127 || dtmf>127 ||
         dtmf< -1 || (octets!=0 && octets!=1) || CodecName(ParseCodec(name))!=name) return 37;
     AudioCodec codec(ParseCodec(name),octets==1);
+    // Optional: the highest encoder mode the peer's mode set allows.
+    if (int mode; in>>mode && mode!=-1) {
+        if (!IsAmr(codec.type) || mode<0 || mode>(codec.type==Codec::AmrWb ? 8 : 7)) return 37;
+        codec.mode=mode;
+    }
     if (!codec.open()) return 38;
     tx.tsStep=codec.n;
     uint32_t randoms[3];

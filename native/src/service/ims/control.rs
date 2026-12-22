@@ -10,9 +10,45 @@ pub(super) fn subscriber_number(value: &[u8]) -> bool {
     })
 }
 
+/// A national number written with a trunk zero. The IMS worker completes it
+/// with the subscriber's own country code.
+pub(super) fn national_number(value: &[u8]) -> bool {
+    matches!(value, [b'0', b'1'..=b'9', rest @ ..]
+        if (7..=12).contains(&rest.len()) && rest.iter().all(u8::is_ascii_digit))
+}
+
+/// The country calling code an international number starts with (ITU-T E.164).
+pub(super) fn country_code(digits: &str) -> Option<&str> {
+    const TWO: &str = "20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 \
+        57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98";
+    let size = match digits.as_bytes().first()? {
+        b'1' | b'7' => 1,
+        b'2'..=b'9' if TWO.split_ascii_whitespace().any(|c| digits.starts_with(c)) => 2,
+        b'2'..=b'9' => 3,
+        _ => return None,
+    };
+    digits.get(..size)
+}
+
+/// The number as the network addresses it. A national number drops its trunk
+/// zero and takes the subscriber's country code. Italy and San Marino keep
+/// the zero in the international form, so their national numbers are refused.
+pub(super) fn international(number: &str, country: &str) -> Option<String> {
+    if subscriber_number(number.as_bytes()) {
+        return Some(number.to_owned());
+    }
+    let known = !country.is_empty() && !matches!(country, "39" | "378");
+    let full = format!("+{country}{}", number.get(1..)?);
+    (national_number(number.as_bytes()) && known && subscriber_number(full.as_bytes()))
+        .then_some(full)
+}
+
 fn destination(raw: &str) -> Result<String> {
     let n = telephony::dial_number(raw)?;
-    ensure!(subscriber_number(n.as_bytes()), notice!("bad_number"));
+    ensure!(
+        subscriber_number(n.as_bytes()) || national_number(n.as_bytes()),
+        notice!("bad_number")
+    );
     Ok(n)
 }
 
@@ -280,12 +316,17 @@ impl Service {
                 self.preference(key, *val == "on")?;
                 return Ok(Some(String::new()));
             }
-            ["dial", ..] => {
+            ["dial", rest @ ..] => {
                 ensure!(
                     !self.occupied() && !self.ims.closing,
                     notice!("control_busy")
                 );
-                if self.ims.online.is_some() {
+                // IMS takes international numbers and national ones with a
+                // trunk zero. Short codes and service strings go to the
+                // modem's own call control, which places a circuit-switched
+                // call.
+                let subscriber = matches!(rest, [number] if destination(number).is_ok());
+                if self.ims.online.is_some() && subscriber {
                     return self.voice_command(w).map(Some);
                 }
             }
@@ -318,13 +359,43 @@ mod tests {
     #[test]
     fn dial_plan_and_safe_stats() {
         assert_eq!(destination("+1 (202) 555-0123").unwrap(), "+12025550123");
+        assert_eq!(destination("0501 555 01 23").unwrap(), "05015550123");
+        assert!(destination("00905015550123").is_err());
+        assert!(destination("5015550123").is_err());
+        for (number, code) in [
+            ("12025550123", "1"),
+            ("79161234567", "7"),
+            ("905015550123", "90"),
+            ("442079460123", "44"),
+            ("3531234567", "353"),
+            ("9981234567", "998"),
+        ] {
+            assert_eq!(country_code(number), Some(code));
+        }
+        assert_eq!(country_code("0123"), None);
+        assert_eq!(
+            international("05015550123", "90").as_deref(),
+            Some("+905015550123")
+        );
+        assert_eq!(
+            international("+905015550123", "").as_deref(),
+            Some("+905015550123")
+        );
+        for (number, country) in [
+            ("05015550123", ""),
+            ("0612345678", "39"),
+            ("155", "90"),
+            ("*100#", "90"),
+        ] {
+            assert!(international(number, country).is_none());
+        }
         assert_eq!(destination("+44 20 7946 0123").unwrap(), "+442079460123");
+        assert_eq!(destination("020 7946 0100").unwrap(), "02079460100");
         for s in [
             "112",
             "911",
             "00",
             "5551234",
-            "020 7946 0100",
             "+112",
             "+0123456789",
             "+1234567#",

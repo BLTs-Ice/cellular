@@ -35,14 +35,16 @@ struct Dialog {
     code: u16,
     accepted: bool,
     answered: bool,
+    modes: media::ModeSets,
 }
 impl Dialog {
     fn actions(&mut self, c: &mut Client, op: Op, data: &[u8]) -> Result<Vec<Action>> {
         let mut received = None;
         match op {
             Op::Dial => {
-                ensure!(super::super::control::subscriber_number(data), "ims-number");
-                self.number = std::str::from_utf8(data)?.to_owned();
+                let dialed = std::str::from_utf8(data)?;
+                self.number = super::super::control::international(dialed, &c.country)
+                    .context("ims-number")?;
                 self.direction = "outgoing";
             }
             Op::Answer => {
@@ -69,6 +71,9 @@ impl Dialog {
                         "ims-invalid"
                     );
                 }
+                if data.windows(8).any(|w| w == b"m=audio ") {
+                    self.modes = media::mode_sets(data);
+                }
                 received = Some(msg);
             }
             Op::Tone => ensure!(
@@ -79,6 +84,12 @@ impl Dialog {
             _ => {}
         }
         let mut actions = Vec::new();
+        let target = self.number.clone();
+        let data = if op == Op::Dial {
+            target.as_bytes()
+        } else {
+            data
+        };
         for n in 0..c.step(op as i32, data)? {
             let bytes = c.action(n)?;
             let arg = &bytes[1..];
@@ -96,7 +107,7 @@ impl Dialog {
                     }
                     Action::Send(arg.to_vec())
                 }
-                b'R' => Action::Reply(arg.to_vec()),
+                b'R' => Action::Reply(media::restrict(arg, &self.modes)),
                 b'E' => {
                     let state = match arg {
                         b"dialing" => "dialing",
@@ -132,7 +143,10 @@ impl Dialog {
                     self.state = state;
                     Action::State(state)
                 }
-                b'M' => Action::Audio(Leg::parse(arg, c.local, c.peer).context("ims-media-sdp")?),
+                b'M' => {
+                    let leg = Leg::parse(arg, c.local, c.peer).context("ims-media-sdp")?;
+                    Action::Audio(leg.limit(&self.modes))
+                }
                 b'T' => Action::Deadline(std::str::from_utf8(arg)?.parse::<u32>()?.clamp(1, 95)),
                 b'F' => Action::StopAudio,
                 b'K' => Action::Digit(arg.to_vec()),

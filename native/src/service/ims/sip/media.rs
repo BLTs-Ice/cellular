@@ -1,7 +1,89 @@
 //! The user audio worker receives one pre-connected RTP socket, no SIM
 //! channel, home directory, direct network access or modem device.
 use super::*;
-use std::{net::UdpSocket, os::unix::process::ExitStatusExt};
+use std::{collections::BTreeMap, net::UdpSocket, os::unix::process::ExitStatusExt};
+
+/// AMR mode sets a peer's SDP restricts each payload type to (RFC 4867, section 8.1).
+pub(super) type ModeSets = BTreeMap<i16, String>;
+
+pub(super) fn mode_sets(raw: &[u8]) -> ModeSets {
+    let mut sets = ModeSets::new();
+    let Some(end) = message::split(raw) else {
+        return sets;
+    };
+    for line in String::from_utf8_lossy(&raw[end + 4..]).lines() {
+        let Some((pt, params)) = line.strip_prefix("a=fmtp:").and_then(|l| l.split_once(' '))
+        else {
+            continue;
+        };
+        let set = params
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("mode-set="));
+        if let (Ok(pt), Some(set)) = (pt.parse::<i16>(), set) {
+            if set.len() <= 17
+                && set
+                    .split(',')
+                    .all(|m| matches!(m.as_bytes(), [b'0'..=b'8']))
+            {
+                sets.insert(pt, set.to_owned());
+            }
+        }
+    }
+    sets
+}
+
+/// An answer must repeat the mode set the offer gave its payload type. Without
+/// it the answer claims every mode, and the network ends the call as soon as it
+/// is answered.
+pub(super) fn restrict(reply: &[u8], sets: &ModeSets) -> Vec<u8> {
+    restricted(reply, sets).unwrap_or_else(|| reply.to_vec())
+}
+
+fn restricted(reply: &[u8], sets: &ModeSets) -> Option<Vec<u8>> {
+    let end = message::split(reply)?;
+    let head = std::str::from_utf8(&reply[..end]).ok()?;
+    let body = std::str::from_utf8(&reply[end + 4..]).ok()?;
+    let pt = body
+        .lines()
+        .find_map(|l| l.strip_prefix("m=audio "))?
+        .split(' ')
+        .nth(2)?
+        .parse::<i16>()
+        .ok()?;
+    let set = sets.get(&pt)?;
+    let (map, fmtp) = (format!("a=rtpmap:{pt} AMR"), format!("a=fmtp:{pt} "));
+    if !body.lines().any(|l| l.starts_with(&map)) || body.contains("mode-set=") {
+        return None;
+    }
+    let listed = body.lines().any(|l| l.starts_with(&fmtp));
+    let mut sdp = String::new();
+    for line in body.split_inclusive("\r\n") {
+        let text = line.trim_end();
+        if listed && text.starts_with(&fmtp) {
+            sdp += &format!("{text};mode-set={set}\r\n");
+            continue;
+        }
+        sdp += line;
+        if !listed && text.starts_with(&map) {
+            sdp += &format!("{fmtp}mode-set={set}\r\n");
+        }
+    }
+    let mut out = String::new();
+    let mut sized = false;
+    for line in head.split("\r\n") {
+        let length = line
+            .get(..15)
+            .is_some_and(|k| k.eq_ignore_ascii_case("content-length:"));
+        if length {
+            out += &format!("Content-Length: {}", sdp.len());
+            sized = true;
+        } else {
+            out += line;
+        }
+        out += "\r\n";
+    }
+    sized.then(|| format!("{out}\r\n{sdp}").into_bytes())
+}
 
 const UNIT: &[&str] = &[
     "/usr/bin/systemd-inhibit",
@@ -43,8 +125,25 @@ pub(super) struct Leg {
     octets: i16,
     tones: i16,
     receive: i16,
+    mode: i16,
 }
 impl Leg {
+    /// Keeps the encoder inside the peer's mode set: the usual mode when it is
+    /// allowed, otherwise the nearest one below it, otherwise the lowest.
+    pub fn limit(mut self, sets: &ModeSets) -> Self {
+        let usual = if self.codec == "AMR-WB" { 2 } else { 7 };
+        let top = if self.codec == "AMR-WB" { 8 } else { 7 };
+        if let (true, Some(set)) = (self.codec.starts_with("AMR"), sets.get(&self.pt)) {
+            let modes: Vec<i16> = set
+                .split(',')
+                .filter_map(|m| m.parse().ok())
+                .filter(|m| *m <= top)
+                .collect();
+            let below = modes.iter().filter(|m| **m <= usual).max();
+            self.mode = below.or(modes.iter().min()).copied().unwrap_or(-1);
+        }
+        self
+    }
     pub fn parse(raw: &[u8], local: Ipv6Addr, proxy: Ipv6Addr) -> Result<Self> {
         let cols: Vec<_> = std::str::from_utf8(raw)?.split_ascii_whitespace().collect();
         let [peer, port, codec, pt, octets, tones, rx] = cols.as_slice() else {
@@ -80,6 +179,7 @@ impl Leg {
             octets,
             tones,
             receive,
+            mode: -1,
         })
     }
 }
@@ -122,7 +222,11 @@ impl Media {
         self.worker = Some((child, pipe));
         let pipe = &self.worker.as_ref().unwrap().1;
         pipe.send_rtp(rtp)?;
-        pipe.send(format!("{} {} {} {}", leg.codec, leg.pt, leg.octets, leg.tones).as_bytes())?;
+        let config = format!(
+            "{} {} {} {} {}",
+            leg.codec, leg.pt, leg.octets, leg.tones, leg.mode
+        );
+        pipe.send(config.as_bytes())?;
         Ok(())
     }
     pub fn active(&self) -> bool {
@@ -224,5 +328,66 @@ mod tests {
         ] {
             assert!(Leg::parse(sample.replace(orig, bad).as_bytes(), local, proxy).is_err());
         }
+    }
+    #[test]
+    fn answer_repeats_the_offered_mode_set() {
+        let offer = b"INVITE sip:a SIP/2.0\r\nContent-Length: 0\r\n\r\nm=audio 4000 RTP/AVP 104 110 102\r\n\
+a=fmtp:104 mode-set=0,1,2;mode-change-capability=2\r\n\
+a=fmtp:110 octet-align=1;mode-set=0,1,2;mode-change-capability=2\r\n\
+a=fmtp:102 mode-change-capability=2\r\na=fmtp:108 mode-set=0,9\r\n";
+        let sets = mode_sets(offer);
+        assert_eq!(sets.len(), 2);
+        assert_eq!(sets[&110], "0,1,2");
+        let body = "m=audio 50004 RTP/AVP 110 105\r\na=rtpmap:110 AMR-WB/16000/1\r\n\
+a=fmtp:110 octet-align=1\r\na=rtpmap:105 telephone-event/16000\r\na=fmtp:105 0-15\r\n";
+        let reply = format!(
+            "SIP/2.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let out = restrict(reply.as_bytes(), &sets);
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.contains("a=fmtp:110 octet-align=1;mode-set=0,1,2\r\n"));
+        assert!(text.contains("a=fmtp:105 0-15\r\n"));
+        assert!(Message::parse(&out).is_ok());
+        assert_eq!(restrict(&out, &sets), out);
+        let plain = reply
+            .replace("110", "104")
+            .replace("a=fmtp:104 octet-align=1\r\n", "");
+        let plain = plain.replace(
+            &format!("Length: {}", body.len()),
+            &format!("Length: {}", body.len() - 26),
+        );
+        let out = restrict(plain.as_bytes(), &sets);
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.contains("AMR-WB/16000/1\r\na=fmtp:104 mode-set=0,1,2\r\na=rtpmap:105"));
+        assert!(Message::parse(&out).is_ok());
+        assert_eq!(
+            restrict(reply.as_bytes(), &ModeSets::new()),
+            reply.as_bytes()
+        );
+        let error = b"SIP/2.0 486 Busy Here\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(restrict(error, &sets), error);
+    }
+    #[test]
+    fn encoder_mode_stays_inside_the_mode_set() {
+        let local = "2001:db8::1".parse().unwrap();
+        let proxy = "2001:db8::2".parse().unwrap();
+        let leg = |codec: &str, set: &str| {
+            let raw = format!("2001:db8::3 32000 {codec} 99 1 100 101");
+            let sets = ModeSets::from([(99, set.to_owned())]);
+            Leg::parse(raw.as_bytes(), local, proxy)
+                .unwrap()
+                .limit(&sets)
+                .mode
+        };
+        assert_eq!(leg("AMR-WB", "0,1,2"), 2);
+        assert_eq!(leg("AMR-WB", "0,1"), 1);
+        assert_eq!(leg("AMR-WB", "4,8"), 4);
+        assert_eq!(leg("AMR", "0,2,4,7"), 7);
+        assert_eq!(leg("AMR", "0,2,4"), 4);
+        assert_eq!(leg("PCMA", "0,1"), -1);
+        let none = ModeSets::new();
+        let raw = b"2001:db8::3 32000 AMR-WB 99 1 100 101";
+        assert_eq!(Leg::parse(raw, local, proxy).unwrap().limit(&none).mode, -1);
     }
 }

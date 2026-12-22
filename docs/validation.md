@@ -199,6 +199,24 @@ then join a known network. Confirm the same dialog, a switch in
 traffic on the new path and speech in both directions before testing
 the return to LTE. Record a refused switch and any loss of media separately.
 
+### Call and suspend fixes on D211
+
+On 18 and 19 December 2026 an Intel iPhone 8 Plus (D211) ran the changes
+below on top of `8989e14`, in local builds with extra diagnostic logging.
+The kernel had unpublished IOSM and suspend changes. The exact published
+revision has not been run on a phone.
+
+* Some calls ended as soon as they were answered. The network had rejected
+  an SDP answer that left out the offered AMR mode set. With the mode set
+  repeated, later incoming and outgoing calls stayed up.
+* The listener confirmed that comfort noise no longer clicks while the
+  other side is silent.
+* A national number with a leading zero was placed over VoLTE and connected.
+
+The bottom microphone is quiet on this phone: the other side heard speech
+only from very close. Its input was about five to six times weaker than the
+top one. The cause is unknown and these changes do not address it.
+
 ## Earlier hardware tests
 
 The following hardware results predate the Rust port. They apply to the
