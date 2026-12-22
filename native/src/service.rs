@@ -38,6 +38,7 @@ mod region;
 mod reporting;
 mod sim;
 mod socket;
+mod start;
 mod voice;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -105,9 +106,9 @@ pub struct Service {
     retry: f64,
     region_at: f64,
     region_tries: u8,
-    preparing: Option<Child>,
-    boot_retry: f64,
-    boot_delay: u32,
+    start: start::Start,
+    /// How much longer the phone has been up than awake, as last seen.
+    slept: f64,
     health: health::Health,
     ims: ims::Ims,
 }
@@ -124,7 +125,7 @@ impl Service {
             cellular::board::snapshot(&storage.join("settings.json")).unwrap_or_else(|_| json!({}));
         let (umts, lte) = (prefs["umts"] != false, prefs["lte"] != false);
         let mut state = json!({
-            "hardware":false,"modem":false,"registered":false,"data":false,
+            "hardware":false,"modem":false,"modem_state":"off","registered":false,"data":false,
             "data_wanted":prefs["data"]==true,"reachable":null,
             "busy":"","error":"","rat":"","bars":0,"signal":0,
             "lte":lte,"umts":umts,"max":rat_limit(umts,lte),
@@ -140,6 +141,7 @@ impl Service {
             json!({})
         };
         let ims = ims::Ims::new(supported, &storage, &mut state);
+        let start = start::Start::load(&run);
         Ok(Self {
             board,
             host: Box::new(host::Phone),
@@ -165,9 +167,8 @@ impl Service {
             retry: 0.0,
             region_at: 0.,
             region_tries: 0,
-            preparing: None,
-            boot_retry: 0.,
-            boot_delay: 60,
+            start,
+            slept: boot_time() - now(),
             health: health::Health::default(),
             ims,
         })
@@ -176,6 +177,7 @@ impl Service {
     fn publish(&mut self) -> Result<()> {
         let p = self.board.detect();
         self.state["hardware"] = json!(p.is_some());
+        self.state["modem_state"] = json!(self.modem_state());
         self.state["sim_lock"] = json!(self.radio.sim.status.lock.label());
         self.state["sim_pin_enabled"] = json!(self.radio.sim.status.enabled);
         self.state["capabilities"] = p
@@ -237,6 +239,10 @@ impl Service {
         self.save_prefs()?;
         self.publish()
     }
+    /// Calls that the modem itself controls. It numbers them in one byte.
+    fn modem_calls(&self) -> usize {
+        self.calls.range(..=u16::from(u8::MAX)).count()
+    }
     /// The modem can no longer report how its calls end. An IMS call has
     /// its own worker, which decides about it.
     fn drop_calls(&mut self) {
@@ -278,60 +284,13 @@ impl Service {
         );
         self.drop_calls();
     }
-    fn cold_start(&mut self) -> Result<()> {
-        let failure = if let Some(child) = &mut self.preparing {
-            let Some(status) = child.try_wait()? else {
-                return Ok(());
-            };
-            self.preparing = None;
-            self.retry = 0.;
-            if status.success() && self.host.present(&self.board, RPC) {
-                self.boot_delay = 60;
-                self.message("error", notice!(""));
-                return self.busy("");
-            }
-            notice!(
-                "prepare_failed_retry",
-                status.code().unwrap_or(-1),
-                self.boot_delay
-            )
-        } else {
-            // Whatever is chosen for data, calls and messages need the modem.
-            if self.port.is_some()
-                || now() < self.boot_retry
-                || self.host.present(&self.board, RPC)
-                || !self.host.known(&self.board)
-                || self.host.busy()
-            {
-                return Ok(());
-            }
-            match self.host.helper("--prepare", 420) {
-                Ok(child) => {
-                    self.preparing = Some(child);
-                    // Announced a while ago, and happening now. Any other
-                    // reason stays visible until the modem is back.
-                    if self.state["error_code"]
-                        .as_str()
-                        .is_some_and(|code| code.starts_with("prepare_"))
-                    {
-                        self.message("error", notice!(""));
-                    }
-                    return self.busy("preparing");
-                }
-                Err(_) => notice!("prepare_error_retry", self.boot_delay),
-            }
-        };
-        self.boot_retry = now() + f64::from(self.boot_delay);
-        self.boot_delay = (self.boot_delay * 2).min(1800);
-        self.message("error", failure);
-        self.busy("")
-    }
     /// Open the port and set it up. A step that fails is repeated on the
     /// same port, because an indication may already have arrived on it.
     fn attach(&mut self) -> Result<()> {
         if self.radio.complete
             || self.radio.sim.waiting
-            || self.preparing.is_some()
+            || self.start.running()
+            || self.start.silent()
             || now() < self.retry
         {
             return Ok(());
@@ -341,7 +300,7 @@ impl Service {
             if !self.host.present(&self.board, RPC) || self.host.busy() {
                 return Ok(());
             }
-            let port = Port::new(self.host.open(&self.board)?)?;
+            let port = self.open_port()?;
             let generation = self.host.generation(&port)?;
             if self.data.generation != generation {
                 self.data = Session::new(generation, self.data.book.clone())?;
@@ -351,7 +310,7 @@ impl Service {
         }
         if self.state["modem"] != true {
             ensure!(
-                self.ask((1, 269), vec![])?.require(1)? == 4,
+                self.request((1, 269), vec![], 3.)?.require(1)? == 4,
                 notice!("modem_not_ready")
             );
             self.ask((1, 18), subscription(INDICATIONS))?;
@@ -466,6 +425,9 @@ pub fn serve(board: Board, supported: bool) -> Result<()> {
     unlink(&path)?;
     let server = socket::listen(&path, gid)?;
     let result = svc.event_loop(&server);
+    if result.is_ok() {
+        let _ = unlink(svc.run.join("modem-start.json"));
+    }
     svc.resume_reports();
     svc.close_ims();
     let _ = unlink(path);

@@ -52,7 +52,7 @@ fn run() -> Result<u8> {
     let board = Board::system(pkg.to_owned());
     match mode {
         "--probe-link" => return network::probe(),
-        "--prepare" => prepare::prepare(&board)?,
+        "--prepare" | "--restart" => prepare::prepare(&board, mode == "--restart")?,
         "--ims" => service::ims::run_worker()?,
         "" | "--check" => {
             let library = service::ims::check_library(pkg);
@@ -83,7 +83,9 @@ fn main() -> ExitCode {
             {
                 Some("--check") => eprintln!("Provider verification failed: {e}"),
                 // Only fixed texts and system errors. No modem data.
-                Some("--prepare") => eprintln!("cellular: modem not prepared: {e}"),
+                Some("--prepare" | "--restart") => {
+                    eprintln!("cellular: modem not prepared: {e}");
+                }
                 _ => eprintln!("Cellular service unavailable"),
             }
             ExitCode::FAILURE

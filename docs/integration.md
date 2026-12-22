@@ -344,13 +344,47 @@ take effect on the phone.
 | --- | --- |
 | `cellular max 2g`, `cellular max 3g`, `cellular max 4g` | Set the highest permitted radio technology |
 | `cellular data on` or `cellular data off` | Change packet service preference |
+| `cellular modem restart` | Restart the modem, see [below](#when-the-modem-stops-answering) |
 | `cellular ims status` | Check the active registration and renewal count where IMS is supported |
 | `cellular ims volte on` or `off` | Change the LTE voice preference |
 | `cellular ims wifi on` or `off` | Change the Wi-Fi Calling preference |
 
-The service blocks suspend while a call is ringing, connecting or active.
-While it runs, it also lets the modem wake the phone if the kernel offers
-a `power/wakeup` control for the modem's PCI device.
+The service blocks suspend while a call is ringing, connecting or active,
+and for up to two minutes while it starts the modem. While it runs, it also
+lets the modem wake the phone if the kernel offers a `power/wakeup` control
+for the modem's PCI device.
+
+### When the modem stops answering
+
+`modem_state` in the snapshot tells how the modem is doing.
+
+| `modem_state` | Meaning |
+| --- | --- |
+| `off` | No supported modem was found |
+| `starting` | It is being started, or the service is connecting to it |
+| `ready` | It answers. See `registered` and `sim_lock` for the network and the SIM |
+| `silent` | It stopped answering. A restart follows as soon as it is allowed |
+| `restarting` | The service is restarting it |
+| `dead` | Three restarts did not help. Ask the user to restart the phone |
+
+The service calls the modem silent after three requests and ten seconds
+without a message of any kind. It then binds the kernel driver to the modem
+again, which takes a few seconds and keeps the modem's firmware running if
+that is still alive. If only the modem's boot ROM is left, the service loads
+the firmware again, as after a cold boot. It never resets the PCI bus.
+
+- **Never during a call.** An active call keeps the modem from being
+  restarted, over Wi-Fi as well. A hang-up works even if the modem does not
+  confirm it. A call that nobody answered ends after 30 seconds of silence,
+  and a connected one after five minutes.
+- **Not too often.** The first restart happens at once. The next one waits
+  for one minute after it, and each further one twice as long as before, up
+  to half an hour. Ten minutes without trouble start this over.
+- **Commands fail quickly** with `modem_silent`. Preferences such as
+  `data on` or `max 3g` are saved nevertheless.
+- `cellular modem restart` asks for a restart at once. It is refused during
+  a call. The reply comes before the restart is finished. Follow
+  `modem_state` for its result.
 
 The snapshot lives at `/run/cellular/status.json`. The control socket
 at `/run/cellular/control.sock` is mode 0660 for root and the desktop

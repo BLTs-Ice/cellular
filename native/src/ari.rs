@@ -314,17 +314,28 @@ pub trait Radio {
         Ok(f)
     }
     fn request(&mut self, key: Key, fields: Vec<Field>, seconds: f64) -> Result<Frame> {
-        let trx = self.port()?.send(key, fields, None)?;
-        let deadline = now() + seconds;
-        loop {
-            let f = self.receive(deadline)?;
-            if matches_reply(&f, key, trx)? {
-                return Ok(f);
-            }
-        }
+        transact(self, key, fields, seconds)
     }
     fn ask(&mut self, key: Key, fields: Vec<Field>) -> Result<Frame> {
         self.request(key, fields, 5.0)
+    }
+}
+
+/// Send a request and wait for its answer. Whatever else arrives in the
+/// meantime is observed as usual.
+pub fn transact<R: Radio + ?Sized>(
+    radio: &mut R,
+    key: Key,
+    fields: Vec<Field>,
+    seconds: f64,
+) -> Result<Frame> {
+    let trx = radio.port()?.send(key, fields, None)?;
+    let deadline = now() + seconds;
+    loop {
+        let f = radio.receive(deadline)?;
+        if matches_reply(&f, key, trx)? {
+            return Ok(f);
+        }
     }
 }
 

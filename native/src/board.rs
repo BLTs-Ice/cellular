@@ -116,6 +116,31 @@ impl Board {
             == Some(&self.path("/sys/module/iosm"))
     }
 
+    /// Take the driver off the modem and put it back. Both run the same code
+    /// as unloading and loading the module, and they still work when an
+    /// update has removed the modules of the running kernel. `before` runs
+    /// once it is certain to happen.
+    pub fn rebind(&self, before: impl FnOnce()) -> Result<()> {
+        ensure!(self.detect().is_some() && self.bound(), "unexpected driver");
+        // All ones: the link to the modem is down. Only a restart of the
+        // phone brings it back, and touching the device could take the
+        // phone down with it.
+        let mut id = [0; 4];
+        File::open(self.path(PCI).join("config"))?.read_exact(&mut id)?;
+        ensure!(id == [0x86, 0x80, 0x80, 0x74], "the modem is not reachable");
+        before();
+        self.driver("unbind")?;
+        self.bind()
+    }
+    pub fn bind(&self) -> Result<()> {
+        self.driver("bind")
+    }
+    fn driver(&self, action: &str) -> Result<()> {
+        let device = Path::new(PCI).file_name().context("no address")?;
+        let file = self.path("/sys/bus/pci/drivers/iosm").join(action);
+        Ok(fs::write(file, device.as_encoded_bytes())?)
+    }
+
     fn port_number(&self, port: &str) -> Option<u64> {
         if !matches!(port, ROM | RPC) || !self.bound() {
             return None;
@@ -245,6 +270,12 @@ fn safe_status(path: &Path) -> Value {
         ) {
             safe["sim_lock"] = status["sim_lock"].clone();
         }
+        if matches!(
+            status["modem_state"].as_str(),
+            Some("off" | "starting" | "ready" | "silent" | "restarting" | "dead")
+        ) {
+            safe["modem_state"] = status["modem_state"].clone();
+        }
         if matches!(status["rat"].as_str(), Some("2G" | "3G" | "4G")) {
             safe["rat"] = status["rat"].clone();
         }
@@ -287,13 +318,31 @@ mod tests {
         let _sock = UnixListener::bind(run.join("control.sock"))?;
         fs::write(
             run.join("status.json"),
-            r#"{"data":true,"modem":"secret","imei":4,"rat":"3G","ims":"other"}"#,
+            r#"{"data":true,"modem":"secret","imei":4,"rat":"3G","ims":"other","modem_state":"IMEI"}"#,
         )?;
         assert_eq!(b.report()["service"], json!({"data":true,"rat":"3G"}));
         fs::create_dir(pci.join("driver"))?;
         symlink(b.path("/sys/module/iosm"), pci.join("driver/module"))?;
         assert!(b.bound());
         assert!(!b.present(ROM));
+        // A new binding writes the modem's own address, and nothing at all
+        // while the link is down or the device is another one.
+        let driver = b.path("/sys/bus/pci/drivers/iosm");
+        fs::create_dir_all(&driver)?;
+        for (config, allowed) in [
+            (&[0xff; 64][..], false),
+            (&[0xe4, 0x14, 0x80, 0x74][..], false),
+            (&[0x86][..], false),
+            (&[0x86, 0x80, 0x80, 0x74, 6, 0][..], true),
+        ] {
+            fs::write(driver.join("unbind"), "")?;
+            fs::write(driver.join("bind"), "")?;
+            fs::write(pci.join("config"), config)?;
+            assert_eq!(b.rebind(|| ()).is_ok(), allowed);
+            let expected = if allowed { "0000:01:00.0" } else { "" };
+            assert_eq!(fs::read_to_string(driver.join("unbind"))?, expected);
+            assert_eq!(fs::read_to_string(driver.join("bind"))?, expected);
+        }
         fs::write(pci.join("vendor"), "0x14e4")?;
         assert!(b.detect().is_none());
         assert!(!b.report()["iosm"].as_bool().unwrap());

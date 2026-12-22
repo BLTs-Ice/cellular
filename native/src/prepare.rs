@@ -1,8 +1,10 @@
 //! Cold preparation runs under its own lock. It never starts a data
 //! session. The owner re-reads the user's latest data choice afterwards.
+//! It also restarts a modem that no longer answers. The owner has closed
+//! the port by then, and decides how often this may happen.
 use crate::{
     ari::*,
-    firmware,
+    firmware, network,
     settings::settings,
     sim_pin::{Lock, Status},
     sys::*,
@@ -83,7 +85,18 @@ pub fn ready(port: &mut impl Radio, ticket: impl FnOnce() -> Result<Vec<u8>>) ->
     Ok(())
 }
 
-pub fn prepare(board: &Board) -> Result<()> {
+/// Bind the driver to the modem once more. A modem that still runs keeps its
+/// firmware and its registration.
+fn rebind(board: &Board) -> Result<()> {
+    board.rebind(|| {
+        // The driver may free what a link that is up still uses. The one for
+        // IMS goes away with the network namespace of its worker.
+        network::down();
+        nap(0.5);
+    })
+}
+
+pub fn prepare(board: &Board, restart: bool) -> Result<()> {
     let began = now();
     let lock = OpenOptions::new().append(true).create(true).open(LOCK)?;
     lock.try_lock()?;
@@ -92,26 +105,45 @@ pub fn prepare(board: &Board) -> Result<()> {
         "unknown device"
     );
     let driver = Path::new(PCI).join("driver");
+    let bound = |seconds| until(now() + seconds, || Ok(driver.exists()));
+    let port = || {
+        until(
+            now() + 10.0,
+            || Ok(board.present(ROM) || board.present(RPC)),
+        )
+    };
+    let mut fresh = false;
     if !driver.exists() {
         run(&["/usr/bin/modprobe", "iosm"], 15)?;
-        until(now() + 10.0, || Ok(driver.exists()))?;
+        if bound(2.0).is_err() {
+            // Loaded already. A restart did not get past taking it off.
+            board.bind()?;
+            bound(10.0)?;
+        }
+        fresh = true;
     }
     ensure!(board.bound(), "unexpected PCI driver");
+    if restart && !fresh {
+        rebind(board)?;
+        step(began, "driver bound again");
+        fresh = true;
+    }
+    if port().is_err() {
+        // The driver has given the modem up, or never got an answer.
+        ensure!(!fresh, "no modem port");
+        rebind(board)?;
+        step(began, "driver bound again");
+        port()?;
+    }
     if board.present(RPC) {
         return Ok(());
     }
-    until(
-        now() + 10.0,
-        || Ok(board.present(ROM) || board.present(RPC)),
-    )?;
-    if !board.present(RPC) {
-        // A modem in its boot ROM has forgotten every session.
-        for record in [PDP, STOP] {
-            unlink(record)?;
-        }
-        firmware::boot(board)?;
-        step(began, "firmware sent");
+    // A modem in its boot ROM has forgotten every session.
+    for record in [PDP, STOP] {
+        unlink(record)?;
     }
+    firmware::boot(board)?;
+    step(began, "firmware sent");
     let end = now() + 145.0;
     until(end, || Ok(board.present(RPC)))?;
     step(began, "modem port present");

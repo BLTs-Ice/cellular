@@ -131,7 +131,7 @@ impl Service {
     pub(super) fn sim_idle(&self) -> Result<()> {
         ensure!(
             !self.occupied()
-                && self.preparing.is_none()
+                && !self.start.running()
                 && !self.ims.moving()
                 && self.state["ims_stopping"] != true
                 && !self.data.closing()

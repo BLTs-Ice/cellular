@@ -209,6 +209,10 @@ pub(super) struct Phone {
     pub linked: Option<Value>,
     pub helpers: Vec<String>,
     pub busy: bool,
+    /// A new binding of the driver gets a silent modem to answer again.
+    pub revive: bool,
+    /// The driver does not open the port of a silent modem and removes it.
+    pub tells: bool,
 }
 
 #[derive(Clone)]
@@ -343,6 +347,10 @@ impl Host for Modem {
         self.phone().port == Some(port)
     }
     fn open(&self, _: &Board) -> Result<File> {
+        if self.phone().tells && self.cell().silent {
+            self.unplug();
+            return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
+        }
         let line = self.phone().line.as_ref().context("no port")?.try_clone()?;
         Ok(File::from(OwnedFd::from(line)))
     }
@@ -367,7 +375,19 @@ impl Host for Modem {
         self.phone().linked = None;
     }
     fn helper(&self, mode: &str, _: u32) -> std::io::Result<Child> {
-        self.phone().helpers.push(mode.to_owned());
+        let mut phone = self.phone();
+        phone.helpers.push(mode.to_owned());
+        let (revive, tells) = (phone.revive, phone.tells);
+        drop(phone);
+        if mode == "--restart" {
+            self.unplug();
+            if revive {
+                self.cell().silent = false;
+            }
+            if revive || !tells {
+                self.plug().expect("socket pair");
+            }
+        }
         std::process::Command::new("/usr/bin/true").spawn()
     }
 }
@@ -382,7 +402,10 @@ pub(super) struct Rig {
 
 impl Rig {
     pub fn new() -> Result<Self> {
-        pace::set(PACE);
+        Self::paced(PACE)
+    }
+    pub fn paced(times: f64) -> Result<Self> {
+        pace::set(times);
         let modem = Modem::new()?;
         let dir = tempdir()?;
         for name in ["run", "state"] {

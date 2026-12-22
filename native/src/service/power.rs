@@ -1,5 +1,6 @@
-//! Stay awake for the length of a call and let the modem wake the phone
-//! for the next one. Both end with the service.
+//! Stay awake for the length of a call, or while the modem is being brought
+//! up, and let the modem wake the phone for the next call. Both end with
+//! the service.
 use super::*;
 use std::os::unix::process::CommandExt;
 
@@ -9,7 +10,7 @@ const HOLD: &[&str] = &[
     "--what=sleep",
     "--mode=block",
     "--who=cellular",
-    "--why=Phone call",
+    "--why=Phone call or modem start",
     "/usr/bin/sleep",
     "infinity",
 ];
@@ -18,7 +19,7 @@ const HOLD_SECONDS: u32 = 6 * 3600;
 
 pub(super) struct Power {
     pub(super) helper: &'static [&'static str],
-    hold: Option<Child>,
+    held: Option<Child>,
     armed: Option<PathBuf>,
 }
 
@@ -26,7 +27,7 @@ impl Default for Power {
     fn default() -> Self {
         Self {
             helper: HOLD,
-            hold: None,
+            held: None,
             armed: None,
         }
     }
@@ -43,23 +44,23 @@ fn stop(mut child: Child) {
 }
 
 impl Power {
-    /// Block suspend while any call is ringing, connecting or active.
-    pub(super) fn call(&mut self, busy: bool) {
-        if let Some(child) = &mut self.hold {
+    /// Block suspend while there is something to stay awake for.
+    pub(super) fn hold(&mut self, busy: bool) {
+        if let Some(child) = &mut self.held {
             if !matches!(child.try_wait(), Ok(None)) {
-                self.hold = None;
+                self.held = None;
             }
         }
-        match (busy, self.hold.is_some()) {
+        match (busy, self.held.is_some()) {
             (true, false) => {
                 // A failed helper only loses the hold. Calls still work
                 // while the phone is otherwise kept awake.
-                self.hold = command(self.helper, HOLD_SECONDS)
+                self.held = command(self.helper, HOLD_SECONDS)
                     .process_group(0)
                     .spawn()
                     .ok();
             }
-            (false, true) => stop(self.hold.take().expect("held")),
+            (false, true) => stop(self.held.take().expect("held")),
             _ => {}
         }
     }
@@ -82,7 +83,7 @@ impl Power {
 
 impl Drop for Power {
     fn drop(&mut self) {
-        if let Some(child) = self.hold.take() {
+        if let Some(child) = self.held.take() {
             stop(child);
         }
         if let Some(file) = self.armed.take() {
@@ -122,22 +123,22 @@ mod tests {
     fn hold_is_idempotent_and_released_when_calls_end() {
         let mut power = Power::default();
         power.helper = &["/usr/bin/sleep", "30"];
-        power.call(false);
-        assert!(power.hold.is_none());
-        power.call(true);
-        let first = power.hold.as_ref().map(Child::id);
+        power.hold(false);
+        assert!(power.held.is_none());
+        power.hold(true);
+        let first = power.held.as_ref().map(Child::id);
         assert!(first.is_some());
-        power.call(true);
-        assert_eq!(power.hold.as_ref().map(Child::id), first);
+        power.hold(true);
+        assert_eq!(power.held.as_ref().map(Child::id), first);
         let started = now();
-        power.call(false);
-        assert!(power.hold.is_none() && now() - started < 5.);
+        power.hold(false);
+        assert!(power.held.is_none() && now() - started < 5.);
         // A helper that ends by itself is replaced while the call lasts.
         power.helper = &["/usr/bin/true"];
-        power.call(true);
+        power.hold(true);
         nap(0.3);
-        power.call(true);
-        assert!(power.hold.is_some());
-        power.call(false);
+        power.hold(true);
+        assert!(power.held.is_some());
+        power.hold(false);
     }
 }

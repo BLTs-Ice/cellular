@@ -295,7 +295,12 @@ impl Service {
             return Ok(());
         }
         self.reconcile_return(t);
-        if self.occupied() || self.ims.closing || self.state["busy"] != "" || self.ims.moving() {
+        if self.occupied()
+            || self.ims.closing
+            || self.state["busy"] != ""
+            || self.ims.moving()
+            || self.start.doubtful()
+        {
             return Ok(());
         }
         let settling = self.ims.link.is_some() && t - self.ims.link_since < 5.;
@@ -352,6 +357,10 @@ impl Service {
         if self.ims.access.is_some() {
             self.cleanup_ims("worker-timeout");
         }
+    }
+    /// The modem goes away under it.
+    pub(super) fn drop_ims(&mut self) {
+        self.cleanup_ims("state-changed");
     }
     fn cleanup_ims(&mut self, outcome: &str) {
         let Some(path) = self.ims.access else {

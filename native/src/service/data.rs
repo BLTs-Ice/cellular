@@ -81,7 +81,7 @@ impl Service {
         if why != Stop::Activation {
             self.data.cancel_v4();
         }
-        if self.preparing.is_some() {
+        if self.start.running() {
             update(&mut self.state, json!({"data":false,"reachable":null}));
             return Ok(());
         }
@@ -364,9 +364,10 @@ impl Service {
     }
 
     pub(super) fn data_on(&mut self) -> Result<()> {
-        if self.preparing.is_some() || self.data.waiting_rat || self.state["data"] == true {
+        if self.start.running() || self.data.waiting_rat || self.state["data"] == true {
             return Ok(());
         }
+        ensure!(!self.start.silent(), notice!("modem_silent"));
         if self.port.is_none() {
             ensure!(self.host.known(&self.board), notice!("no_modem"));
             ensure!(!self.host.busy(), notice!("busy_elsewhere"));
@@ -374,7 +375,7 @@ impl Service {
                 self.retry = 0.;
                 self.attach()?;
             } else {
-                return self.cold_start();
+                return self.start_modem();
             }
             ensure!(self.port.is_some(), notice!("control_busy"));
             if self.data.waiting_rat || self.state["data"] == true {
@@ -406,6 +407,7 @@ impl Service {
     pub(super) fn retry_data(&mut self) -> Result<()> {
         if !self.radio.complete
             || self.radio.sim.waiting
+            || self.start.doubtful()
             || self.data.closing()
             || !self.radio.ps_home
             || self.data.waiting_rat

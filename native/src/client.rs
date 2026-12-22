@@ -22,6 +22,7 @@ const HELP: &str = "Control the Intel cellular service.
 Usage:
   cellular doctor
   cellular status
+  cellular modem restart
   cellular data on|off|toggle
   cellular max 2g|3g|4g
   cellular ims status

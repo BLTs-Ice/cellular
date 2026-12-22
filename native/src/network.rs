@@ -312,6 +312,13 @@ pub fn clear() {
     }
 }
 
+/// Before the driver goes away.
+pub fn down() {
+    if let Ok(dev) = interface() {
+        let _ = run(&["ip", "link", "set", "dev", &dev, "down"], 15);
+    }
+}
+
 // Called by a separate, bounded process. Distinguish a pair of actual
 // timeouts from TLS, source selection and configuration failures.
 pub fn probe() -> Result<u8> {

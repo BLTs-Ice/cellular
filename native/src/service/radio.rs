@@ -69,7 +69,17 @@ impl Radio for Service {
     fn port(&mut self) -> Result<&mut Port> {
         self.port.as_mut().context(notice!("modem_not_connected"))
     }
+    fn request(&mut self, key: Key, fields: Vec<Field>, seconds: f64) -> Result<Frame> {
+        ensure!(!self.start.silent(), notice!("modem_silent"));
+        let (began, heard) = (now(), self.start.count());
+        let result = transact(self, key, fields, seconds);
+        if result.as_ref().is_err_and(timed_out) && self.start.count() == heard {
+            self.start.missed(began);
+        }
+        result
+    }
     fn observe(&mut self, f: &Frame) -> Result<()> {
+        self.start.heard();
         match f.key {
             (11, 776 | 778) => self.sim_event(f),
             (2, 786 | 787) => {

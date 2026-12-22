@@ -164,8 +164,14 @@ impl Service {
                         telephony::PRIORITY
                     },
                 )?;
+                if !answer && self.start.silent() {
+                    // Nothing is left that could confirm it.
+                    self.drop_calls();
+                    return Ok(format!("call={id}"));
+                }
                 return telephony::action(self, answer, id);
             }
+            ["modem", "restart"] => self.restart_modem()?,
             ["status"] => {}
             _ => bail!(notice!("unknown_command")),
         }
@@ -215,11 +221,7 @@ impl Service {
                 format!("error: {}\n", describe(&e))
             }
         };
-        self.busy(if self.preparing.is_some() {
-            "preparing"
-        } else {
-            ""
-        })?;
+        self.busy(self.start.busy())?;
         stream.write_all(reply.as_bytes())?;
         Ok(())
     }
@@ -228,6 +230,9 @@ impl Service {
         if let Some(p) = &self.port {
             if p.buffered() || ready.contains(&p.file.as_raw_fd()) {
                 self.until(0.3, |_| false)?;
+            }
+            if self.start.doubtful() {
+                return self.check_modem();
             }
             if now() >= self.radio.poll && self.state["modem"] == true {
                 self.poll_card()?;
@@ -251,6 +256,12 @@ impl Service {
 
     /// Wait up to `idle` seconds for input, then do everything that is due.
     fn turn(&mut self, server: &UnixListener, idle: f64) -> Result<()> {
+        let slept = boot_time() - now();
+        if slept - self.slept > 1. {
+            // Waking up is when a modem turns out to be lost.
+            self.slept = slept;
+            self.radio.poll = 0.;
+        }
         if let Err(e) = self.attach() {
             if e.is::<Lost>() {
                 self.detach();
@@ -267,6 +278,8 @@ impl Service {
             &fds,
             if self.port.as_ref().is_some_and(Port::buffered) {
                 0.
+            } else if self.start.running() || self.start.doubtful() {
+                idle.min(0.5)
             } else {
                 idle
             },
@@ -290,9 +303,10 @@ impl Service {
         if let Err(e) = self.check_stopped() {
             self.error(&e);
         }
-        self.power.call(self.state["call"] != "idle");
+        self.power
+            .hold(self.state["call"] != "idle" || self.start.awake());
         self.bridge();
-        self.cold_start()?;
+        self.start_modem()?;
         self.retry_data()?;
         if let Err(e) = self.monitor() {
             self.error(&e);
@@ -314,6 +328,7 @@ mod tests {
     mod pin;
     mod rat;
     mod recovery;
+    mod silence;
     mod start;
     use super::*;
     use std::io::{BufRead, BufReader};

@@ -1,6 +1,7 @@
 {
   "busy.preparing": "Preparing the modem",
   "busy.starting": "Starting the modem",
+  "busy.restarting_modem": "Restarting the modem",
   "busy.connecting": "Connecting",
   "busy.closing": "Turning off",
   "busy.applying_rat": "Applying the network type",
@@ -16,6 +17,8 @@
   "error.data_apn": "Check the internet APN for this SIM in /etc/cellular/apns.json",
   "error.modem_not_connected": "The modem is not connected",
   "error.modem_lost": "The connection to the modem was lost",
+  "error.modem_silent": "The modem does not answer",
+  "error.modem_dead": "The modem does not respond. Restart the phone",
   "error.rat_refused": "The modem refused the network type",
   "error.rat_unconfirmed": "The modem did not confirm the network type",
   "error.activation_missing": "Closed a data call that never reported activation",
