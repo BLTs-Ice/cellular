@@ -35,7 +35,8 @@ Check the saved data and IMS preferences before enabling the new unit.
 
 Update Phone and Mobile Data together. For a custom desktop profile, use
 `/usr/bin/cellular` and the paths below. The package leaves `/usr/local`
-to the administrator. Runtime files under `/run` are ephemeral.
+to the administrator. Runtime files under `/run/cellular` survive a
+service restart, so that it can resume the modem's data session, but not a reboot.
 
 ## Local device inputs
 
@@ -343,6 +344,10 @@ take effect on the phone.
 | `cellular ims status` | Check the active registration and renewal count where IMS is supported |
 | `cellular ims volte on` or `off` | Change the LTE voice preference |
 | `cellular ims wifi on` or `off` | Change the Wi-Fi Calling preference |
+
+The service blocks suspend while a call is ringing, connecting or active.
+While it runs, it also lets the modem wake the phone if the kernel offers
+a `power/wakeup` control for the modem's PCI device.
 
 The snapshot lives at `/run/cellular/status.json`. The control socket
 at `/run/cellular/control.sock` is mode 0660 for root and the desktop

@@ -49,7 +49,10 @@ pub struct Session {
     pub reused: bool,
     pub stop_pending: Option<u32>,
     pub waiting_rat: bool,
-    pub home_umts: bool,
+    pub home: bool,
+    pub v4_start: bool,
+    pub v4_only: bool,
+    pub swept: bool,
     pub apn: Option<Apn>,
     pub timed_out: bool,
     pub dual: bool,
@@ -88,6 +91,7 @@ impl Session {
         self.dual = false;
         self.rejected = false;
         self.retry_v4 = None;
+        self.v4_start = false;
     }
     pub fn discard_profile(&mut self) {
         self.cancel_v4();
@@ -97,7 +101,8 @@ impl Session {
         self.starting = None;
         self.stop_pending = None;
         self.connected = 0.;
-        self.home_umts = false;
+        self.home = false;
+        self.v4_only = false;
         self.retry_delay = 5;
         self.retry_at = 0.;
         // Keep uncertain START and pending STOP barriers until resolved by
@@ -193,7 +198,9 @@ impl Session {
             }
         } else if f.key == (3, 769) {
             // The only observed empty, failed dual-stack Internet activation
-            // eligible for a single IPv4-only retry on the home UMTS PLMN.
+            // eligible for a single IPv4-only retry on the home PLMN. The
+            // network sends it on 2G and 3G. The modem then repeats it by
+            // itself on every RAT, LTE included, until it restarts.
             if Some(id) == self.accepted
                 && Some(id) == self.starting
                 && f.num(4) == Some(1)
@@ -216,6 +223,11 @@ impl Session {
             };
             let activation = network::activation(f, apn);
             if Some(id) == self.accepted {
+                // The modem keeps refusing dual-stack until it restarts, so
+                // later sessions of this generation ask for IPv4 directly.
+                if self.v4_start && activation.is_some() {
+                    self.v4_only = true;
+                }
                 self.cancel_v4();
             }
             if let Some(v) = activation {
@@ -241,9 +253,10 @@ impl Session {
     }
     pub fn start_fields(&mut self) -> Result<Vec<Field>> {
         let apn = self.apn.as_ref().context("missing data APN")?.field();
-        let ipv4 = self.retry_v4.is_some();
+        let ipv4 = self.retry_v4.is_some() || self.v4_only;
         self.cancel_v4();
-        self.dual = !ipv4 && self.home_umts;
+        self.dual = !ipv4 && self.home;
+        self.v4_start = ipv4;
         let mut fields = vec![
             int(1, 0),
             field(4, apn),
@@ -368,7 +381,7 @@ mod tests {
         let mut s = Session::new(json!([1, 2, 3]), json!({}))?;
         assert!(s.start_fields().is_err());
         s.apn = Some(Apn::parse("bearer.example")?);
-        s.home_umts = true;
+        s.home = true;
         s.accepted = Some(0);
         s.starting = Some(0);
         let mut fields = ints(&[(1, 0), (2, 0), (4, 1), (17, u32::MAX)]);
@@ -411,6 +424,60 @@ mod tests {
         assert_eq!(start.num(5), Some(3));
         assert_eq!(start.num(12), Some(1));
         assert!(s.dual);
+        Ok(())
+    }
+
+    #[test]
+    fn accepted_ipv4_retry_keeps_ipv4_until_the_profile_changes() -> Result<()> {
+        let mut s = Session::new(json!([1, 2, 3]), json!({}))?;
+        s.apn = Some(Apn::parse("bearer.example")?);
+        // Home on any RAT. Away from home there is no retry at all.
+        s.start_fields()?;
+        assert!(!s.dual);
+        s.home = true;
+        s.start_fields()?;
+        assert!(s.dual && !s.v4_start);
+        let mut address = vec![0u8; 24];
+        address[0] = 1;
+        address[4..8].copy_from_slice(&[10, 0, 0, 1]);
+        let mut fields = ints(&[(1, 0), (2, 7), (4, 0)]);
+        fields.extend([field(5, address), field(6, b"bearer.example\0".to_vec())]);
+        let active = Frame {
+            key: (3, 769),
+            seq: 1,
+            trx: 0,
+            fields,
+        };
+        // An accepted dual-stack start leaves the choice open.
+        s.accepted = Some(7);
+        s.starting = Some(7);
+        s.observe_data(&active, None);
+        assert!(s.active.contains_key(&7) && !s.v4_only);
+        // An accepted IPv4-only retry is remembered.
+        s.active.clear();
+        s.retry_v4 = Some(now());
+        let start = Frame {
+            key: (3, 258),
+            seq: 1,
+            trx: 0,
+            fields: s.start_fields()?,
+        };
+        assert_eq!(start.num(5), Some(1));
+        assert!(s.v4_start && !s.dual);
+        s.observe_data(&active, None);
+        assert!(s.active.contains_key(&7) && s.v4_only && !s.v4_start);
+        let again = Frame {
+            key: (3, 258),
+            seq: 2,
+            trx: 0,
+            fields: s.start_fields()?,
+        };
+        assert_eq!(again.num(5), Some(1));
+        assert_eq!(again.num(12), None);
+        assert!(!s.dual);
+        // Another SIM starts over with dual-stack.
+        s.discard_profile();
+        assert!(!s.v4_only);
         Ok(())
     }
 

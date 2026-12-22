@@ -233,7 +233,7 @@ impl Service {
         }
         let id = self.data.starting.context("missing context")?;
         self.until(20., |s| {
-            s.data.active.contains_key(&id) || s.data.stopped.contains(&id)
+            s.data.active.contains_key(&id) || s.data.stopped.contains(&id) || s.data.rejected
         })?;
         if previous && !self.data.active.contains_key(&id) {
             self.until(0.3, |_| false)?;
@@ -248,12 +248,33 @@ impl Service {
                 && self.radio.ps_home
                 && self.state["data_wanted"] == true
             {
-                if previous {
+                // A recognized rejection needs no second wait: close the
+                // refused context now and retry with IPv4 only.
+                if previous || self.data.rejected {
                     self.data.recovering = true;
                     self.data_off(Stop::Activation)?;
                     bail!(notice!("activation_missing"));
                 }
                 self.data.timed_out = true;
+            } else if self.data.rejected
+                && !self.data.swept
+                && self.saved().is_none()
+                && self.radio.ps_home
+                && self.state["data_wanted"] == true
+                && self.ims.access != Some(ims::Access::Lte)
+            {
+                // The refusal survived closing our own context: a session
+                // whose record was lost still holds the APN. Close every
+                // earlier context that is not known to belong to IMS, once.
+                self.data.swept = true;
+                for old in (0..id).rev().take(64) {
+                    if !self.data.other.contains(&old) {
+                        let _ = self.ask((3, 259), ints(&[(1, 0), (3, old), (5, 0), (6, 255)]));
+                    }
+                }
+                self.data.recovering = true;
+                self.data.starting = None;
+                bail!(notice!("activation_missing"));
             }
             bail!("activation not confirmed");
         }

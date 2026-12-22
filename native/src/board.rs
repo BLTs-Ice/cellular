@@ -102,6 +102,11 @@ impl Board {
         None
     }
 
+    /// The modem's wake permission for suspend, where the kernel has one.
+    pub fn wake_file(&self) -> PathBuf {
+        self.path(PCI).join("power/wakeup")
+    }
+
     pub fn bound(&self) -> bool {
         self.path(PCI)
             .join("driver/module")

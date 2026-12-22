@@ -31,6 +31,7 @@ mod contacts;
 mod data;
 mod health;
 pub(crate) mod ims;
+mod power;
 mod radio;
 mod region;
 mod reporting;
@@ -94,6 +95,7 @@ pub struct Service {
     written: Value,
     adopt: bool,
     calls: Calls,
+    power: power::Power,
     subscribers: Vec<Subscriber>,
     sms_ref: u8,
     retry: f64,
@@ -151,6 +153,7 @@ impl Service {
             written: Value::Null,
             adopt: prefs.get("data").is_none(),
             calls: Calls::new(),
+            power: power::Power::default(),
             subscribers: Vec::new(),
             sms_ref: 0,
             retry: 0.0,
@@ -220,6 +223,8 @@ impl Service {
     }
     fn detach(&mut self) {
         self.resume_reports();
+        // Nobody would handle the event the modem wakes the phone for.
+        self.power.wake(&self.board.wake_file(), false);
         self.port = None;
         self.data.stop_owner = false;
         self.radio = RadioState::default();
@@ -337,6 +342,8 @@ impl Service {
         }
         self.state["data"] = json!(id.is_some());
         self.message("error", notice!(""));
+        // Calls, messages and data must reach a sleeping phone.
+        self.power.wake(&self.board.wake_file(), true);
         if self.data.closing() {
             if let Some(n) = packet::cid(&self.data.book["pending"]["cid"]) {
                 self.data.seen.insert(n);
@@ -400,6 +407,11 @@ pub fn serve(board: Board, supported: bool) -> Result<()> {
         .append(true)
         .open(svc.run.join("owner.lock"))?;
     lock.try_lock()?;
+    // The runtime directory survives a restart. A session record cannot
+    // outlive the modem's run state, so drop one left by a reset modem.
+    if !svc.board.present(RPC) {
+        unlink(svc.run.join("pdp.json"))?;
+    }
     let path = svc.run.join("control.sock");
     unlink(&path)?;
     let server = socket::listen(&path, gid)?;
@@ -407,5 +419,8 @@ pub fn serve(board: Board, supported: bool) -> Result<()> {
     svc.resume_reports();
     svc.close_ims();
     let _ = unlink(path);
+    // The directory outlives the service. A reader must not take the last
+    // report for a live one.
+    let _ = unlink(svc.run.join("status.json"));
     result
 }

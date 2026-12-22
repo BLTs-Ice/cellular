@@ -21,6 +21,9 @@ ProtectSystem=full
 PrivateTmp=yes
 RuntimeDirectory=cellular
 RuntimeDirectoryMode=0755
+# The saved data session and its STOP journal must outlive a restart.
+# The modem keeps the session, and a new one for the same APN is refused.
+RuntimeDirectoryPreserve=yes
 StateDirectory=cellular
 StateDirectoryMode=0711
 

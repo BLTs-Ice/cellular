@@ -212,6 +212,12 @@ revision has not been run on a phone.
 * The listener confirmed that comfort noise no longer clicks while the
   other side is silent.
 * A national number with a leading zero was placed over VoLTE and connected.
+* Unplugged, the phone slept for 134 seconds. An incoming call woke it
+  through the modem, and it stayed awake for the 21 seconds it rang.
+* Mobile data and VoLTE came back by themselves after each service restart.
+
+The IPv4-only retry now also applies on 2G and LTE. This part has unit
+tests but no confirmed field result.
 
 The bottom microphone is quiet on this phone: the other side heard speech
 only from very close. Its input was about five to six times weaker than the

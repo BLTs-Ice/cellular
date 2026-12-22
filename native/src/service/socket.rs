@@ -283,6 +283,7 @@ impl Service {
             if let Err(e) = self.check_stopped() {
                 self.error(&e);
             }
+            self.power.call(self.state["call"] != "idle");
             self.cold_start()?;
             self.retry_data()?;
             if let Err(e) = self.monitor() {

@@ -40,7 +40,7 @@ impl RadioState {
                 .is_some_and(|s| s.mcc == home.mcc && s.mnc == home.mnc)
     }
 
-    fn registration(&mut self, f: &Frame) -> bool {
+    fn registration(&mut self, f: &Frame) {
         let (ps, plmn, roaming) = if f.key.1 == 539 {
             (6, 11, 13)
         } else {
@@ -50,7 +50,7 @@ impl RadioState {
             self.ps_home = false;
             self.serving = None;
             self.roaming = true;
-            return false;
+            return;
         }
         let registered = f.num(ps) == Some(0);
         let home = registered && f.num(roaming) == Some(0);
@@ -62,7 +62,6 @@ impl RadioState {
         if f.key.1 == 769 {
             self.poll = 0.;
         }
-        self.serving.is_some_and(|s| s.rat == 2)
     }
 }
 
@@ -109,8 +108,9 @@ impl Radio for Service {
                 }
             }
             (7, 539 | 769) => {
-                self.data.home_umts = self.radio.registration(f);
-                if !self.data.home_umts {
+                self.radio.registration(f);
+                self.data.home = self.radio.ps_home;
+                if !self.data.home {
                     self.data.cancel_v4();
                 }
             }
@@ -460,16 +460,18 @@ mod tests {
         assert!(!radio.permits_ims(a, true));
         for (home, other) in [(a, b), (b, a)] {
             for reply in [false, true] {
-                assert!(!radio.registration(&record(reply, home, 3, 0)));
-                assert!(radio.lte());
+                radio.registration(&record(reply, home, 3, 0));
+                assert!(radio.ps_home && radio.lte());
                 assert!(radio.permits_ims(home, true));
                 assert!(radio.permits_ims(home, false));
                 assert!(!radio.permits_ims(other, true));
                 assert!(!radio.permits_ims(other, false));
-                assert!(radio.registration(&record(reply, home, 2, 0)));
+                radio.registration(&record(reply, home, 2, 0));
+                assert!(radio.ps_home && !radio.lte());
                 assert!(!radio.permits_ims(home, true));
                 assert!(radio.permits_ims(home, false));
-                assert!(!radio.registration(&record(reply, home, 2, 1)));
+                radio.registration(&record(reply, home, 2, 1));
+                assert!(!radio.ps_home);
                 assert!(!radio.permits_ims(home, false));
                 assert!(!radio.permits_ims(home, true));
             }
@@ -499,7 +501,8 @@ mod tests {
         malformed.push(short);
         for bad in malformed {
             radio.registration(&valid);
-            assert!(!radio.registration(&bad));
+            radio.registration(&bad);
+            assert!(!radio.ps_home);
             assert!(!radio.lte());
             assert!(!radio.permits_ims(home, true));
             assert!(!radio.permits_ims(home, false));
