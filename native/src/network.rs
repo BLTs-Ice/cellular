@@ -220,10 +220,35 @@ fn global_v6_addrs(dev: &str) -> Result<Vec<Ipv6Addr>> {
         .map_or(&[][..], Vec::as_slice);
     Ok(info
         .iter()
-        .filter(|v| v["scope"] == "global")
+        .filter(|v| {
+            v["scope"] == "global"
+                && !["temporary", "tentative", "deprecated", "dadfailed"]
+                    .iter()
+                    .any(|k| v[*k] == true)
+        })
         .filter_map(|v| v["local"].as_str()?.parse::<Ipv6Addr>().ok())
         .filter(|&ip| usable_dns_v6(ip))
         .collect())
+}
+fn stale_v6_addrs(info: &[Value], ip: &str) -> Result<Vec<String>> {
+    let target: Ipv6Addr = ip.parse()?;
+    let has_ip = info
+        .iter()
+        .any(|v| v["local"] == ip && v["prefixlen"] == 64);
+    let mut out = Vec::new();
+    for old in info {
+        if old["local"] == ip && old["prefixlen"] == 64 {
+            continue;
+        }
+        let scope = old["scope"].as_str();
+        if !has_ip
+            || scope == Some("link")
+            || (!target.is_unicast_link_local() && scope == Some("global"))
+        {
+            out.push(format!("{}/{}", addr_v6(&old["local"], false)?, old["prefixlen"]));
+        }
+    }
+    Ok(out)
 }
 fn verify_route_v6(dev: &str, remote: &str) -> Result<()> {
     let routes = list(&["ip", "-j", "-6", "route", "get", remote, "oif", dev])?;
@@ -234,6 +259,28 @@ fn verify_route_v6(dev: &str, remote: &str) -> Result<()> {
     Ok(())
 }
 fn configure_link_v6(dev: &str, ip: &str) -> Result<()> {
+    let links = list(&["ip", "-j", "-6", "addr", "show", "dev", dev])?;
+    let info = links
+        .first()
+        .and_then(|v| v["addr_info"].as_array())
+        .map_or(&[][..], Vec::as_slice);
+    let has_ip = info
+        .iter()
+        .any(|v| v["local"] == ip && v["prefixlen"] == 64);
+    let dir = Path::new("/proc/sys/net/ipv6/conf").join(dev);
+    if !has_ip || global_v6_addrs(dev)?.is_empty() {
+        fs::write(dir.join("disable_ipv6"), "1")?;
+    }
+    for (name, v) in [
+        ("accept_ra", "2"),
+        ("autoconf", "1"),
+        ("use_tempaddr", "0"),
+        ("addr_gen_mode", "1"),
+        ("router_solicitations", "3"),
+        ("disable_ipv6", "0"),
+    ] {
+        fs::write(dir.join(name), v)?;
+    }
     run(&["ip", "link", "set", "dev", dev, "mtu", "1450", "up"], 15)?;
     let links = list(&["ip", "-j", "-6", "addr", "show", "dev", dev])?;
     let info = links
@@ -245,9 +292,12 @@ fn configure_link_v6(dev: &str, ip: &str) -> Result<()> {
         .any(|v| v["local"] == ip && v["prefixlen"] == 64)
     {
         run(
-            &["ip", "-6", "addr", "add", &format!("{ip}/64"), "dev", dev],
+            &["ip", "-6", "addr", "add", &format!("{ip}/64"), "dev", dev, "nodad"],
             15,
         )?;
+    }
+    for old in stale_v6_addrs(info, ip)? {
+        run(&["ip", "-6", "addr", "del", &old, "dev", dev], 15)?;
     }
     let end = now() + 6.0;
     while global_v6_addrs(dev)?.is_empty() && now() < end {
@@ -488,8 +538,8 @@ pub fn clear() {
                 }
             }
         }
-        let _ = run(&["ip", "-6", "route", "del", "default", "dev", &dev], 15);
-        let _ = run(&["ip", "-6", "addr", "flush", "dev", &dev, "scope", "global"], 15);
+        let _ = run(&["ip", "-6", "addr", "flush", "dev", &dev], 15);
+        let _ = run(&["ip", "-6", "route", "flush", "dev", &dev], 15);
     }
 }
 
@@ -733,6 +783,39 @@ mod tests {
                 "2a01:cb01:1078:39c0:0:67:122c:f01".to_owned(),
                 Vec::<String>::new(),
             )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_v6_addrs_replaces_old_link_local_and_global() -> Result<()> {
+        let info = vec![
+            json!({"local": "fe80::1", "prefixlen": 64, "scope": "link"}),
+            json!({"local": "2a01:db8::10", "prefixlen": 64, "scope": "global"}),
+        ];
+        // New link-local bearer removes both old link-local and old global.
+        assert_eq!(
+            stale_v6_addrs(&info, "fe80::2")?,
+            vec!["fe80::1/64", "2a01:db8::10/64"]
+        );
+
+        // Same link-local bearer keeps SLAAC global but removes any extra link-local.
+        let dup_ll = vec![
+            json!({"local": "fe80::1", "prefixlen": 64, "scope": "link"}),
+            json!({"local": "fe80::2", "prefixlen": 64, "scope": "link"}),
+            json!({"local": "2a01:db8::10", "prefixlen": 64, "scope": "global"}),
+        ];
+        assert_eq!(stale_v6_addrs(&dup_ll, "fe80::2")?, vec!["fe80::1/64"]);
+
+        // Global target removes stale link-local and stale global.
+        let with_target_global = vec![
+            json!({"local": "fe80::1", "prefixlen": 64, "scope": "link"}),
+            json!({"local": "2a01:db8::10", "prefixlen": 64, "scope": "global"}),
+            json!({"local": "2a01:db8::20", "prefixlen": 64, "scope": "global"}),
+        ];
+        assert_eq!(
+            stale_v6_addrs(&with_target_global, "2a01:db8::20")?,
+            vec!["fe80::1/64", "2a01:db8::10/64"]
         );
         Ok(())
     }
