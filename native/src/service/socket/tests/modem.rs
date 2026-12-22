@@ -281,6 +281,14 @@ impl Modem {
         Port::new(File::from(OwnedFd::from(far)))?.send(key, fields, Some(0))?;
         Ok(())
     }
+    /// The network ends a session.
+    pub fn hang_session(&self, apn: &str) -> Result<()> {
+        let mut cell = self.cell();
+        let id = *cell.sessions.iter().find(|(_, v)| *v == apn).unwrap().0;
+        cell.sessions.remove(&id);
+        drop(cell);
+        self.tell((3, 770), ints(&[(1, 0), (2, id)]))
+    }
     pub fn ring(&self, id: u8) -> Result<()> {
         self.cell().calls.insert(id);
         self.tell(

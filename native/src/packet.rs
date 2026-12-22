@@ -36,6 +36,12 @@ pub fn saved(path: &Path, generation: &Value) -> Option<Value> {
     Some(v)
 }
 
+/// The session an earlier port left in the modem. A driver reload does not
+/// end it, and the modem refuses another one for the same APN.
+pub fn leftover(path: &Path) -> Option<Value> {
+    private_json(path).ok().filter(|v| cid(&v["cid"]).is_some())
+}
+
 #[derive(Default)]
 pub struct Session {
     pub generation: Value,

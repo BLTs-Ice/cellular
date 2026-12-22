@@ -376,7 +376,11 @@ impl Service {
             &self.board,
         )?;
         let id = self.saved_cid().filter(|_| !self.data.closing());
+        if id.is_none() && !self.data.closing() {
+            self.close_leftover()?;
+        }
         if let Some(id) = id {
+            self.data.v4_only |= self.saved().is_some_and(|v| v["ipv4_only"] == true);
             if self.data.connected == 0. {
                 self.data.connected = now();
             }

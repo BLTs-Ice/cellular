@@ -75,6 +75,65 @@ fn clients_learn_that_a_lost_port_ended_the_call() -> Result<()> {
     Ok(())
 }
 
+/// The modem keeps the session of the old port and refuses a second one for
+/// the same APN. It does so in one of two ways.
+fn reload(strict: bool, ipv4_only: bool) -> Result<f64> {
+    let mut rig = Rig::new()?;
+    rig.modem.cell().ipv4_only = ipv4_only;
+    rig.attached()?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.until(30., |s| s.state["data"] == true)?;
+    rig.modem.cell().strict = strict;
+    rig.modem.unplug();
+    rig.until(2., |s| s.state["modem"] == false)?;
+    rig.modem.plug()?;
+    let took = rig.until(90., |s| s.state["data"] == true)?;
+    eprintln!("data after a reload: {took:.1} s (strict {strict}, IPv4 only {ipv4_only})");
+    let mut cell = rig.modem.cell();
+    cell.sessions.retain(|_, apn| apn == INTERNET);
+    assert_eq!(cell.sessions.len(), 1);
+    Ok(took)
+}
+
+#[test]
+fn data_returns_soon_after_a_driver_reload() -> Result<()> {
+    assert!(reload(false, false)? < 8.);
+    Ok(())
+}
+
+#[test]
+fn data_returns_soon_after_a_driver_reload_on_a_strict_modem() -> Result<()> {
+    assert!(reload(true, false)? < 8.);
+    Ok(())
+}
+
+#[test]
+fn an_ipv4_only_network_is_remembered_across_a_driver_reload() -> Result<()> {
+    assert!(reload(false, true)? < 8.);
+    Ok(())
+}
+
+#[test]
+fn a_restarted_service_keeps_the_session_and_knows_an_ipv4_only_network() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.modem.cell().ipv4_only = true;
+    rig.attached()?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.until(30., |s| s.state["data"] == true)?;
+    let starts = rig.modem.cell().count((3, 258));
+    rig.restart()?;
+    rig.until(5., |s| s.state["data"] == true)?;
+    assert_eq!(rig.modem.cell().count((3, 258)), starts);
+    // The next session needs no second refusal to learn the same again.
+    rig.modem.hang_session(INTERNET)?;
+    rig.until(2., |s| s.state["error_code"] == "session_closed")?;
+    let took = rig.until(30., |s| s.state["data"] == true)?;
+    eprintln!("data after a restart and a closed session: {took:.1} s");
+    assert!(took < 8., "{took:.1} s");
+    assert_eq!(rig.modem.cell().count((3, 258)), starts + 1);
+    Ok(())
+}
+
 #[test]
 fn a_modem_back_in_its_boot_rom_is_started_again() -> Result<()> {
     let mut rig = Rig::new()?;

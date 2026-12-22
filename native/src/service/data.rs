@@ -9,6 +9,25 @@ impl Service {
         packet::cid(&self.saved()?["cid"])
     }
 
+    /// The driver was reloaded, but the modem kept its session. Close it by
+    /// its recorded number before a new one is refused because of it.
+    pub(super) fn close_leftover(&mut self) -> Result<()> {
+        let Some(record) = packet::leftover(&self.run.join("pdp.json")) else {
+            return Ok(());
+        };
+        let id = packet::cid(&record["cid"]).context("missing context")?;
+        self.data.v4_only = record["ipv4_only"] == true;
+        match self.ask((3, 259), ints(&[(1, 0), (3, id), (5, 0), (6, 255)])) {
+            Err(e) if e.is::<Lost>() => return Err(e),
+            Ok(reply) if reply.num(3) == Some(0) => {
+                self.until(3., |s| s.data.stopped.contains(&id))?;
+            }
+            // Unknown to the modem, or no answer: there is no more to do.
+            _ => {}
+        }
+        self.clear_link(true)
+    }
+
     pub(super) fn end_recovery(&mut self) -> Result<()> {
         self.data.timed_out = false;
         self.data.cancel_v4();
@@ -290,12 +309,14 @@ impl Service {
             reply.require(3)? == 0 && !self.data.other.contains(&id),
             "binding refused"
         );
-        let record = self
+        let mut record = self
             .data
             .active
             .get(&id)
             .context(notice!("closed_while_connecting"))?
             .clone();
+        // The modem refuses dual-stack until it restarts, whoever asks.
+        record["ipv4_only"] = json!(self.data.v4_only);
         write_json(&self.run.join("pdp.json"), &record, 0o600)?;
         self.data.reused = !self.data.seen.insert(id);
         self.data.starting = None;
