@@ -192,6 +192,7 @@ fn protected(
 ) -> Result<String> {
     let bytes = c.register(false)?;
     let req = Message::parse(&bytes)?;
+    let sent = boot_time();
     let response = flow.exchange(&bytes);
     if let Ok((code, _)) = &response {
         if *code != 200 {
@@ -212,7 +213,8 @@ fn protected(
         } else {
             "ready"
         };
-        if let Err(e) = call::serve(c, flow, route, control, &reply, valid) {
+        let grant = call::Grant::new(sent, valid);
+        if let Err(e) = grant.and_then(|g| call::serve(c, flow, route, control, &reply, g)) {
             let issue = worker::reason(&e);
             let result = if worker::problem(&issue) {
                 &issue

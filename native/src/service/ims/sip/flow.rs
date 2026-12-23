@@ -138,6 +138,25 @@ impl Flow {
     pub fn tcp(&self) -> bool {
         self.main.is_some()
     }
+    /// Uses a connection that is already there.
+    #[cfg(test)]
+    pub fn over(tcp: TcpStream) -> Result<Self> {
+        let udp = || UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0));
+        Ok(Self {
+            main: Some(Stream {
+                tcp,
+                framer: Framer::default(),
+            }),
+            other: None,
+            listener: None,
+            send_udp: udp()?,
+            recv_udp: udp()?,
+            remote: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 0, 0, 0),
+            source: None,
+            closures: 0,
+            local: Ipv6Addr::LOCALHOST,
+        })
+    }
     pub fn listen(&mut self, c: &Client) -> Result<()> {
         ensure!(self.tcp(), "ims-flow");
         let s = bound(c.local, c.port(3)?, Type::STREAM)?;

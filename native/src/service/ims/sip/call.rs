@@ -3,6 +3,8 @@
 use super::*;
 use media::{Leg, Media};
 use std::net::UdpSocket;
+#[cfg(test)]
+mod registrar;
 mod returning;
 
 #[repr(i32)]
@@ -167,12 +169,14 @@ impl Dialog {
 /// answer. The time asleep does not count, nobody could read it then.
 struct Renewal {
     request: Message,
+    sent: f64,
     end: f64,
 }
 impl Renewal {
     fn new(request: Message) -> Self {
         Self {
             request,
+            sent: boot_time(),
             end: now() + 10.,
         }
     }
@@ -183,6 +187,20 @@ impl Renewal {
 fn renew_after(seconds: u32) -> Result<f64> {
     ensure!((60..=864000).contains(&seconds), "ims-expiry");
     Ok(f64::from((seconds / 2).min(1800)))
+}
+/// What the network has granted. Its time began with the request at the
+/// latest, the answer may have waited for the phone to wake up.
+pub(super) struct Grant {
+    renew: f64,
+    end: f64,
+}
+impl Grant {
+    pub fn new(sent: f64, seconds: u32) -> Result<Self> {
+        Ok(Self {
+            renew: sent + renew_after(seconds)?,
+            end: sent + f64::from(seconds),
+        })
+    }
 }
 fn rtp(local: Ipv6Addr) -> Result<UdpSocket> {
     Ok(flow::bound(local, RTP_PORT, socket2::Type::DGRAM)?.into())
@@ -207,8 +225,10 @@ struct Live<'a> {
     route: &'a mut Route,
     control: &'a Channel,
     call: Current,
-    renew_at: f64,
+    grant: Grant,
     renewal: Option<Renewal>,
+    /// Not before this another try to renew.
+    retry: f64,
     result: &'static str,
 }
 impl Live<'_> {
@@ -365,15 +385,27 @@ impl Live<'_> {
     }
     fn incoming(&mut self, packet: &[u8]) -> Result<()> {
         let msg = Message::parse(packet)?;
-        if let Some(Renewal { request: req, .. }) = &self.renewal {
-            if let Some(code) = msg.matches(req)? {
+        if let Some(Renewal { request, sent, .. }) = &self.renewal {
+            if let Some(code) = msg.matches(request)? {
                 if code < 200 {
                     return Ok(());
                 }
-                ensure!(code == 200, "ims-refresh");
-                self.renew_at = boot_time() + renew_after(msg.lifetime(req)?)?;
+                let result = if code == 200 {
+                    Grant::new(*sent, msg.lifetime(request)?)
+                } else {
+                    Err(anyhow::anyhow!("ims-refresh"))
+                };
                 self.renewal = None;
-                return self.control.tell(json!({"kind":"renewed"}));
+                return match result {
+                    Ok(grant) => {
+                        self.grant = grant;
+                        self.retry = 0.;
+                        self.control.tell(json!({"kind":"renewed"}))
+                    }
+                    // The registration from before is still there.
+                    Err(_) if self.call.started => Ok(()),
+                    Err(e) => Err(e),
+                };
             }
         }
         if msg.status().is_none()
@@ -383,6 +415,25 @@ impl Live<'_> {
             self.call.reply = self.flow.source;
         }
         self.perform(Op::Receive, packet)
+    }
+    /// The network ends a call whose registration has run out (TS 24.229,
+    /// 5.4.5.1.2A). So a call does not put off a renewal, and it goes on if
+    /// there is no answer.
+    fn stay_registered(&mut self) -> Result<()> {
+        let t = boot_time();
+        if let Some(renewal) = &self.renewal {
+            if !renewal.overdue() {
+                return Ok(());
+            }
+            ensure!(self.call.started, "ims-refresh");
+        }
+        if t >= self.grant.renew.max(self.retry) {
+            let data = self.c.renew()?;
+            self.renewal = Some(Renewal::new(Message::parse(&data)?));
+            self.retry = t + ((self.grant.end - t) / 2.).max(60.);
+            self.flow.send(&data)?;
+        }
+        Ok(())
     }
     fn run(&mut self) -> Result<()> {
         self.perform(Op::Subscribe, b"")?;
@@ -395,6 +446,9 @@ impl Live<'_> {
             }
             if self.call.done {
                 self.call = Current::default();
+                // What got no answer during the call is tried again at once.
+                self.renewal.take_if(|r| r.overdue());
+                self.retry = 0.;
                 self.c.reset()?;
                 self.call.rtp = Some(rtp(self.c.local)?);
                 self.result = "waiting";
@@ -417,14 +471,8 @@ impl Live<'_> {
                 }
             }
             self.call.media.check()?;
+            self.stay_registered()?;
             let t = boot_time();
-            if let Some(renewal) = &self.renewal {
-                ensure!(!renewal.overdue(), "ims-refresh");
-            } else if !self.call.started && t >= self.renew_at {
-                let data = self.c.renew()?;
-                self.renewal = Some(Renewal::new(Message::parse(&data)?));
-                self.flow.send(&data)?;
-            }
             if t >= report {
                 self.status()?;
                 report = t + if self.call.started { 2. } else { 20. };
@@ -443,7 +491,7 @@ pub(super) fn serve(
     route: &mut Route,
     control: &Channel,
     reply: &Message,
-    valid: u32,
+    grant: Grant,
 ) -> Result<()> {
     flow.listen(c)?;
     c.profile(reply.profile()?)?;
@@ -457,8 +505,9 @@ pub(super) fn serve(
         route,
         control,
         call,
-        renew_at: boot_time() + renew_after(valid)?,
+        grant,
         renewal: None,
+        retry: 0.,
         result: "waiting",
     };
     let result = live.run();
@@ -476,7 +525,7 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn client(ip: &str) -> Client {
+    pub(super) fn client(ip: &str) -> Client {
         let mut c = Client::new(
             Path::new(env!("CARGO_MANIFEST_DIR")),
             ip.parse().unwrap(),
@@ -500,7 +549,7 @@ mod tests {
         .unwrap();
         c
     }
-    fn packet(actions: &[Action], prefix: &[u8]) -> Vec<u8> {
+    pub(super) fn packet(actions: &[Action], prefix: &[u8]) -> Vec<u8> {
         actions
             .iter()
             .find_map(|a| match a {
