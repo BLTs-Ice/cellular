@@ -114,6 +114,20 @@ domain and a Wi-Fi tunnel to a different gateway were both rejected.
 The tests also kept IMS and MMS bearers out of Internet APN selection.
 These checks neither place a call nor establish carrier entitlement.
 
+### Recovery, calls and sleep
+
+Offline tests drive the event loop of the service against a scripted modem
+that keeps its sessions and calls while the port or the service goes away.
+It falls silent, loses its firmware or its port, answers late or not at
+all, refuses sessions, closes them and uses their numbers again. The tests
+cover the way back in each case, calls in every one of these situations,
+a crash during a call, the block on sleep, the move of calls from Wi-Fi to
+the modem when the screen goes dark, and several clients at once.
+
+None of this has run on a phone. The script answers at once, so its times
+say nothing about a network. Whether a new binding of the driver revives a
+modem that has stopped answering is unknown.
+
 ### Native provider on D211
 
 On 16 December 2026, an Intel iPhone 8 Plus (D211, XMM7480) ran two builds
