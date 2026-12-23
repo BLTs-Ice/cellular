@@ -124,6 +124,12 @@ cover the way back in each case, calls in every one of these situations,
 a crash during a call, the block on sleep, the move of calls from Wi-Fi to
 the modem when the screen goes dark, and several clients at once.
 
+Long calls and registrations that run out are tested against a scripted
+registrar on a loopback connection and between two offline call engines.
+The longest call on record on a phone lasted 49 seconds. So no phone has
+shown yet that a call outlives the 30 minutes of its session timer or the
+time of its registration.
+
 None of this has run on a phone. The script answers at once, so its times
 say nothing about a network. Whether a new binding of the driver revives a
 modem that has stopped answering is unknown.

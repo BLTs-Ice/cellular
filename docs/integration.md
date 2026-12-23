@@ -600,6 +600,13 @@ stays registered, but calls reach the phone only while it is awake. The
 service takes the screen for dark when `bl_power` of every device in
 `/sys/class/backlight` is other than zero.
 
+The network registers the phone for a limited time, `lifetime` seconds in
+`cellular ims status`. The service renews that after half of the time, at the
+latest after 30 minutes, also during a call. It cannot do so while the phone
+sleeps, because the kernel has no alarm that wakes this phone. Once the time
+is up, calls arrive through the older networks, if at all. The service
+registers again as soon as the phone wakes up.
+
 ### Returning an answered LTE call to Wi-Fi
 
 This experimental path needs both preferences enabled, a single answered
