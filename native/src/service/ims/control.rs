@@ -242,6 +242,15 @@ impl Service {
             "media":if self.calls.contains_key(&CALL_ID){i.media.clone()}else{json!({})}})
         .to_string()
     }
+    /// Nothing is in the way of a command. A registration that is just
+    /// ending gets this long.
+    fn signed_off(&mut self, seconds: f64) -> Result<()> {
+        if self.ims.closing && !self.occupied() {
+            self.sign_off(seconds);
+        }
+        ensure!(!self.occupied(), notice!("control_busy"));
+        Ok(())
+    }
     fn preference(&mut self, key: &str, on: bool) -> Result<()> {
         ensure!(self.ims.supported, notice!("no_modem"));
         let path = if key == "wifi" {
@@ -252,10 +261,7 @@ impl Service {
         if self.ims.policy.gate(path).enabled == on {
             return Ok(());
         }
-        ensure!(
-            !self.occupied() && !self.ims.closing,
-            notice!("control_busy")
-        );
+        self.signed_off(24.)?;
         let mut prefs =
             json!({"volte":self.ims.policy.lte.enabled,"wifi":self.ims.policy.wifi.enabled});
         prefs[key] = json!(on);
@@ -325,10 +331,10 @@ impl Service {
                 return Ok(Some(String::new()));
             }
             ["dial", rest @ ..] => {
-                ensure!(
-                    !self.occupied() && !self.ims.closing,
-                    notice!("control_busy")
-                );
+                // Between two registrations the modem places the call. That
+                // does not wait long for the network to confirm the end of
+                // the first one.
+                self.signed_off(2.)?;
                 // IMS takes international numbers and national ones with a
                 // trunk zero. Short codes and service strings go to the
                 // modem's own call control, which places a circuit-switched
@@ -360,10 +366,7 @@ impl Service {
             }
             ["answer" | "hang-up", "256"] => bail!(notice!("no_call")),
             [op @ ("data" | "on" | "off" | "toggle" | "max" | "lte" | "3g"), ..] => {
-                ensure!(
-                    !self.occupied() && !self.ims.closing,
-                    notice!("control_busy")
-                );
+                self.signed_off(24.)?;
                 if self.ims.access.is_some()
                     && !(self.ims.access == Some(Access::Wifi)
                         && matches!(*op, "data" | "on" | "off" | "toggle"))

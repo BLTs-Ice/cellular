@@ -208,3 +208,40 @@ fn a_call_through_the_modem_can_be_declined_during_one_over_wifi() -> Result<()>
     assert_eq!(worker.told(), ["hang-up"]);
     Ok(())
 }
+
+#[test]
+fn a_number_is_called_while_the_phone_signs_off() -> Result<()> {
+    for answers in [true, false] {
+        let (mut rig, worker) = wifi()?;
+        let _ = request(&mut rig.s, b"ims wifi off\n")?;
+        assert_eq!(rig.s.state["ims_stopping"], true);
+        if answers {
+            worker.say(json!({"kind":"result","result":"registered-released-tcp-ready"}))?;
+        }
+        let client = rig.client(0., b"dial 05550100000\n");
+        rig.until(10., |s| s.state["call"] == "dialing")?;
+        let (reply, took) = client.join().unwrap();
+        assert_eq!(reply, "ok call=1\n");
+        eprintln!("the call went out after {took:.1} s, network answers: {answers}");
+        assert!(took < 3., "{took}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_command_waits_until_the_phone_has_signed_off() -> Result<()> {
+    for line in ["ims wifi on", "ims volte off", "data on", "max 3g"] {
+        let (mut rig, worker) = wifi()?;
+        let _ = request(&mut rig.s, b"ims wifi off\n")?;
+        assert_eq!(rig.s.state["ims_stopping"], true);
+        let network = std::thread::spawn(move || {
+            pace::set(PACE);
+            nap(1.);
+            worker.say(json!({"kind":"result","result":"registered-released-tcp-ready"}))
+        });
+        let reply = request(&mut rig.s, format!("{line}\n").as_bytes())?;
+        assert!(reply.starts_with("ok"), "{line}: {reply}");
+        network.join().unwrap()?;
+    }
+    Ok(())
+}

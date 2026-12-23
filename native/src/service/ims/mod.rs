@@ -418,8 +418,11 @@ impl Service {
     /// The worker gets time to sign off with the network. Until then a call
     /// may come in through the modem. It matters more.
     pub(super) fn close_ims(&mut self) {
+        self.sign_off(24.);
+    }
+    fn sign_off(&mut self, seconds: f64) {
         self.request_close();
-        let mut until = now() + 24.;
+        let mut until = now() + seconds;
         let mut listen = true;
         while self.ims.worker.is_some() && now() < until {
             if self.tick_ims().is_err() {
