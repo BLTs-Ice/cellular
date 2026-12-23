@@ -93,12 +93,15 @@ int writeOut(const std::string& data, char* buf, size_t size) {
     buf[data.size()] = '\0';
     return static_cast<int>(data.size());
 }
-std::string expiry(std::string value, int seconds) {
+// The engine asks for 600000 seconds, as TS 24.229 has every phone do. The
+// network grants what it likes. Ask for less only to sign off: a phone that is
+// asleep cannot renew, and no call finds it once its time is up.
+std::string signOff(std::string value) {
     for (std::string_view prefix : {";expires=", "\r\nExpires: "}) {
         const size_t i = value.find(prefix);
         if (i == std::string::npos) throw std::logic_error("expiry");
         const size_t pos = i + prefix.size();
-        value.replace(pos, value.find_first_not_of("0123456789", pos)-pos, std::to_string(seconds));
+        value.replace(pos, value.find_first_not_of("0123456789", pos)-pos, "0");
     }
     return value;
 }
@@ -110,7 +113,7 @@ API Session* d211_new_plmn(const char* peer, const char* local, const char* imsi
 }
 API void d211_free(Session* s) noexcept { delete s; }
 API int d211_initial(Session* s, char* buf, size_t size) noexcept {
-    try { return writeOut(expiry(s->initial(), 3600), buf, size); } catch (...) { return -1; }
+    try { return writeOut(s->initial(), buf, size); } catch (...) { return -1; }
 }
 API int d211_security(Session* s, const char* header) noexcept {
     try { return s->security(header); } catch (...) { return 0; }
@@ -133,13 +136,13 @@ API int d211_port(Session* s, int n) noexcept {
     }
 }
 API int d211_protected(Session* s, int end, char* buf, size_t size) noexcept {
-    try { return writeOut(expiry(s->request(end != 0), end ? 0 : 3600), buf, size); }
+    try { return writeOut(end ? signOff(s->request(true)) : s->request(false), buf, size); }
     catch (...) { return -1; }
 }
 API int d211_renew(Session* s, char* buf, size_t size) noexcept {
     try {
         if (!s || s->cseq < 2 || !s->mediaPort) return -1;
-        return writeOut(expiry(s->request(false,true),3600),buf,size);
+        return writeOut(s->request(false,true),buf,size);
     } catch (...) { return -1; }
 }
 API int d211_setup2(Session* s, const char* nonce, const char* cnonce, int quality,

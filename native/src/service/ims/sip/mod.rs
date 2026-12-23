@@ -321,7 +321,11 @@ mod tests {
         c.transport(true).unwrap();
         let register = Message::parse(&c.register(false).unwrap()).unwrap();
         assert!(register.one("via").unwrap().contains("TCP"));
-        assert_eq!(register.one("expires").unwrap(), "3600");
+        // TS 24.229, 5.1.1.2.1 and 5.1.1.4.1. The network may grant less.
+        for request in [&request, &register] {
+            assert_eq!(request.one("expires").unwrap(), "600000");
+            assert!(request.one("contact").unwrap().ends_with(";expires=600000"));
+        }
         c.profile([
             "tel:+15550100000".into(),
             "tel:+15550100000".into(),
@@ -333,7 +337,7 @@ mod tests {
                 .unwrap()
                 .one("expires")
                 .unwrap(),
-            "3600"
+            "600000"
         );
         assert_eq!(
             Message::parse(&c.register(true).unwrap())
