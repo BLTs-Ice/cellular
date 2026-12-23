@@ -162,9 +162,11 @@ impl Service {
     pub(super) fn ims_message(&mut self, v: Value) -> Result<()> {
         match v["kind"].as_str() {
             Some("ready") => {
+                self.ims.granted = v["seconds"].as_u64().unwrap_or(0);
                 if self.ims.online.is_none() {
                     self.ims.online = Some(boot_time());
-                    eprintln!("cellular: calls over {}", self.ims.transport());
+                    let (access, granted) = (self.ims.transport(), self.ims.granted);
+                    eprintln!("cellular: calls over {access}, registered for {granted} s");
                 }
                 self.ims.reserved = false;
                 if let Some(path) = self.ims.access {
@@ -174,7 +176,10 @@ impl Service {
                 self.state["ims"] = json!(self.ims.transport());
                 self.state["ims_pending"] = json!("");
             }
-            Some("renewed") => self.ims.renewals += 1,
+            Some("renewed") => {
+                self.ims.granted = v["seconds"].as_u64().unwrap_or(0);
+                self.ims.renewals += 1;
+            }
             Some("call") if self.ims.online.is_some() => {
                 self.ims_event(
                     v["state"].as_str().context("ims-state")?,
@@ -241,7 +246,7 @@ impl Service {
         json!({"volte":i.policy.lte.enabled,"wifi":i.policy.wifi.enabled,
             "registered":self.state["ims"],"pending":self.state["ims_pending"],
             "stopping":i.closing,"blocked":i.policy.blocked(),"last":i.last,"renewals":i.renewals,
-            "transfer":i.transfer,"uptime":i.online.map_or(0,|t|(boot_time()-t) as u64),
+            "lifetime":i.granted,"transfer":i.transfer,"uptime":i.online.map_or(0,|t|(boot_time()-t) as u64),
             "media":if self.calls.contains_key(&CALL_ID){i.media.clone()}else{json!({})}})
         .to_string()
     }

@@ -262,3 +262,17 @@ fn a_registration_that_ran_out_in_sleep_is_made_again_at_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn the_state_tells_how_long_a_registration_is_good_for() -> Result<()> {
+    let (mut rig, worker) = volte()?;
+    for (kind, seconds) in [("ready", 7200), ("renewed", 3600)] {
+        worker.say(json!({"kind":kind,"seconds":seconds}))?;
+        rig.run(0.5)?;
+        let reply = request(&mut rig.s, b"ims status\n")?;
+        let state: Value = serde_json::from_str(reply.strip_prefix("ok ").unwrap())?;
+        assert_eq!(state["lifetime"], seconds);
+    }
+    assert_eq!(rig.s.state["ims"], "volte");
+    Ok(())
+}

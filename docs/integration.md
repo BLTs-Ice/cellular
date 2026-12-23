@@ -530,7 +530,7 @@ take effect on the phone. For the complete interface, see
 | `cellular max 2g`, `cellular max 3g`, `cellular max 4g` | Set the highest permitted radio technology |
 | `cellular data on` or `cellular data off` | Change packet service preference |
 | `cellular modem restart` | Restart the modem, see [below](#when-the-modem-stops-answering) |
-| `cellular ims status` | Check the active registration and renewal count where IMS is supported |
+| `cellular ims status` | Check the active registration, for how many seconds the network has granted it (`lifetime`) and how often it was renewed, where IMS is supported |
 | `cellular ims volte on` or `off` | Change the LTE voice preference |
 | `cellular ims wifi on` or `off` | Change the Wi-Fi Calling preference |
 

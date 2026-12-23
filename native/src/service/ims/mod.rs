@@ -60,6 +60,8 @@ pub(super) struct Ims {
     last: Value,
     media: Value,
     renewals: u64,
+    /// For how many seconds the network has registered the phone.
+    granted: u64,
     reserved: bool,
 }
 impl Ims {
@@ -517,6 +519,7 @@ impl Service {
         ims.returning = None;
         ims.return_tried = false;
         ims.renewals = 0;
+        ims.granted = 0;
         ims.media = json!({});
         ims.stats = None;
         update(

@@ -241,12 +241,14 @@ fn renew_after(seconds: u32) -> Result<f64> {
 /// What the network has granted. Its time began with the request at the
 /// latest, the answer may have waited for the phone to wake up.
 pub(super) struct Grant {
+    seconds: u32,
     renew: f64,
     end: f64,
 }
 impl Grant {
     pub fn new(sent: f64, seconds: u32) -> Result<Self> {
         Ok(Self {
+            seconds,
             renew: sent + renew_after(seconds)?,
             end: sent + f64::from(seconds),
         })
@@ -450,7 +452,7 @@ impl Live<'_> {
                     Ok(grant) => {
                         self.grant = grant;
                         self.retry = 0.;
-                        self.control.tell(json!({"kind":"renewed"}))
+                        self.report("renewed")
                     }
                     // The registration from before is still there.
                     Err(_) if self.call.started => Ok(()),
@@ -465,6 +467,10 @@ impl Live<'_> {
             self.call.reply = self.flow.source;
         }
         self.perform(Op::Receive, packet)
+    }
+    fn report(&self, kind: &str) -> Result<()> {
+        self.control
+            .tell(json!({"kind":kind,"seconds":self.grant.seconds}))
     }
     /// The network ends a call whose registration has run out (TS 24.229,
     /// 5.4.5.1.2A). So a call does not put off a renewal, and it goes on if
@@ -491,7 +497,7 @@ impl Live<'_> {
     }
     fn run(&mut self) -> Result<()> {
         self.perform(Op::Subscribe, b"")?;
-        self.control.tell(json!({"kind":"ready"}))?;
+        self.report("ready")?;
         let mut report = boot_time() + 1.;
         while self.control()? {
             self.poll_wifi()?;
@@ -507,7 +513,7 @@ impl Live<'_> {
                 self.call.rtp = Some(rtp(self.c.local)?);
                 self.result = "waiting";
                 self.status()?;
-                self.control.tell(json!({"kind":"ready"}))?;
+                self.report("ready")?;
                 continue;
             }
             if self.call.timer > 0. && now() >= self.call.timer {
