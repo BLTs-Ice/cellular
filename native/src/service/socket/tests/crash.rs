@@ -167,3 +167,16 @@ fn a_regular_stop_ends_a_connected_call_and_lets_a_new_one_ring() -> Result<()> 
     rig.until(5., |s| s.state["call"] == "incoming")?;
     Ok(())
 }
+
+#[test]
+fn declining_a_second_call_keeps_the_first() -> Result<()> {
+    let mut rig = talking()?;
+    rig.modem.ring(4)?;
+    rig.until(2., |s| s.state["call"] == "incoming")?;
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=4\n");
+    rig.until(2., |s| s.state["call"] == "active")?;
+    assert_eq!(rig.modem.cell().calls.iter().collect::<Vec<_>>(), [&3]);
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+    rig.until(2., |s| s.state["call"] == "idle")?;
+    Ok(())
+}

@@ -338,8 +338,25 @@ impl Service {
                     return self.voice_command(w).map(Some);
                 }
             }
-            ["dtmf" | "answer" | "hang-up", ..] if self.calls.contains_key(&CALL_ID) => {
-                return self.voice_command(w).map(Some)
+            [op @ ("dtmf" | "answer" | "hang-up"), rest @ ..]
+                if self.calls.contains_key(&CALL_ID) =>
+            {
+                // A call through the modem may ring at the same time.
+                let current = telephony::current(&self.calls).map(|c| &c["id"]);
+                let other = *op != "dtmf"
+                    && match rest {
+                        [] => current != Some(&json!(CALL_ID)),
+                        [id] => *id != "256",
+                        _ => false,
+                    };
+                // There is only one microphone.
+                ensure!(
+                    *op != "answer" || self.modem_calls() == 0,
+                    notice!("sim_busy")
+                );
+                if !other {
+                    return self.voice_command(w).map(Some);
+                }
             }
             ["answer" | "hang-up", "256"] => bail!(notice!("no_call")),
             [op @ ("data" | "on" | "off" | "toggle" | "max" | "lte" | "3g"), ..] => {

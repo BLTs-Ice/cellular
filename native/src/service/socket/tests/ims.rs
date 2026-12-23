@@ -183,3 +183,28 @@ fn a_number_that_the_modem_uses_again_is_no_conflict() -> Result<()> {
     assert_eq!(rig.modem.cell().sessions.len(), 2);
     Ok(())
 }
+
+#[test]
+fn a_call_through_the_modem_can_be_declined_during_one_over_wifi() -> Result<()> {
+    let (mut rig, worker) = wifi()?;
+    answered(&mut rig, &worker)?;
+    for line in ["hang-up", "hang-up 3"] {
+        rig.modem.ring(3)?;
+        rig.until(2., |s| s.state["call"] == "incoming")?;
+        // There is only one microphone.
+        for line in ["answer", "answer 3"] {
+            let reply = request(&mut rig.s, format!("{line}\n").as_bytes())?;
+            assert!(
+                reply.starts_with("error: Wait for the current call"),
+                "{reply}"
+            );
+        }
+        let reply = request(&mut rig.s, format!("{line}\n").as_bytes())?;
+        assert_eq!(reply, "ok call=3\n", "{line}");
+        rig.until(2., |s| s.state["call"] == "active")?;
+    }
+    assert!(worker.told().is_empty());
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=256\n");
+    assert_eq!(worker.told(), ["hang-up"]);
+    Ok(())
+}

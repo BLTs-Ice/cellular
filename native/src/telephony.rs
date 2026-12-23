@@ -304,6 +304,7 @@ pub fn sim(port: &mut impl Radio) -> Result<String> {
     Ok(out)
 }
 
+/// The call with this ID, or the first one in the order of `states`.
 pub fn select(calls: &Calls, id: Option<&str>, states: &[&str]) -> Result<u8> {
     let id = match id {
         Some(s) => s.parse::<u16>().ok().filter(|id| {
@@ -311,9 +312,9 @@ pub fn select(calls: &Calls, id: Option<&str>, states: &[&str]) -> Result<u8> {
                 .get(id)
                 .is_some_and(|c| states.iter().any(|&s| c["state"] == s))
         }),
-        None => calls
+        None => states
             .iter()
-            .find(|(_, c)| states.iter().any(|&s| c["state"] == s))
+            .find_map(|&s| calls.iter().find(|(_, c)| c["state"] == s))
             .map(|(&id, _)| id),
     };
     id.and_then(|n| u8::try_from(n).ok())
@@ -367,6 +368,7 @@ mod service_tests {
         ]);
         assert!(select(&calls, Some("1"), &["incoming"]).is_err());
         assert_eq!(select(&calls, None, &["incoming"]).unwrap(), 2);
+        assert_eq!(select(&calls, None, PRIORITY).unwrap(), 2);
         assert_eq!(select(&calls, Some("1"), PRIORITY).unwrap(), 1);
         assert!(select(&calls, Some("3"), PRIORITY).is_err());
         assert!(dial_number("+").is_err());
