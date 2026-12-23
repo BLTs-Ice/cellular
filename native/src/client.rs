@@ -3,10 +3,11 @@
 use anyhow::{bail, ensure, Context, Result};
 mod contact_client;
 mod pin_prompt;
+mod provision;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cellular::{
     board::{snapshot, Board},
-    LIMIT, RUN,
+    LIMIT, RUN, STATE,
 };
 use std::{
     env,
@@ -21,6 +22,7 @@ const HELP: &str = "Control the Intel cellular service.
 
 Usage:
   cellular doctor
+  cellular provision FILE
   cellular status
   cellular modem restart
   cellular data on|off|toggle
@@ -147,6 +149,9 @@ fn run(args: &[String], run: &Path) -> Result<u8> {
             .join("lib/cellular");
         println!("{:#}", Board::system(package).report());
         return Ok(0);
+    }
+    if args.len() == 2 && args[0] == "provision" {
+        return provision::run(Path::new(&args[1]), Path::new(STATE));
     }
     if args == ["status"] {
         let v = snapshot(&run.join("status.json")).context("cellular status is unavailable")?;

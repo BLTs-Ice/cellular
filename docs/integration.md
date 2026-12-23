@@ -76,6 +76,41 @@ The modem verifies its firmware. A boot failure is a reason to check the
 board, kernel and local provisioning. Do not substitute another device's
 files. Use a separate recovery path until the full service has been tested.
 
+### Activation ticket
+
+iOS keeps the ticket on its encrypted data volume. No installer can read it,
+so copy it once from iOS running on the same phone.
+
+1. Start iOS and get root access to it over USB. [Resize APFS](https://github.com/OrchardLinux/resize-apfs)
+   can do that for developers. Install its app with
+   `./resize-apfs boot --dopamine --ssh`, then open it on the phone.
+2. On the computer, copy the preferences that hold the ticket. `iproxy` is
+   part of libusbmuxd.
+
+   ```sh
+   umask 077
+   iproxy 2222 22 &
+   ssh -p 2222 root@localhost \
+     cat /var/wireless/Library/Preferences/com.apple.commcenter.device_specific_nobackup.plist \
+     > commcenter.plist
+   kill %1
+   ```
+
+3. Start Linux, copy the file to the phone and store its ticket. The file
+   holds more private data, so delete it from the phone and the computer.
+
+   ```sh
+   sudo cellular provision commcenter.plist
+   rm commcenter.plist
+   ```
+
+4. Turn the service on. This makes the SIM available to the carrier.
+
+   ```sh
+   sudo install -D -m 644 /dev/null /etc/cellular/enabled
+   sudo systemctl enable --now cellular
+   ```
+
 ## Writing a phone app
 
 The service needs no app. It starts the modem, keeps mobile data, VoLTE and
