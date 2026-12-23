@@ -202,8 +202,16 @@ impl Service {
             .map(|v| v.capabilities(self.ims.supported && !self.radio.roaming))
             .unwrap_or_else(|| json!({"networks":[],"volte":false,"wifi_calling":false}));
         if self.written != self.state {
-            write_json(&self.run.join("status.json"), &self.state, 0o644)?;
-            self.written = self.state.clone();
+            match write_json(&self.run.join("status.json"), &self.state, 0o644) {
+                Ok(()) => self.written = self.state.clone(),
+                // Old news for the clients is no reason to drop a call. The
+                // next turn tries again.
+                Err(_) if self.written == false => {}
+                Err(_) => {
+                    eprintln!("cellular: status not written");
+                    self.written = json!(false);
+                }
+            }
         }
         Ok(())
     }

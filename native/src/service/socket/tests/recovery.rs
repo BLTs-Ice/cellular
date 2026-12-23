@@ -320,3 +320,29 @@ fn a_late_report_does_not_end_the_next_session() -> Result<()> {
     assert_eq!(rig.modem.cell().count((3, 258)), starts);
     Ok(())
 }
+
+#[test]
+fn calls_work_while_no_file_can_be_written() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    // Whatever the reason, a full file system for example.
+    let status = rig.s.run.join("status.json");
+    fs::remove_file(&status)?;
+    fs::create_dir(&status)?;
+    fs::write(status.join("occupied"), "")?;
+    let mut client = subscribe(&mut rig.s)?;
+    rig.modem.ring(3)?;
+    rig.until(2., |s| s.state["call"] == "incoming")?;
+    assert_eq!(event(&mut client)?["state"], "incoming");
+    assert_eq!(request(&mut rig.s, b"answer\n")?, "ok call=3\n");
+    rig.until(2., |s| s.state["call"] == "active")?;
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+    rig.until(2., |s| s.state["call"] == "idle")?;
+    assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
+    // It is written as soon as that is possible again.
+    fs::remove_dir_all(&status)?;
+    rig.run(1.)?;
+    let written: Value = serde_json::from_slice(&fs::read(&status)?)?;
+    assert_eq!(written["data"], true);
+    Ok(())
+}
