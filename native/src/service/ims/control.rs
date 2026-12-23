@@ -162,7 +162,10 @@ impl Service {
     pub(super) fn ims_message(&mut self, v: Value) -> Result<()> {
         match v["kind"].as_str() {
             Some("ready") => {
-                self.ims.online.get_or_insert_with(boot_time);
+                if self.ims.online.is_none() {
+                    self.ims.online = Some(boot_time());
+                    eprintln!("cellular: calls over {}", self.ims.transport());
+                }
                 self.ims.reserved = false;
                 if let Some(path) = self.ims.access {
                     self.ims.policy.gate(path).accepted();

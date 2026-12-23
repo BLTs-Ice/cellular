@@ -478,6 +478,7 @@ impl Service {
         } else {
             self.release_pdn()
         };
+        eprintln!("cellular: {} ended, {outcome}", path.name());
         let ims = &mut self.ims;
         if ims.moving()
             && matches!(
