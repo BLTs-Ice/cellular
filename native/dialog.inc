@@ -5,22 +5,28 @@ namespace {
 using Action = imsd::engine::Action;
 using Kind = Action::Type;
 
-// The engine keeps the dialog of a call to itself, and it has no request for
-// what it promises in every INVITE: to refresh the call (RFC 4028).
+// The engine keeps the dialog of a call to itself, and what the far side said
+// last about its sound (SDP).
 struct Inside {
     const imsd::msg::Dialog& dialog;
     int& sequence;
+    std::string& sound;
+    imsd::engine::MediaLeg leg;
 };
 Inside inside(imsd::engine::CallMachine&);
-template <auto Dialog, auto Sequence> struct Open {
+template <auto Dialog, auto Sequence, auto Sound, auto Leg> struct Open {
     friend Inside inside(imsd::engine::CallMachine& call) {
-        return {call.*Dialog, call.*Sequence};
+        return {call.*Dialog, call.*Sequence, call.*Sound, (call.*Leg)()};
     }
 };
-template struct Open<&imsd::engine::CallMachine::d_, &imsd::engine::CallMachine::nextCseq_>;
+template struct Open<&imsd::engine::CallMachine::d_, &imsd::engine::CallMachine::nextCseq_,
+                     &imsd::engine::CallMachine::answerSdp_,
+                     &imsd::engine::CallMachine::ParseAnswer>;
 
+// The engine has no request for what it promises in every INVITE: to refresh
+// the call (RFC 4028).
 std::string refresh(Session& s, std::string_view seconds) {
-    auto [dialog, sequence] = inside(*s.voice);
+    auto [dialog, sequence, sound, leg] = inside(*s.voice);
     const std::vector<std::string> extra = {
         std::format("Contact: <sip:{}@{}>", imsd::msg::ContactUser(s.ctx),
                     imsd::util::HostPort(s.ctx.local, s.ctx.portUs)),
@@ -36,19 +42,109 @@ bool clean(std::string_view t, size_t bound) {
     return t.size() <= bound && t.find_first_of("\r\n") == std::string_view::npos;
 }
 
+std::string_view tag(std::string_view party) {
+    const size_t at = party.find(";tag=");
+    if (at == std::string_view::npos) return {};
+    party.remove_prefix(at + 5);
+    return party.substr(0, party.find(';'));
+}
+
+// A message of the engine with another description of the sound.
+std::string describe(std::string_view msg, std::string_view sdp) {
+    constexpr std::string_view length = "\r\nContent-Length: ";
+    const size_t at = msg.substr(0, msg.find("\r\n\r\n")).rfind(length);
+    if (at == std::string_view::npos) throw std::logic_error("no description");
+    return std::format("{}{}{}\r\n\r\n{}", msg.substr(0, at), length, sdp.size(), sdp);
+}
+
+// AMR frames travel in one of two packings (RFC 4867). The engine offers only
+// the octet-aligned one. A phone has to ask for the bandwidth-efficient one
+// (GSMA IR.92, section 3.2.5), and gateways to 2G and 3G know nothing else: the
+// network ended such a call as soon as the other phone rang. Offer both.
+std::string offer(std::string_view invite) {
+    std::string sdp(imsd::sip::Body(invite));
+    auto put = [&](std::string_view before, const std::string& text) {
+        const size_t at = sdp.find(before);
+        if (at == std::string::npos) throw std::logic_error("no such codec");
+        sdp.insert(at, text);
+    };
+    for (auto [aligned, efficient, codec] :
+         {std::tuple{97, 104, "AMR-WB/16000/1"}, std::tuple{99, 102, "AMR/8000/1"}}) {
+        put(std::format(" {} ", aligned), std::format(" {}", efficient));
+        put(std::format("a=rtpmap:{} ", aligned),
+            std::format("a=rtpmap:{0} {1}\r\na=fmtp:{0} mode-change-capability=2;max-red=0\r\n",
+                        efficient, codec));
+    }
+    return describe(invite, sdp);
+}
+
+// The network may change the sound of a call, even before it is answered, or
+// only ask whether we are still there. The engine replies with all that it could
+// offer itself, or repeats its first answer. An answer names one codec out of the
+// offer, with the number that it has there (RFC 3264, section 6.1).
+void agree(Session& s, std::string_view request, std::string before) {
+    auto [dialog, sequence, sound, leg] = inside(*s.voice);
+    const auto body = imsd::sip::Body(request);
+    const bool changes = body.contains("m=audio");
+    const bool usable = leg.Valid() && !leg.codec.empty() && leg.remotePort >= 1024 &&
+        leg.remoteIp.contains(':');
+    if (changes && !usable) {
+        sound = std::move(before);
+        s.pending = {{Kind::SendResponse,
+                      imsd::msg::BuildResponse(s.ctx, request, 488, "Not Acceptable Here", "")}};
+        return;
+    }
+    std::optional<std::string> sdp;
+    // An INVITE without a description asks for ours. An UPDATE does not.
+    if (usable && (changes || request.starts_with("INVITE "))) {
+        sdp = imsd::sdp::BuildAnswer({
+            .local = s.ctx.local, .rtpPort = s.mediaPort,
+            .sessionId = s.random.UInt(1000000, 9999999), .payloadType = leg.payloadType,
+            .octetAlign = leg.octetAlign, .codec = leg.codec, .dtmfPt = leg.dtmfPt});
+        // On hold, only one side speaks, or nobody.
+        constexpr std::string_view both = "a=sendrecv";
+        for (auto [theirs, ours] : {std::pair{"a=sendonly", "a=recvonly"},
+                                    std::pair{"a=recvonly", "a=sendonly"},
+                                    std::pair{"a=inactive", "a=inactive"}})
+            if (body.contains(theirs)) sdp->replace(sdp->find(both), both.size(), ours);
+    }
+    std::vector<std::string> extra;
+    if (auto timer = imsd::sip::Header(request, "Session-Expires"))
+        extra = {std::format("Session-Expires: {}{}", *timer,
+                             timer->contains("refresher=") ? "" : ";refresher=uac"),
+                 "Require: timer"};
+    s.pending = {{Kind::SendResponse, imsd::msg::BuildResponse200(s.ctx, request, sdp, extra)}};
+    if (!changes) return;
+    s.agreed = tag(imsd::sip::Header(request, "From").value_or(""));
+    // An old way to put a call on hold is to give no address.
+    if (s.voice->State() == imsd::engine::CallState::Active && leg.remoteIp != "::") {
+        Action start{Kind::StartMedia};
+        start.media = leg;
+        s.pending.push_back(start);
+    }
+}
+
 void receive(Session &s, std::string_view raw) {
     auto header = [&](std::string_view name) {return imsd::sip::Header(raw, name).value_or("");};
     auto id = header("Call-ID");
     auto status = imsd::sip::Status(raw);
     if (id.empty() || header("CSeq").empty()) return;
     if (status) {
-        if (s.voice && id == s.voice->CallId() && header("CSeq").ends_with("INVITE"))
+        if (s.voice && id == s.voice->CallId() && header("CSeq").ends_with("INVITE")) {
+            // It may repeat what was said before an UPDATE changed the sound.
+            if (!s.agreed.empty() && tag(header("To")) == s.agreed)
+                raw = raw.substr(0, raw.find("\r\n\r\n") + 4);
             s.pending = s.voice->OnInviteResponse(raw);
+        }
         return;
     }
     auto method = raw.substr(0, raw.find(' '));
     if (s.voice && id == s.voice->CallId()) {
+        const bool ringing = s.voice->State() == imsd::engine::CallState::Incoming;
+        auto before = inside(*s.voice).sound;
         s.pending = s.voice->OnRequest(raw);
+        if (!ringing && (method == "UPDATE" || method == "INVITE"))
+            agree(s, raw, std::move(before));
         return;
     }
     if (method == "ACK") return;
@@ -153,9 +249,11 @@ API int d211_step(Session* s, int op, const char* arg, size_t n) noexcept {
             default: return -1;
         }
         for (auto &a : s->pending) {
-            if (a.type == Kind::SendClient && a.text.starts_with("INVITE ") &&
-                (s->target.empty() || !a.text.starts_with("INVITE " + s->target + " SIP/2.0\r\n")))
-                return -1; // never retarget or originate emergency fallback
+            if (a.type == Kind::SendClient && a.text.starts_with("INVITE ")) {
+                if (s->target.empty() || !a.text.starts_with("INVITE " + s->target + " SIP/2.0\r\n"))
+                    return -1; // never retarget or originate emergency fallback
+                a.text = offer(a.text);
+            }
             if (a.type == Kind::Log) a.text.clear();
         }
         return static_cast<int>(s->pending.size());
@@ -176,6 +274,7 @@ API int d211_clear_call(Session* s) noexcept {
     s->pending.clear();
     s->voice.reset();
     s->target.clear();
+    s->agreed.clear();
     s->userCall = false;
     return 0;
 }

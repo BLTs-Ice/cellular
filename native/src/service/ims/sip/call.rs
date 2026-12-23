@@ -715,6 +715,179 @@ mod tests {
             assert!(!packet(&end, b"SIP/2.0 200").is_empty());
         }
     }
+    fn sdp(port: u16, payloads: &str, lines: &str) -> String {
+        format!(
+            "v=0\r\no=- 1 1 IN IP6 2001:db8::42\r\ns=-\r\nc=IN IP6 2001:db8::42\r\nt=0 0\r\n\
+             m=audio {port} RTP/AVP {payloads}\r\n{lines}"
+        )
+    }
+    const EFFICIENT: &str = "a=rtpmap:104 AMR-WB/16000\r\n\
+                             a=fmtp:104 mode-set=0,1,2,8;max-red=0\r\n\
+                             a=rtpmap:98 telephone-event/16000\r\n";
+    /// `ring` with another status and a description of the sound.
+    fn response(ring: &[u8], status: &str, sdp: &str) -> Vec<u8> {
+        let text = std::str::from_utf8(ring).unwrap();
+        let length = format!(
+            "Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+            sdp.len()
+        );
+        assert!(text.starts_with("SIP/2.0 180 Ringing\r\n"));
+        text.replace("180 Ringing", status)
+            .replace("Content-Length: 0\r\n\r\n", &length)
+            .into_bytes()
+    }
+    /// What the far side asks for, in the dialog that `reply` belongs to.
+    fn request(reply: &[u8], method: &str, sdp: &str) -> Vec<u8> {
+        let reply = Message::parse(reply).unwrap();
+        let get = |name| reply.one(name).unwrap();
+        format!(
+            "{method} sip:phone SIP/2.0\r\nVia: SIP/2.0/TCP [2001:db8::41]:5060;branch=z9hG4bK1\r\n\
+             From: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 9 {method}\r\n\
+             Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
+            get("to"),
+            get("from"),
+            get("call-id"),
+            sdp.len()
+        )
+        .into_bytes()
+    }
+    fn legs<'a>(actions: &'a [Action], modes: &media::ModeSets, raw: &str) -> Vec<(&'a Leg, bool)> {
+        let wanted = Leg::parse(
+            raw.as_bytes(),
+            "2001:db8::40".parse().unwrap(),
+            "2001:db8::41".parse().unwrap(),
+        );
+        let wanted = wanted.unwrap().limit(modes);
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Audio(l) => Some((l, *l == wanted)),
+                _ => None,
+            })
+            .collect()
+    }
+    /// A call that rings at the other end, with the 180 it got.
+    fn ringing() -> (Client, Dialog, Vec<u8>, Vec<u8>) {
+        let (mut a, mut b) = (client("2001:db8::40"), client("2001:db8::42"));
+        let mut left = Dialog::default();
+        let start = left.actions(&mut a, Op::Dial, b"+12025550123").unwrap();
+        let invite = packet(&start, b"INVITE ");
+        let incoming = Dialog::default().actions(&mut b, Op::Receive, &invite);
+        let ring = packet(&incoming.unwrap(), b"SIP/2.0 180");
+        (a, left, invite, ring)
+    }
+    #[test]
+    fn both_packings_are_offered() {
+        // Gateways to 2G and 3G know only the bandwidth-efficient one.
+        let (mut a, mut left, invite, ring) = ringing();
+        let text = String::from_utf8(invite).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        assert!(head.ends_with(&format!("\r\nContent-Length: {}", body.len())));
+        for line in [
+            "m=audio 50004 RTP/AVP 104 97 102 99 98 100",
+            "a=rtpmap:104 AMR-WB/16000/1\r\na=fmtp:104 mode-change-capability=2;max-red=0",
+            "a=fmtp:97 octet-align=1;mode-change-capability=2;max-red=0",
+            "a=rtpmap:102 AMR/8000/1\r\na=fmtp:102 mode-change-capability=2;max-red=0",
+            "a=fmtp:99 octet-align=1;mode-change-capability=2;max-red=0",
+        ] {
+            assert!(body.contains(&format!("\r\n{line}\r\n")), "{line}");
+        }
+        let early = sdp(40284, "104 98", EFFICIENT);
+        let early = response(&ring, "183 Session Progress", &early);
+        assert!(!has_media(
+            &left.actions(&mut a, Op::Receive, &early).unwrap()
+        ));
+        let ok = response(&ring, "200 OK", "");
+        let connected = left.actions(&mut a, Op::Receive, &ok).unwrap();
+        let legs = legs(
+            &connected,
+            &left.modes,
+            "2001:db8::42 40284 AMR-WB 104 0 98 98",
+        );
+        assert!(matches!(legs.as_slice(), [(_, true)]));
+    }
+    #[test]
+    fn the_network_may_change_the_sound_before_the_answer() {
+        let (mut a, mut left, _, ring) = ringing();
+        let first = sdp(40284, "104 98", EFFICIENT);
+        let early = response(&ring, "183 Session Progress", &first);
+        left.actions(&mut a, Op::Receive, &early).unwrap();
+        // An announcement server takes over, and it speaks other codecs.
+        let other = sdp(
+            40286,
+            "8 101 102 110 96 98",
+            "a=rtpmap:8 PCMA/8000\r\na=rtpmap:101 AMR/8000\r\na=rtpmap:102 AMR-WB/16000\r\n\
+             a=rtpmap:110 EVS/16000\r\na=rtpmap:96 telephone-event/8000\r\n\
+             a=rtpmap:98 telephone-event/16000\r\n",
+        );
+        let update = request(&ring, "UPDATE", &other);
+        let answer = left.actions(&mut a, Op::Receive, &update).unwrap();
+        assert!(!has_media(&answer) && left.state == "alerting");
+        let reply = String::from_utf8(packet(&answer, b"SIP/2.0 200 OK")).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(head.ends_with(&format!("\r\nContent-Length: {}", body.len())));
+        assert!(body.contains("\r\nm=audio 50004 RTP/AVP 102 98\r\n"));
+        assert!(body.contains("\r\na=rtpmap:102 AMR-WB/16000/1\r\n"));
+        assert!(!body.contains("octet-align"));
+        // The answer to the call repeats what was agreed on in the beginning.
+        let ok = response(&ring, "200 OK", &first);
+        let connected = left.actions(&mut a, Op::Receive, &ok).unwrap();
+        let legs = legs(
+            &connected,
+            &media::ModeSets::new(),
+            "2001:db8::42 40286 AMR-WB 102 0 98 98",
+        );
+        assert!(matches!(legs.as_slice(), [(_, true)]));
+    }
+    #[test]
+    fn the_network_may_change_the_sound_during_a_call() {
+        let (mut a, mut left, _, ring) = ringing();
+        let ok = response(&ring, "200 OK", &sdp(40284, "104 98", EFFICIENT));
+        left.actions(&mut a, Op::Receive, &ok).unwrap();
+        let pcma = "a=rtpmap:8 PCMA/8000\r\n";
+        for (method, payloads, lines, direction) in [
+            ("INVITE", "8", pcma, "a=sendrecv"),
+            ("UPDATE", "8", pcma, "a=sendrecv"),
+            ("INVITE", "8", "a=sendonly\r\n", "a=recvonly"),
+            ("INVITE", "8", "a=inactive\r\n", "a=inactive"),
+        ] {
+            let change = request(&ring, method, &sdp(40290, payloads, lines));
+            let answer = left.actions(&mut a, Op::Receive, &change).unwrap();
+            let reply = String::from_utf8(packet(&answer, b"SIP/2.0 200 OK")).unwrap();
+            assert!(
+                reply.contains("\r\nm=audio 50004 RTP/AVP 8\r\n"),
+                "{method}"
+            );
+            assert!(
+                reply.contains(&format!("\r\n{direction}\r\n")),
+                "{direction}"
+            );
+            let legs = legs(&answer, &left.modes, "2001:db8::42 40290 PCMA 8 0 -1 -1");
+            assert!(matches!(legs.as_slice(), [(_, true)]));
+        }
+        // Only a question whether we are still there.
+        for (method, sound) in [("UPDATE", None), ("INVITE", Some("8"))] {
+            let answer = left.actions(&mut a, Op::Receive, &request(&ring, method, ""));
+            let answer = answer.unwrap();
+            let reply = String::from_utf8(packet(&answer, b"SIP/2.0 200 OK")).unwrap();
+            let named = reply
+                .split_once("\r\nm=audio 50004 RTP/AVP ")
+                .map(|(_, l)| &l[..1]);
+            assert_eq!(named, sound, "{method}");
+            assert!(!has_media(&answer));
+        }
+        // Nothing that we know. The call goes on as it was.
+        let change = request(&ring, "INVITE", &sdp(40292, "18", ""));
+        let answer = left.actions(&mut a, Op::Receive, &change).unwrap();
+        packet(&answer, b"SIP/2.0 488 ");
+        assert!(!has_media(&answer) && left.answered && left.state == "active");
+        // On hold, in the old way.
+        let hold = sdp(40290, "8", pcma).replace("c=IN IP6 2001:db8::42", "c=IN IP6 ::");
+        let answer = left.actions(&mut a, Op::Receive, &request(&ring, "INVITE", &hold));
+        let answer = answer.unwrap();
+        packet(&answer, b"SIP/2.0 200 OK");
+        assert!(!has_media(&answer) && left.state == "active");
+    }
     /// Two phones in a call, first the one that has to refresh the session.
     fn talking(refresher: &str) -> [(Client, Dialog); 2] {
         let (mut a, mut b) = (client("2001:db8::40"), client("2001:db8::42"));

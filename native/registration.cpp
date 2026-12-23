@@ -19,6 +19,7 @@ struct Session {
     int mediaPort = 0;
     bool userCall = false;
     std::string target;
+    std::string agreed;  // the far side whose UPDATE has changed the sound
     Session(std::string peer, std::string local, std::string imsi, unsigned width) {
         if ((width != 2 && width != 3) || imsi.size() <= 3 + width || imsi.size() > 15 ||
             imsi.starts_with("000") || imsi.find_first_not_of("0123456789") != std::string::npos ||
