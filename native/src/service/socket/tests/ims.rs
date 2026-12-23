@@ -240,6 +240,25 @@ fn a_call_through_the_modem_can_be_declined_during_one_over_wifi() -> Result<()>
 }
 
 #[test]
+fn only_a_call_over_ims_has_a_bearer() -> Result<()> {
+    let (mut rig, worker) = wifi()?;
+    answered(&mut rig, &worker)?;
+    // A second call comes through the modem and is now the one to answer.
+    rig.modem.ring(3)?;
+    rig.until(2., |s| s.state["call_id"] == 3)?;
+    let calls = request(&mut rig.s, b"calls\n")?;
+    let calls: Value = serde_json::from_str(calls.strip_prefix("ok ").context("ok")?)?;
+    let mut client = subscribe(&mut rig.s)?;
+    for call in calls.as_array().context("list")? {
+        let bearer = (call["id"] == 256).then(|| json!("wificalling"));
+        assert_eq!(call.get("bearer"), bearer.as_ref());
+        assert_eq!(event(&mut client)?.get("bearer"), bearer.as_ref());
+    }
+    assert_eq!(calls.as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
 fn a_number_is_called_while_the_phone_signs_off() -> Result<()> {
     for answers in [true, false] {
         let (mut rig, worker) = wifi()?;

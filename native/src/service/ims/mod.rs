@@ -131,6 +131,13 @@ impl Ims {
 }
 
 impl Service {
+    /// Only a call over IMS has a bearer.
+    pub(super) fn with_bearer(&self, mut call: Value) -> Value {
+        if call["id"] == CALL_ID {
+            call["bearer"] = json!(self.ims.transport());
+        }
+        call
+    }
     pub(super) fn occupied(&self) -> bool {
         !self.calls.is_empty()
             || self.state["call"] != "idle"

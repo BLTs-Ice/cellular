@@ -174,9 +174,9 @@ impl Service {
             }
             ["sim"] => return telephony::sim(self),
             ["calls"] => {
-                return Ok(serde_json::to_string(
-                    &self.calls.values().collect::<Vec<_>>(),
-                )?)
+                let calls = self.calls.values().cloned();
+                let calls: Vec<_> = calls.map(|call| self.with_bearer(call)).collect();
+                return Ok(serde_json::to_string(&calls)?);
             }
             ["dial", number] => {
                 let answer = telephony::dial(self, number)?;

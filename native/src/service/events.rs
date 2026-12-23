@@ -109,13 +109,8 @@ impl Service {
                 "state":sim.lock.label(),"enabled":sim.enabled}));
         }
         if topic != Topic::Sim {
-            let ims = self.state["ims_call"].as_str().unwrap_or_default();
             for call in self.calls.values() {
-                let mut v = calls::event(call);
-                if !ims.is_empty() && self.state["call_id"] == call["id"] {
-                    v["bearer"] = json!(ims);
-                }
-                lines.push(v);
+                lines.push(self.with_bearer(calls::event(call)));
             }
         }
         if topic == Topic::All {
