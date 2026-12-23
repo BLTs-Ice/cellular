@@ -199,7 +199,6 @@ impl Service {
     }
 
     fn request_context(&mut self) -> Result<u32> {
-        self.vacate()?;
         let fields = self.data.start_fields()?;
         // The modem answers at once. Its answer may get lost, and then the
         // report about the session settles the question.
@@ -280,6 +279,10 @@ impl Service {
             self.data.uncertain = false;
         }
         if self.data.starting.is_none() {
+            // The modem may give the next session the number of the last
+            // one. So its end has to be dealt with before what is known
+            // about ended sessions is cleared.
+            self.vacate()?;
             self.data.accepted = None;
             self.data.other.clear();
             self.data.active.clear();

@@ -23,7 +23,9 @@ fn data_can_be_turned_off_and_on_at_once() -> Result<()> {
     let mut rig = Rig::new()?;
     connect(&mut rig)?;
     let starts = rig.modem.cell().count((3, 258));
-    for n in 1..=2 {
+    for n in 1..=4 {
+        // The next session gets a new number, or that of the last one.
+        rig.modem.cell().reuse = n > 2;
         assert_eq!(request(&mut rig.s, b"data off\n")?, "ok\n");
         let start = now();
         assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
