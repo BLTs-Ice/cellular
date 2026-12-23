@@ -123,7 +123,7 @@ impl Service {
             if let Some((c, msg)) = w.challenge()? {
                 self.accept_challenge(&c, &msg)?;
             }
-            if self.ims.online.is_some_and(|t| boot_time() - t >= 120.) {
+            if self.ims.online.is_some_and(|t| boot_time() - t >= PROVEN) {
                 self.ims.policy.gate(self.ims.access.unwrap()).reset();
             }
         }

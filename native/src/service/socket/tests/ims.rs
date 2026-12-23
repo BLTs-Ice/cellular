@@ -146,6 +146,36 @@ fn a_lost_answer_about_volte_is_not_the_end_of_it() -> Result<()> {
 }
 
 #[test]
+fn a_registration_that_has_proven_itself_is_replaced_at_once() -> Result<()> {
+    let (mut rig, worker) = volte_at(24.)?;
+    rig.modem.phone().dark = true;
+    for _ in 0..2 {
+        rig.run(65.)?;
+        worker.say(json!({"kind":"ready"}))?;
+    }
+    assert!(!rig.s.power.holding());
+    let ended = json!({"kind":"result","result":"registered-tcp-empty-tcp-ready"});
+    worker.say(ended.clone())?;
+    let modem = rig.modem.clone();
+    rig.until(5., |_| modem.phone().workers.len() == 2)?;
+    rig.turn()?;
+    // A phone that falls asleep now would stay without a registration.
+    assert!(rig.s.power.holding());
+    let worker = rig.modem.phone().workers.last().unwrap().clone();
+    worker.say(json!({"kind":"ready"}))?;
+    rig.until(5., |s| s.state["ims"] == "volte")?;
+    rig.run(1.)?;
+    assert!(!rig.s.power.holding());
+    // One that ends again right away has to wait, and may sleep.
+    let workers = rig.modem.phone().workers.len();
+    worker.say(ended)?;
+    rig.run(25.)?;
+    assert!(!rig.s.power.holding());
+    assert_eq!(rig.modem.phone().workers.len(), workers);
+    volte_returns(&mut rig, 10.)
+}
+
+#[test]
 fn a_crash_leaves_nothing_that_blocks_volte() -> Result<()> {
     let (mut rig, _worker) = volte()?;
     rig.restart()?;

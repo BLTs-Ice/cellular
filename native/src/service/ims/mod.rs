@@ -27,8 +27,11 @@ const CALL_ID: u16 = 256;
 /// the clock is no reason to register twice, and whoever wants to make a call
 /// has usually dialed by then.
 const IN_USE: f64 = 60.;
-/// How long a change from Wi-Fi to the modem may keep the phone awake.
+/// How long a change from one registration to the next may keep the phone
+/// awake.
 const CHANGE: f64 = 20.;
+/// A registration that has lasted this long was no mistake.
+const PROVEN: f64 = 120.;
 
 #[derive(Default)]
 pub(super) struct Ims {
@@ -43,7 +46,7 @@ pub(super) struct Ims {
     /// From when on calls may go over Wi-Fi although VoLTE is there. Not
     /// while the screen is dark.
     wifi_from: f64,
-    /// Until then the phone stays awake for a change from Wi-Fi.
+    /// Until then the phone stays awake for the next registration.
     change_until: f64,
     watcher: Option<socket2::Socket>,
     pdn: Option<pdn::Pdn>,
@@ -498,14 +501,20 @@ impl Service {
         let released = outcome.starts_with("registered-released-");
         // It ran out while the phone was asleep. Nobody has refused anything.
         let expired = outcome.starts_with("registered-expired-");
+        let proven = ims.online.is_some_and(|since| t - since >= PROVEN);
         if release == "unconfirmed" {
             gate.failed(outcome, release, t);
-        } else if (ims.closing && (ims.online.is_none() || released)) || expired {
+        } else if ims.closing && (ims.online.is_none() || released) {
             gate.reset();
         } else if ims.online.is_some() && voice == "ims-refresh" && released {
             gate.after = t + 2.;
         } else if ims.online.is_some() && outcome == "state-changed" {
             gate.after = t + 5.;
+        } else if expired || proven {
+            // Try again at once, and before the phone falls asleep. Should
+            // that fail, there is something wrong and time to wait.
+            gate.reset();
+            ims.change_until = t + CHANGE;
         } else {
             gate.failed(outcome, release, t);
         }

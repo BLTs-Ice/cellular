@@ -242,6 +242,7 @@ fn renew_after(seconds: u32) -> Result<f64> {
 /// latest, the answer may have waited for the phone to wake up.
 pub(super) struct Grant {
     seconds: u32,
+    sent: f64,
     renew: f64,
     end: f64,
 }
@@ -249,6 +250,7 @@ impl Grant {
     pub fn new(sent: f64, seconds: u32) -> Result<Self> {
         Ok(Self {
             seconds,
+            sent,
             renew: sent + renew_after(seconds)?,
             end: sent + f64::from(seconds),
         })
@@ -281,8 +283,12 @@ struct Live<'a> {
     renewal: Option<Renewal>,
     /// Not before this another try to renew.
     retry: f64,
+    /// When the last closed connection was followed by a renewal.
+    checked: f64,
     result: &'static str,
 }
+/// A connection that the network closes sooner has not been idle.
+const IDLE: f64 = 60.;
 impl Live<'_> {
     fn status(&self) -> Result<()> {
         let call = &self.call;
@@ -491,7 +497,28 @@ impl Live<'_> {
             let data = self.c.renew()?;
             self.renewal = Some(Renewal::new(Message::parse(&data)?));
             self.retry = t + ((self.grant.end - t) / 2.).max(60.);
-            self.flow.send(&data)?;
+            let sent = self.flow.send(&data);
+            if !self.call.started {
+                sent?;
+            }
+        }
+        Ok(())
+    }
+    /// The network closes a connection that has been idle for long, but also
+    /// one that it no longer knows. A renewal at once, over a new one, tells
+    /// whether the phone is still registered. Networks that hang up after
+    /// each answer get none.
+    fn hung_up(&mut self) -> Result<()> {
+        let t = boot_time();
+        let unanswered = self.renewal.take().is_some();
+        if !unanswered && t - self.grant.sent < IDLE {
+            return Ok(());
+        }
+        if t - self.checked >= IDLE {
+            self.checked = t;
+            (self.grant.renew, self.retry) = (t, 0.);
+        } else {
+            ensure!(self.call.started, "sip-empty");
         }
         Ok(())
     }
@@ -544,6 +571,9 @@ impl Live<'_> {
             if let Some(msg) = self.flow.receive(end, Some(self.control.as_raw_fd()))? {
                 self.incoming(&msg)?;
             }
+            if self.flow.hung_up() {
+                self.hung_up()?;
+            }
         }
         Ok(())
     }
@@ -571,6 +601,7 @@ pub(super) fn serve(
         grant,
         renewal: None,
         retry: 0.,
+        checked: f64::NEG_INFINITY,
         result: "waiting",
     };
     let result = live.run();

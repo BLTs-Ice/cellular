@@ -17,9 +17,34 @@ const PACE: f64 = 40.;
 struct Registrar {
     tcp: TcpStream,
     buffer: Vec<u8>,
+    listener: TcpListener,
     owner: Channel,
 }
 impl Registrar {
+    fn sleep(&self, seconds: f64) {
+        thread::sleep(Duration::from_secs_f64(seconds / PACE));
+    }
+    /// Close the connection.
+    fn hang_up(&mut self) {
+        self.tcp.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+    /// Whether the worker opens a new one within so many seconds.
+    fn accept(&mut self, seconds: f64) -> bool {
+        self.listener.set_nonblocking(true).unwrap();
+        let end = Instant::now() + Duration::from_secs_f64(seconds / PACE);
+        while Instant::now() < end {
+            while let Ok(Some(_)) = self.owner.read(2048) {}
+            if let Ok((tcp, _)) = self.listener.accept() {
+                tcp.set_nonblocking(false).unwrap();
+                tcp.set_read_timeout(Some(Duration::from_millis(5)))
+                    .unwrap();
+                (self.tcp, self.buffer) = (tcp, Vec::new());
+                return true;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
     /// The next request with this method, if one comes within so many seconds.
     fn wait(&mut self, method: &str, seconds: f64) -> Option<Message> {
         let end = Instant::now() + Duration::from_secs_f64(seconds / PACE);
@@ -58,8 +83,17 @@ impl Registrar {
 }
 
 /// Runs the worker, registered for so many seconds, until the registrar hangs
-/// up the connection. The result is why it ended.
+/// up the connection for good. The result is why it ended.
 fn serve(
+    valid: u32,
+    prepare: impl FnOnce(&mut Live),
+    registrar: impl FnOnce(&mut Registrar) + Send + 'static,
+) -> String {
+    serve_over(false, valid, prepare, registrar)
+}
+/// `again`: the worker may open another connection.
+fn serve_over(
+    again: bool,
     valid: u32,
     prepare: impl FnOnce(&mut Live),
     registrar: impl FnOnce(&mut Registrar) + Send + 'static,
@@ -74,6 +108,7 @@ fn serve(
         let mut peer = Registrar {
             tcp: far,
             buffer: Vec::new(),
+            listener,
             owner,
         };
         registrar(&mut peer);
@@ -82,7 +117,7 @@ fn serve(
     });
     pace::set(PACE);
     let mut c = client("2001:db8::40");
-    let mut flow = Flow::over(near).unwrap();
+    let mut flow = Flow::over(near, again).unwrap();
     let mut route = Route {
         local: c.local,
         mux: None,
@@ -98,13 +133,14 @@ fn serve(
         grant: Grant::new(boot_time(), valid).unwrap(),
         renewal: None,
         retry: 0.,
+        checked: f64::NEG_INFINITY,
         result: "waiting",
     };
     prepare(&mut live);
     let result = live.run();
     pace::set(1.);
     peer.join().unwrap();
-    result.unwrap_err().to_string()
+    result.map_or_else(|e| e.to_string(), |()| "closed".into())
 }
 /// Somebody is talking.
 fn connected(live: &mut Live) {
@@ -168,4 +204,103 @@ fn a_registration_that_ran_out_in_sleep_is_left_alone() {
         },
     );
     assert_eq!(end, "ims-expired");
+}
+
+#[test]
+fn a_connection_that_was_idle_is_opened_again() {
+    let end = serve_over(
+        true,
+        3600,
+        |_| (),
+        |r| {
+            r.sleep(300.);
+            for _ in 0..2 {
+                r.hang_up();
+                assert!(r.accept(5.), "not opened again");
+                // The answer proves that the phone is still registered.
+                let request = r.wait("REGISTER", 5.).expect("no renewal");
+                r.answer(&request, "200 OK", 3600);
+                r.sleep(90.);
+            }
+            // The phone hears that it is not.
+            r.hang_up();
+            assert!(r.accept(5.));
+            let request = r.wait("REGISTER", 5.).expect("no renewal");
+            r.answer(&request, "403 Forbidden", 0);
+            assert!(!r.accept(20.));
+        },
+    );
+    assert_eq!(end, "ims-refresh");
+}
+#[test]
+fn a_network_that_hangs_up_after_each_answer_is_not_asked_again() {
+    let end = serve_over(
+        true,
+        240,
+        |_| (),
+        |r| {
+            r.wait("SUBSCRIBE", 5.).expect("no subscription");
+            // The renewal is due after 120 seconds, and only then.
+            r.hang_up();
+            assert!(!r.accept(100.));
+            for _ in 0..2 {
+                assert!(r.accept(30.), "no connection for the renewal");
+                let request = r.wait("REGISTER", 5.).expect("no renewal");
+                r.answer(&request, "200 OK", 240);
+                r.hang_up();
+                assert!(!r.accept(100.));
+            }
+            // Now it hangs up instead of an answer, and once more.
+            for _ in 0..2 {
+                assert!(r.accept(30.));
+                r.wait("REGISTER", 5.).expect("no renewal");
+                r.hang_up();
+            }
+            assert!(!r.accept(20.));
+        },
+    );
+    assert_eq!(end, "sip-empty");
+}
+#[test]
+fn a_request_after_a_long_sleep_uses_a_new_connection() {
+    // The network has hung up, and the renewal is due, at the same time.
+    let end = serve_over(
+        true,
+        240,
+        |_| {
+            pace::sleep(130.);
+            nap(5.);
+        },
+        |r| {
+            r.hang_up();
+            assert!(r.accept(20.), "no connection for the renewal");
+            let request = r.wait("REGISTER", 5.).expect("no renewal");
+            assert!(request.one("cseq").unwrap().ends_with(" REGISTER"));
+            r.answer(&request, "200 OK", 240);
+            // One request was enough.
+            assert!(r.wait("REGISTER", 60.).is_none());
+            r.owner.send(b"close").unwrap();
+            r.sleep(5.);
+        },
+    );
+    assert_eq!(end, "closed");
+}
+#[test]
+fn a_call_outlives_its_connection() {
+    let end = serve_over(true, 240, connected, |r| {
+        r.sleep(70.);
+        // The renewal gets no answer either.
+        r.hang_up();
+        assert!(r.accept(5.));
+        r.wait("REGISTER", 5.).expect("no renewal");
+        r.hang_up();
+        assert!(r.accept(100.), "no second try");
+        r.wait("REGISTER", 5.).expect("no renewal");
+        r.sleep(30.);
+        // Only the service ends the call.
+        r.owner.send(b"close").unwrap();
+        r.sleep(5.);
+    });
+    // The call engine has no step for the end of a call it never heard of.
+    assert_eq!(end, "ims-step");
 }

@@ -1,5 +1,8 @@
 //! Negotiated protection has two UDP port pairs and a long-lived outbound
 //! TCP connection. A short-lived reverse connection can close independently.
+//! The network may close the outbound one as well when it has been idle. That
+//! does not end the registration (TS 33.203, 7.1), and calls still come in
+//! over a reverse connection. The next request opens it again.
 use super::*;
 use socket2::{Domain, Socket, TcpKeepalive, Type};
 use std::{
@@ -60,10 +63,77 @@ struct Stream {
     framer: Framer,
 }
 impl Stream {
+    fn new(tcp: TcpStream) -> Self {
+        Self {
+            tcp,
+            framer: Framer::default(),
+        }
+    }
+    /// False: the connection has ended.
     fn read(&mut self, buf: &mut [u8]) -> Result<bool> {
-        let n = self.tcp.read(buf)?;
+        let n = match self.tcp.read(buf) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::TimedOut
+                ) =>
+            {
+                0
+            }
+            other => other?,
+        };
         self.framer.more(&buf[..n])?;
         Ok(n != 0)
+    }
+    /// The network has closed it, perhaps while the phone was asleep, and
+    /// nobody has noticed yet. A request would get lost.
+    fn ended(&self) -> bool {
+        poll(&[self.tcp.as_raw_fd()], 0.).is_ok_and(|fds| !fds.is_empty())
+            && !matches!(self.tcp.peek(&mut [0]), Ok(1))
+    }
+}
+
+/// Opens the outbound connection.
+type Dial = Box<dyn Fn() -> Result<TcpStream>>;
+fn dial(local: Ipv6Addr, port: u16, to: SocketAddrV6) -> Result<TcpStream> {
+    let s = bound(local, port, Type::STREAM)?;
+    s.connect_timeout(&to.into(), Duration::from_secs(4))?;
+    s.set_tcp_keepalive(
+        &TcpKeepalive::new()
+            .with_time(Duration::from_secs(75))
+            .with_interval(Duration::from_secs(12))
+            .with_retries(3),
+    )?;
+    Ok(s.into())
+}
+fn failed_with(e: &anyhow::Error, kinds: &[io::ErrorKind]) -> bool {
+    e.downcast_ref::<io::Error>()
+        .is_some_and(|e| kinds.contains(&e.kind()))
+}
+/// The keys are for these two ports only, and both ends may still be busy
+/// with the last connection between them.
+fn dial_again(dial: &Dial) -> Result<TcpStream> {
+    let end = now() + 4.;
+    loop {
+        match dial() {
+            Err(e)
+                if now() < end
+                    && failed_with(
+                        &e,
+                        &[
+                            io::ErrorKind::AddrInUse,
+                            io::ErrorKind::AddrNotAvailable,
+                            io::ErrorKind::ConnectionRefused,
+                            io::ErrorKind::ConnectionReset,
+                        ],
+                    ) =>
+            {
+                nap(0.2)
+            }
+            other => return other,
+        }
     }
 }
 
@@ -74,7 +144,10 @@ pub(super) enum Source {
     Reverse(u32),
 }
 pub(super) struct Flow {
+    tcp: bool,
     main: Option<Stream>,
+    dial: Option<Dial>,
+    hung_up: bool,
     other: Option<Stream>,
     listener: Option<TcpListener>,
     send_udp: UdpSocket,
@@ -93,38 +166,30 @@ impl Flow {
         );
         let send_udp = udp(c, uc, ps)?;
         let recv_udp = udp(c, us, pc)?;
-        let s = bound(c.local, uc, Type::STREAM)?;
-        let main = match s.connect_timeout(
-            &SocketAddrV6::new(c.peer, ps, 0, 0).into(),
-            Duration::from_secs(4),
-        ) {
-            Ok(()) => {
-                s.set_tcp_keepalive(
-                    &TcpKeepalive::new()
-                        .with_time(Duration::from_secs(75))
-                        .with_interval(Duration::from_secs(12))
-                        .with_retries(3),
-                )?;
-                Some(Stream {
-                    tcp: s.into(),
-                    framer: Framer::default(),
-                })
-            }
+        let (local, to) = (c.local, SocketAddrV6::new(c.peer, ps, 0, 0));
+        let dial: Dial = Box::new(move || dial(local, uc, to));
+        let main = match dial() {
+            Ok(tcp) => Some(Stream::new(tcp)),
             Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::TimedOut
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
+                if failed_with(
+                    &e,
+                    &[
+                        io::ErrorKind::TimedOut,
+                        io::ErrorKind::ConnectionRefused,
+                        io::ErrorKind::ConnectionReset,
+                    ],
                 ) =>
             {
                 None
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         };
         c.transport(main.is_some())?;
         Ok(Self {
+            tcp: main.is_some(),
+            dial: main.is_some().then_some(dial),
             main,
+            hung_up: false,
             other: None,
             listener: None,
             send_udp,
@@ -136,17 +201,23 @@ impl Flow {
         })
     }
     pub fn tcp(&self) -> bool {
-        self.main.is_some()
+        self.tcp
     }
-    /// Uses a connection that is already there.
+    /// Whether the outbound connection has ended since the last time.
+    pub fn hung_up(&mut self) -> bool {
+        std::mem::take(&mut self.hung_up)
+    }
+    /// Uses a connection that is already there, and may open it again.
     #[cfg(test)]
-    pub fn over(tcp: TcpStream) -> Result<Self> {
+    pub fn over(tcp: TcpStream, again: bool) -> Result<Self> {
         let udp = || UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0));
+        let to = tcp.peer_addr()?;
+        let dial: Dial = Box::new(move || Ok(TcpStream::connect(to)?));
         Ok(Self {
-            main: Some(Stream {
-                tcp,
-                framer: Framer::default(),
-            }),
+            tcp: true,
+            main: Some(Stream::new(tcp)),
+            dial: again.then_some(dial),
+            hung_up: false,
             other: None,
             listener: None,
             send_udp: udp()?,
@@ -183,10 +254,7 @@ impl Flow {
         if self.other.is_none() && addr == self.remote.into() {
             tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
             tcp.set_read_timeout(Some(Duration::from_secs(3)))?;
-            self.other = Some(Stream {
-                tcp,
-                framer: Framer::default(),
-            });
+            self.other = Some(Stream::new(tcp));
         }
         Ok(())
     }
@@ -202,12 +270,17 @@ impl Flow {
     }
     pub fn respond(&mut self, data: &[u8], source: Option<Source>) -> Result<()> {
         match source {
-            Some(Source::Main) => self
-                .main
-                .as_mut()
-                .context("sip-transport")?
-                .tcp
-                .write_all(data)?,
+            Some(Source::Main) => {
+                self.main.take_if(|main| main.ended());
+                if self.main.is_none() {
+                    // If that fails, it would fail for the farewell as well.
+                    let dial = self.dial.take().context("sip-transport")?;
+                    self.main = Some(Stream::new(dial_again(&dial)?));
+                    self.dial = Some(dial);
+                }
+                let main = self.main.as_mut().context("sip-transport")?;
+                main.tcp.write_all(data)?;
+            }
             Some(Source::Reverse(n)) if n == self.closures => self
                 .other
                 .as_mut()
@@ -252,26 +325,18 @@ impl Flow {
                 continue;
             }
             if let Some(main) = self.main.as_mut().filter(|s| s.tcp.as_raw_fd() == fd) {
-                if !main.read(&mut bytes)? {
-                    if main.framer.0.is_empty() {
-                        bail!("sip-empty");
-                    }
-                    bail!("sip-truncated");
+                if main.read(&mut bytes)? {
+                    continue;
                 }
-                continue;
+                ensure!(main.framer.0.is_empty(), "sip-truncated");
+                ensure!(self.dial.is_some(), "sip-empty");
+                self.main = None;
+                self.hung_up = true;
+                return Ok(None);
             }
             if let Some(rev) = self.other.as_mut().filter(|s| s.tcp.as_raw_fd() == fd) {
-                match rev.read(&mut bytes) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e)
-                        if e.downcast_ref::<io::Error>().is_some_and(|e| {
-                            matches!(
-                                e.kind(),
-                                io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
-                            )
-                        }) => {}
-                    Err(e) => return Err(e),
+                if rev.read(&mut bytes)? {
+                    continue;
                 }
                 self.other = None;
                 self.closures = self.closures.saturating_add(1);
@@ -300,6 +365,7 @@ impl Flow {
                 return Ok((code, reply));
             }
         }
+        ensure!(!self.hung_up(), "sip-empty");
         bail!("sip-no-reply")
     }
     pub fn failure(&self, e: &anyhow::Error) -> String {
