@@ -125,6 +125,14 @@ impl Service {
             return Ok(());
         }
         let at = now();
+        if self.data_suspended() {
+            // Silence is no fault now. The phone may also need a moment to
+            // return to a faster network after the call.
+            self.health.reset();
+            self.health.probe_at = at + 20.;
+            self.state["reachable"] = Value::Null;
+            return Ok(());
+        }
         let probe = if let Some((p, rx, tx)) = &mut self.health.probe {
             p.try_wait()?.map(|rc| (rc.code().unwrap_or(1), *rx, *tx))
         } else {

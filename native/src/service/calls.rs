@@ -33,6 +33,11 @@ impl Service {
     pub(super) fn modem_calls(&self) -> usize {
         self.own_calls().count()
     }
+    /// On 2G a call takes the place of the data. The session stays, and goes
+    /// on after the call. Until then the modem can neither end nor begin one.
+    pub(super) fn data_suspended(&self) -> bool {
+        self.state["rat"] == "2G" && self.modem_calls() > 0
+    }
 
     pub(super) fn journal_calls(&self) {
         let path = self.run.join(JOURNAL);

@@ -72,6 +72,8 @@ pub struct Session {
     pub timed_out: bool,
     pub dual: bool,
     pub rejected: bool,
+    /// The modem reported our own request as failed for any other reason.
+    pub failed: bool,
     pub retry_v4: Option<f64>,
     pub recovering: bool,
     pub book: Value,
@@ -108,6 +110,7 @@ impl Session {
     pub fn cancel_v4(&mut self) {
         self.dual = false;
         self.rejected = false;
+        self.failed = false;
         self.retry_v4 = None;
         self.v4_start = false;
     }
@@ -246,20 +249,25 @@ impl Session {
                 self.stop_pending = Some(id);
             }
         } else if f.key == (3, 769) {
-            // The only observed empty, failed dual-stack Internet activation
-            // eligible for a single IPv4-only retry on the home PLMN. The
-            // network sends it on 2G and 3G. The modem then repeats it by
-            // itself on every RAT, LTE included, until it restarts.
+            // An empty, failed activation of our own request. It names no
+            // APN, but there is no doubt whose it is.
             if Some(id) == self.accepted
                 && Some(id) == self.starting
                 && f.num(4) == Some(1)
                 && f.get(5) == [0; 24]
                 && f.get(6) == [0; 101]
-                && f.get(16) == [50, 0, 0, 0, 1, 0, 0, 0]
-                && f.num(17) == Some(u32::MAX)
             {
-                if self.dual {
+                // The only observed cause eligible for a single IPv4-only
+                // retry on the home PLMN. The network sends it on 2G and 3G.
+                // The modem then repeats it by itself on every RAT, LTE
+                // included, until it restarts.
+                if self.dual
+                    && f.get(16) == [50, 0, 0, 0, 1, 0, 0, 0]
+                    && f.num(17) == Some(u32::MAX)
+                {
                     self.rejected = true;
+                } else {
+                    self.failed = true;
                 }
                 return;
             }
@@ -454,8 +462,13 @@ mod tests {
             other.fields[i].data[0] ^= 1;
             s.observe_data(&other, None);
             assert!(!s.rejected);
+            // Another cause is still a failure of our own request.
+            let cause = matches!(other.fields[i].tag, 16 | 17);
+            assert_eq!(s.failed, cause);
+            assert_eq!(s.owns(0), !s.other.contains(&0));
+            assert!(!cause || s.owns(0));
+            s.other.clear();
         }
-        s.other.clear();
         s.start_fields()?;
         s.observe_data(&rejected, None);
         assert!(s.rejected && s.dual && s.may_recycle(0));

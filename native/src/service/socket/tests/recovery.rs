@@ -227,6 +227,44 @@ fn a_session_that_never_becomes_active_is_replaced() -> Result<()> {
 }
 
 #[test]
+fn a_session_that_fails_is_replaced() -> Result<()> {
+    // The modem gives no cause for one that was begun during a call on 2G.
+    for cause in [0, 26, 38, 50] {
+        let mut rig = Rig::new()?;
+        rig.attached()?;
+        rig.modem.cell().fails = Some(cause);
+        let start = now();
+        assert!(request(&mut rig.s, b"data on\n")?.starts_with("error: "));
+        assert!(now() - start < 3., "{:.1} s", now() - start);
+        assert_eq!(rig.s.state["error_code"], "activation_missing");
+        rig.run(0.5)?;
+        assert!(rig.modem.cell().sessions.is_empty(), "{cause}");
+        rig.modem.cell().fails = None;
+        let took = rig.until(60., |s| s.state["data"] == true)?;
+        eprintln!("data after a failure with cause {cause}: {took:.1} s");
+        assert!(took < 15., "{cause}: {took:.1} s");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_session_reported_for_something_else_is_given_up() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.cell().unreachable = true;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.modem.cell().unreachable = false;
+    rig.modem.cell().sessions.insert(0, "other.example".into());
+    rig.modem.tell((3, 769), active(0, "other.example"))?;
+    let took = rig.until(60., |s| s.state["data"] == true)?;
+    eprintln!("data after a session for something else: {took:.1} s");
+    assert_eq!(rig.modem.phone().linked.as_ref().unwrap()["cid"], 1);
+    // It was not ours to close.
+    assert_eq!(rig.modem.cell().sessions[&0], "other.example");
+    Ok(())
+}
+
+#[test]
 fn a_late_activation_connects_at_once() -> Result<()> {
     let mut rig = Rig::new()?;
     rig.attached()?;
@@ -400,5 +438,59 @@ fn a_silent_modem_is_restarted_while_no_file_can_be_written() -> Result<()> {
     rig.until(60., |s| s.state["registered"] == false)?;
     rig.until(60., |s| s.state["registered"] == true)?;
     assert_eq!(rig.modem.phone().helpers, ["--restart"]);
+    Ok(())
+}
+
+/// An answered call on 2G, with a data session.
+fn call_on_2g() -> Result<Rig> {
+    let mut rig = Rig::new()?;
+    rig.modem.cell().rat = 1;
+    connect(&mut rig)?;
+    ringing(&mut rig)?;
+    assert_eq!(rig.s.state["rat"], "2G");
+    assert_eq!(request(&mut rig.s, b"answer\n")?, "ok call=3\n");
+    rig.until(2., |s| s.state["call"] == "active")?;
+    Ok(rig)
+}
+/// Apps keep sending, and nothing comes back.
+fn send_in_vain(rig: &mut Rig, seconds: u32) -> Result<()> {
+    let sent = rig.modem.phone().statistics.join("tx_packets");
+    for _ in 0..seconds {
+        let n: u32 = fs::read_to_string(&sent)?.trim().parse()?;
+        fs::write(&sent, format!("{}\n", n + 1))?;
+        rig.run(1.)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_on_2g_does_not_end_the_data_session() -> Result<()> {
+    let mut rig = call_on_2g()?;
+    send_in_vain(&mut rig, 60)?;
+    assert_eq!(rig.s.state["call"], "active");
+    assert_eq!(rig.s.state["data"], true);
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+    rig.until(2., |s| s.state["call"] == "idle")?;
+    // It goes on by itself, and the next traffic shows that it works.
+    send_in_vain(&mut rig, 30)?;
+    assert_eq!(rig.s.state["data"], true);
+    assert_eq!(rig.s.state["reachable"], true);
+    let cell = rig.modem.cell();
+    assert_eq!((cell.count((3, 258)), cell.count((3, 259))), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn a_session_lost_during_a_call_on_2g_returns_after_it() -> Result<()> {
+    let mut rig = call_on_2g()?;
+    rig.modem.hang_session(INTERNET)?;
+    rig.until(5., |s| s.state["data"] == false)?;
+    rig.run(20.)?;
+    assert_eq!(rig.s.state["call"], "active");
+    assert_eq!(rig.modem.cell().count((3, 258)), 1);
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+    let took = rig.until(20., |s| s.state["data"] == true)?;
+    assert!(took < 3., "{took:.1} s");
+    assert_eq!(rig.modem.cell().count((3, 258)), 2);
     Ok(())
 }

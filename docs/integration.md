@@ -233,7 +233,7 @@ not run.
 | `rat` | The current network: `2G`, `3G`, `4G` or empty |
 | `signal`, `bars` | Signal strength in percent, and as 0 to 4 bars |
 | `data_wanted`, `data` | Mobile data is turned on, and it is connected |
-| `reachable` | The last test of the connection: true, false or null for not tested |
+| `reachable` | The last test of the connection: true, false or null for not tested. On 2G a call takes the place of mobile data. `data` stays true then, and this is null until shortly after the call |
 | `max`, `max_active` | The network type chosen, and the one that the modem uses |
 | `ims` | Registered for calls over `volte` or `wificalling`, or empty |
 | `ims_volte`, `ims_wifi` | What the user has chosen |

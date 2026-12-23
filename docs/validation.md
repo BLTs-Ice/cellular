@@ -246,6 +246,25 @@ The bottom microphone is quiet on this phone: the other side heard speech
 only from very close. Its input was about five to six times weaker than the
 top one. The cause is unknown and these changes do not address it.
 
+### Calls on 2G and mobile data on D211
+
+On 23 December 2026 an incoming call woke the phone and reached it on 2G. The
+service took the silence of the data session during the call for a fault. It
+closed the session and asked for a new one while the call was still active.
+After the call the modem reported that one as failed, with cause 0 and without
+an APN. The service did not recognize it as its own and waited for it until it
+was restarted. Mobile data and VoLTE stayed away.
+
+* A second call reproduced this: LTE to 2G for the call, and back to LTE
+  without data. Closing the failed session and asking for a new one brought
+  data back within half a second.
+* With the fix, a call of 61 seconds took the same way. The session stayed,
+  and data worked on LTE after the call.
+* A call that rang on 3G was moved to 2G by the network two seconds after it
+  was answered. Four downloads during the call timed out. The session stayed,
+  and data worked on 3G after the call. The listener heard both sides without
+  noise.
+
 ## Earlier hardware tests
 
 The following hardware results predate the Rust port. They apply to the

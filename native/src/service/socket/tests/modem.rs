@@ -31,6 +31,9 @@ pub(super) struct Cell {
     pub reject: BTreeSet<Key>,
     /// Never report these sessions as active.
     pub unreachable: bool,
+    /// Accept the request for a session, and then report that it has failed
+    /// for this cause.
+    pub fails: Option<u32>,
     /// The modem refuses IMS sessions.
     pub no_ims: bool,
     /// The home network accepts IPv4 sessions only.
@@ -59,6 +62,10 @@ pub(super) struct Cell {
 impl Cell {
     pub fn count(&self, key: Key) -> usize {
         self.asked.iter().filter(|&&k| k == key).count()
+    }
+    /// On 2G a call takes the place of the data.
+    fn suspended(&self) -> bool {
+        self.rat == 1 && !self.calls.is_empty()
     }
     fn reply(&mut self, f: &Frame) -> Vec<(Key, Vec<Field>)> {
         let answer = (f.key.0, f.key.1 + 256);
@@ -194,15 +201,18 @@ impl Cell {
         }
         self.next = self.next.max(id + 1);
         let mut out = vec![(answer, ints(&[(1, 0), (3, 0), (5, id)]))];
-        if taken || (dual && self.ipv4_only && apn != "ims") {
+        let cause = if taken || (dual && self.ipv4_only && apn != "ims") {
             // An earlier session still holds this APN: the modem accepts
             // the request and then reports an empty activation.
+            Some(50)
+        } else {
+            self.fails
+        };
+        if let Some(cause) = cause {
             let mut refused = ints(&[(1, 0), (2, id), (4, 1), (17, u32::MAX)]);
-            refused.extend([
-                field(5, [0; 24]),
-                field(6, [0; 101]),
-                field(16, [50, 0, 0, 0, 1, 0, 0, 0]),
-            ]);
+            let mut reason = [0, 0, 0, 0, 1, 0, 0, 0];
+            reason[..4].copy_from_slice(&cause.to_le_bytes());
+            refused.extend([field(5, [0; 24]), field(6, [0; 101]), field(16, reason)]);
             self.sessions.insert(id, String::new());
             out.push(((3, 769), refused));
             return out;
@@ -323,6 +333,7 @@ impl Modem {
                 silent_start: false,
                 reject: BTreeSet::new(),
                 unreachable: false,
+                fails: None,
                 no_ims: false,
                 ipv4_only: false,
                 strict: false,
@@ -439,6 +450,10 @@ fn serve(cell: &Arc<Mutex<Cell>>, far: UnixStream) {
             std::thread::spawn(move || {
                 pace::set(PACE);
                 nap(CLOSING);
+                // The network learns of the end only after the call.
+                while cell.lock().unwrap().suspended() {
+                    nap(0.1);
+                }
                 let mut state = cell.lock().unwrap();
                 state.sessions.remove(&id);
                 state.closing.remove(&id);
@@ -549,7 +564,9 @@ impl Host for Modem {
         }
         if mode == "--probe-link" {
             // Two servers get four seconds each to answer.
-            let there = self.cell().sessions.values().any(|v| v == INTERNET);
+            let cell = self.cell();
+            let there = !cell.suspended() && cell.sessions.values().any(|v| v == INTERNET);
+            drop(cell);
             let script = if there { "exit 0" } else { "sleep 1; exit 75" };
             return std::process::Command::new("/usr/bin/sh")
                 .args(["-c", script])

@@ -302,7 +302,8 @@ impl Service {
         let id = self.data.starting.context("missing context")?;
         let end = waiting.map_or_else(|| now() + 20., |(_, end)| end);
         if let Err(e) = self.patiently(end, |s| {
-            s.data.active.contains_key(&id) || s.data.stopped.contains(&id) || s.data.rejected
+            let d = &s.data;
+            d.active.contains_key(&id) || d.stopped.contains(&id) || d.rejected || d.failed
         }) {
             self.data.waiting = Some((id, end));
             self.data.timed_out = previous;
@@ -338,15 +339,23 @@ impl Service {
                 bail!(notice!("activation_missing"));
             }
             if wanted && self.data.owns(id) {
-                // A recognized rejection needs no second wait: close the
-                // refused context now and retry with IPv4 only. After two
-                // waits in vain, begin with a new context.
-                if previous || self.data.rejected {
+                // A failure needs no second wait: close the context now. If
+                // it was a recognized rejection, retry with IPv4 only. After
+                // two waits in vain, begin with a new context.
+                if previous || self.data.rejected || self.data.failed {
                     self.data.recovering = true;
                     self.data_off(Stop::Activation)?;
                     bail!(notice!("activation_missing"));
                 }
                 self.data.timed_out = true;
+            } else if wanted {
+                // It may belong to someone else, so do not close it. Do not
+                // wait for it for good either.
+                if previous || self.data.other.contains(&id) {
+                    self.data.starting = None;
+                } else {
+                    self.data.timed_out = true;
+                }
             }
             bail!("activation not confirmed");
         }
@@ -430,6 +439,7 @@ impl Service {
             || self.data.closing()
             || !self.radio.ps_home
             || self.data.waiting_rat
+            || self.data_suspended()
             || self.state["data"] == true
             || self.state["data_wanted"] != true
             || now() < self.data.retry_at
