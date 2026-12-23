@@ -23,6 +23,7 @@ pub const LOCK: &str = "/run/cellular/start.lock";
 pub const PDP: &str = "/run/cellular/pdp.json";
 const STOP: &str = "/run/cellular/pdp-stop.json";
 const IMS: &str = "/run/cellular/ims-pdn.json";
+const CALLS: &str = "/run/cellular/calls.json";
 
 pub fn busy() -> bool {
     match File::open(LOCK) {
@@ -139,8 +140,8 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
     if board.present(RPC) {
         return Ok(());
     }
-    // A modem in its boot ROM has forgotten every session.
-    for record in [PDP, STOP, IMS] {
+    // A modem in its boot ROM has forgotten every session and call.
+    for record in [PDP, STOP, IMS, CALLS] {
         unlink(record)?;
     }
     firmware::boot(board)?;

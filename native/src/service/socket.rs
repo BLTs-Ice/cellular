@@ -201,7 +201,12 @@ impl Service {
                     self.drop_calls();
                     return Ok(format!("call={id}"));
                 }
-                return telephony::action(self, answer, id);
+                return match telephony::action(self, answer, id) {
+                    Err(e) if !answer && !timed_out(&e) && self.forgotten(id) => {
+                        Ok(format!("call={id}"))
+                    }
+                    other => other,
+                };
             }
             ["modem", "restart"] => self.restart_modem()?,
             ["status"] => {}
@@ -366,6 +371,7 @@ impl Service {
         if let Err(e) = self.check_stopped() {
             self.error(&e);
         }
+        self.expire_calls();
         self.stay_awake();
         self.bridge();
         self.start_modem()?;
@@ -387,6 +393,7 @@ impl Service {
 mod tests {
     mod clients;
     mod contacts;
+    mod crash;
     mod ims;
     mod messages;
     mod modem;

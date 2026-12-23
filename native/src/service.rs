@@ -30,6 +30,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod calls;
 mod contacts;
 mod data;
 mod health;
@@ -105,6 +106,7 @@ pub struct Service {
     written: Value,
     adopt: bool,
     calls: Calls,
+    kept: calls::Kept,
     power: power::Power,
     attention: Option<power::Attention>,
     voice: voice::Voice,
@@ -171,6 +173,7 @@ impl Service {
             written: Value::Null,
             adopt: prefs.get("data").is_none(),
             calls: Calls::new(),
+            kept: calls::Kept::default(),
             power: power::Power::default(),
             attention: None,
             voice: voice::Voice::default(),
@@ -269,24 +272,6 @@ impl Service {
         self.save_prefs()?;
         self.publish()
     }
-    /// Calls that the modem itself controls. It numbers them in one byte.
-    fn modem_calls(&self) -> usize {
-        self.calls.range(..=u16::from(u8::MAX)).count()
-    }
-    /// The modem can no longer report how its calls end. An IMS call has
-    /// its own worker, which decides about it.
-    fn drop_calls(&mut self) {
-        let modem = |id: &u16| *id <= u16::from(u8::MAX);
-        while let Some(id) = self.calls.keys().copied().find(modem) {
-            let call = self.calls.remove(&id).expect("listed");
-            self.call_state();
-            self.emit(
-                &json!({"event":"call","id":call["id"],"direction":call["direction"],
-                "state":"ended","number":call["number"],"cause":null}),
-            );
-        }
-        self.call_state();
-    }
     /// Work on the port failed. Only a lost port needs a new one. Anything
     /// else is repeated with the next poll and must not end a call.
     fn fault(&mut self, err: &anyhow::Error) {
@@ -354,6 +339,7 @@ impl Service {
             self.ask((1, 18), subscription(INDICATIONS))?;
             self.state["modem"] = json!(true);
             self.radio.sim.dirty = true;
+            self.take_over_calls();
             if !self
                 .probe_sim()
                 .is_ok_and(|s| s.lock == crate::sim_pin::Lock::Ready)
@@ -474,6 +460,7 @@ pub fn serve(board: Board, supported: bool) -> Result<()> {
     let result = svc.event_loop(&server);
     if result.is_ok() {
         let _ = unlink(svc.run.join("modem-start.json"));
+        svc.leave_calls();
     }
     svc.resume_reports();
     svc.close_ims();

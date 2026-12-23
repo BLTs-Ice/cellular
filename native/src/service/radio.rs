@@ -99,9 +99,11 @@ impl Radio for Service {
                 self.radio.dtmf.push_back(f.key.1);
             }
             (2, 772 | 774 | 775 | 783) => {
+                self.renumbered(f);
                 if let Some(event) = telephony::update(&mut self.calls, f) {
                     self.call_state();
                     self.emit(&event);
+                    self.settle_calls();
                     self.publish()?;
                 }
             }
