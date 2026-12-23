@@ -506,12 +506,12 @@ impl Live<'_> {
     }
     /// The network closes a connection that has been idle for long, but also
     /// one that it no longer knows. A renewal at once, over a new one, tells
-    /// whether the phone is still registered. Networks that hang up after
-    /// each answer get none.
+    /// whether the phone is still registered. Some networks hang up after
+    /// each answer. One such renewal is enough for them.
     fn hung_up(&mut self) -> Result<()> {
         let t = boot_time();
         let unanswered = self.renewal.take().is_some();
-        if !unanswered && t - self.grant.sent < IDLE {
+        if !unanswered && t - self.grant.sent < IDLE && self.checked.is_finite() {
             return Ok(());
         }
         if t - self.checked >= IDLE {

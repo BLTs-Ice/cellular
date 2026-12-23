@@ -233,18 +233,18 @@ fn a_connection_that_was_idle_is_opened_again() {
     assert_eq!(end, "ims-refresh");
 }
 #[test]
-fn a_network_that_hangs_up_after_each_answer_is_not_asked_again() {
+fn a_network_that_hangs_up_after_each_answer_is_asked_once() {
     let end = serve_over(
         true,
         240,
         |_| (),
         |r| {
             r.wait("SUBSCRIBE", 5.).expect("no subscription");
-            // The renewal is due after 120 seconds, and only then.
+            // It may have forgotten the phone, so that is asked at once.
+            // After that a renewal is due every 120 seconds, and only then.
             r.hang_up();
-            assert!(!r.accept(100.));
-            for _ in 0..2 {
-                assert!(r.accept(30.), "no connection for the renewal");
+            for limit in [5., 30., 30.] {
+                assert!(r.accept(limit), "no connection for the renewal");
                 let request = r.wait("REGISTER", 5.).expect("no renewal");
                 r.answer(&request, "200 OK", 240);
                 r.hang_up();
@@ -256,6 +256,26 @@ fn a_network_that_hangs_up_after_each_answer_is_not_asked_again() {
                 r.wait("REGISTER", 5.).expect("no renewal");
                 r.hang_up();
             }
+            assert!(!r.accept(20.));
+        },
+    );
+    assert_eq!(end, "sip-empty");
+}
+#[test]
+fn a_network_that_forgets_the_phone_at_once_is_noticed() {
+    // Seen 11 seconds after a registration that followed one the phone
+    // could not sign off from.
+    let end = serve_over(
+        true,
+        7200,
+        |_| (),
+        |r| {
+            r.wait("SUBSCRIBE", 5.).expect("no subscription");
+            r.sleep(11.);
+            r.hang_up();
+            assert!(r.accept(5.), "not opened again");
+            r.wait("REGISTER", 5.).expect("no renewal");
+            r.hang_up();
             assert!(!r.accept(20.));
         },
     );
