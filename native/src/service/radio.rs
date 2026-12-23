@@ -461,14 +461,30 @@ impl Service {
         );
         self.message("radio_error", notice!(""));
         self.save_prefs()?;
+        self.radio.rat_again = None;
         if self.port.is_some() {
             self.busy("applying_rat")?;
-            if let Err(e) = self.apply_rat() {
-                self.message("radio_error", describe(&e));
-                return Err(e);
-            }
+            self.change_rat()?;
         }
         Ok(())
+    }
+    /// Bring the modem in line with the choice of the user. If its answer
+    /// gets lost, try again later. A refusal is an answer.
+    pub(super) fn change_rat(&mut self) -> Result<()> {
+        let result = self.apply_rat();
+        let again = self.radio.rat_again.take();
+        match &result {
+            Ok(()) => self.message("radio_error", notice!("")),
+            Err(e) => {
+                let notice = describe(e);
+                if !e.is::<Rejected>() && notice.code != "rat_refused" {
+                    let pause = again.map_or(30., |(_, pause)| (pause * 2.).min(600.));
+                    self.radio.rat_again = Some((now() + pause, pause));
+                }
+                self.message("radio_error", notice);
+            }
+        }
+        result
     }
 
     pub(super) fn ack_sms(&mut self) -> Result<()> {

@@ -300,6 +300,13 @@ impl Service {
                 if self.radio.complete && now() >= self.radio.activate_at && !self.occupied() {
                     self.ensure_active()?;
                 }
+                if self.radio.rat_again.is_some_and(|(at, _)| now() >= at) && !self.occupied() {
+                    if self.ims.access.is_some() {
+                        // The change would end its session.
+                        self.close_ims();
+                    }
+                    self.change_rat()?;
+                }
             }
             self.ack_sms()?;
         }

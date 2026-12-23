@@ -35,6 +35,10 @@ pub(super) struct Cell {
     /// An occupied APN already refuses the request for an IPv4 session.
     pub strict: bool,
     pub registered: bool,
+    /// The network types in use: 2G, 3G and LTE.
+    pub modes: [u32; 3],
+    /// Requests to change them get lost.
+    pub silent_modes: bool,
     /// What it reports about its activation. Zero is active.
     pub activation: u8,
     pub rat: u32,
@@ -103,10 +107,15 @@ impl Cell {
             }
             (7, 283) => vec![(answer, self.registration(6, 11, 13))],
             (8, 259) => {
-                let modes = [1u32, 1, 1].map(u32::to_le_bytes).concat();
+                let modes = self.modes.map(u32::to_le_bytes).concat();
                 vec![(answer, vec![ok(), field(3, modes)])]
             }
-            (8, 258) => vec![(answer, vec![ok(), int(3, 1)])],
+            (8, 258) => {
+                self.modes = [1, 2, 3].map(|i| word(f.get(3), i * 4).unwrap());
+                // The modem moves to the best network that is left.
+                self.rat = (1..=3).rfind(|&n| self.modes[n - 1] == 1).unwrap() as u32;
+                vec![(answer, vec![ok(), int(3, 1)])]
+            }
             (4, 266) => vec![(
                 answer,
                 vec![ok(), int(3, 0), field(5, b"+15550100000\0".to_vec())],
@@ -309,6 +318,8 @@ impl Modem {
                 ipv4_only: false,
                 strict: false,
                 registered: true,
+                modes: [1; 3],
+                silent_modes: false,
                 activation: 0,
                 rat: 3,
                 sessions: BTreeMap::new(),
@@ -401,7 +412,10 @@ fn serve(cell: &Mutex<Cell>, far: UnixStream) {
             let _ = port.send((1, 15), vec![], Some(f.trx));
             continue;
         }
-        if (state.silent_stop && f.key == (3, 259)) || (state.silent_start && f.key == (3, 258)) {
+        if (state.silent_stop && f.key == (3, 259))
+            || (state.silent_start && f.key == (3, 258))
+            || (state.silent_modes && f.key == (8, 258))
+        {
             continue;
         }
         let answers = state.reply(&f);

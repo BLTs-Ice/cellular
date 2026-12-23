@@ -84,6 +84,8 @@ struct RadioState {
     signal_time: f64,
     reports: reporting::Reporting,
     poll: f64,
+    /// When to repeat a change of the network type, and the pause so far.
+    rat_again: Option<(f64, f64)>,
     dtmf: VecDeque<u16>,
     sms: VecDeque<(u8, [u8; 4])>,
 }
@@ -419,14 +421,10 @@ impl Service {
             now() - self.radio.opened,
             checked - began
         );
-        if let Err(e) = self.apply_rat() {
-            if e.is::<Rejected>() || e.is::<Notice>() {
-                self.message("radio_error", describe(&e));
-            } else {
-                return Err(e);
-            }
+        match self.change_rat() {
+            Err(e) if e.is::<Lost>() => Err(e),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 

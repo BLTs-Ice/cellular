@@ -1,4 +1,4 @@
-use super::*;
+use super::{modem::*, *};
 use std::os::fd::OwnedFd;
 
 // Reply to one network type change, and to its read-back when it is accepted.
@@ -49,4 +49,40 @@ fn changing_the_network_type_does_not_delay_data() -> Result<()> {
     assert_eq!(s.state["error_code"], "rat_refused");
     assert_eq!(s.data.retry_delay, 120);
     modem.join().unwrap()
+}
+
+#[test]
+fn a_change_that_got_lost_is_repeated() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.cell().silent_modes = true;
+    assert!(request(&mut rig.s, b"max 3g\n")?.starts_with("error: "));
+    assert_eq!(rig.s.state["max"], "3g");
+    assert_eq!(rig.s.state["max_active"], "4g");
+    // Not during a call, which it could end.
+    rig.modem.ring(3)?;
+    rig.until(2., |s| s.state["call"] == "incoming")?;
+    rig.modem.cell().silent_modes = false;
+    let asked = rig.modem.cell().count((8, 258));
+    rig.run(60.)?;
+    assert_eq!(rig.modem.cell().count((8, 258)), asked);
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+    let took = rig.until(60., |s| s.state["max_active"] == "3g")?;
+    eprintln!("network type after a lost request: {took:.1} s");
+    assert_eq!(rig.s.state["radio_error"], "");
+    assert_eq!(rig.modem.cell().modes, [1, 1, 0]);
+    Ok(())
+}
+
+#[test]
+fn a_refused_change_is_not_repeated() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    rig.modem.cell().reject.insert((8, 258));
+    assert!(request(&mut rig.s, b"max 3g\n")?.starts_with("error: "));
+    let asked = rig.modem.cell().count((8, 258));
+    rig.run(120.)?;
+    assert_eq!(rig.modem.cell().count((8, 258)), asked);
+    assert_ne!(rig.s.state["radio_error"], "");
+    Ok(())
 }
