@@ -2,17 +2,20 @@
 // Audio for one circuit-switched call. The modem carries speech on its own
 // PCM link; this worker joins that link to the phone's microphone and
 // speakers for as long as the service keeps its standard input open.
+// With --ring it plays a ringing tone for that long instead.
 // It sees no SIM, modem control channel, network or phone number.
 #include "streams.h"
 
 #include <alsa/asoundlib.h>
 #include <poll.h>
+#include <pulse/simple.h>
 #include <sys/prctl.h>
 #include <systemd/sd-bus.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <memory>
@@ -194,9 +197,36 @@ bool wanted(int ms) {
     char byte;
     return read(0, &byte, 1) > 0;
 }
+
+// The ringing tone that a caller hears: 425 Hz, one second on and four seconds
+// off (3GPP TS 22.001, table 1).
+int ring() {
+    constexpr int rate = 48000, step = rate / 50;
+    const pa_sample_spec spec{PA_SAMPLE_S16NE, rate, 1};
+    const uint32_t any = -1, size = step * sizeof(int16_t);
+    // A short buffer: the tone has to end with the answer.
+    const pa_buffer_attr buffer{any, 3 * size, any, any, any};
+    auto *out = pa_simple_new(nullptr, "Phone", PA_STREAM_PLAYBACK, nullptr, "Ringing tone",
+                              &spec, nullptr, &buffer, nullptr);
+    if (!out)
+        return 4;
+    bool playing = true;
+    for (int at = 0; playing && wanted(0); at = (at + step) % (5 * rate)) {
+        int16_t samples[step];
+        for (int i = 0; i < step; ++i) {
+            const int edge = std::min(at + i, rate - at - i); // to where it is silent
+            const double level = std::clamp(edge / (rate * .01), 0., 1.);
+            samples[i] = int16_t(4000 * level * std::sin(2 * M_PI * 425 * (at + i) / rate));
+        }
+        playing = pa_simple_write(out, samples, size, nullptr) >= 0;
+    }
+    pa_simple_free(out);
+    return playing ? 0 : 4;
+}
 } // namespace
 
 int main(int argc, char **argv) {
+    const bool rings = argc == 2 && std::string_view(argv[1]) == "--ring";
     int call = -1;
     if (argc == 3 && std::string_view(argv[1]) == "--call") {
         const std::string_view id(argv[2]);
@@ -204,10 +234,12 @@ int main(int argc, char **argv) {
         if (error != std::errc{} || end != id.data() + id.size())
             call = -1;
     }
-    if (call < 0 || call > 255)
+    if (!rings && (call < 0 || call > 255))
         return 2;
     if (prctl(PR_SET_DUMPABLE, 0) || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || !geteuid())
         return 3;
+    if (rings)
+        return ring();
     if (otherBridge())
         return 0;
     // A mute outlives a retry. The call's end resets it with this process.

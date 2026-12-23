@@ -124,6 +124,10 @@ impl Ims {
             self.access.map_or("", Access::name)
         }
     }
+    /// It rings at the other end, and the network lets nobody hear it.
+    pub(super) fn rings(&self) -> bool {
+        self.media["ring"] == true
+    }
 }
 
 impl Service {

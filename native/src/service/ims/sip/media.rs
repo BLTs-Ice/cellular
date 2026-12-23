@@ -145,6 +145,11 @@ impl Leg {
         }
         self
     }
+    fn config(&self, talk: bool) -> String {
+        let (codec, talk) = (&self.codec, i32::from(talk));
+        let (pt, octets, tones, mode) = (self.pt, self.octets, self.tones, self.mode);
+        format!("{codec} {pt} {octets} {tones} {mode} {talk}")
+    }
     pub fn parse(raw: &[u8], local: Ipv6Addr, proxy: Ipv6Addr) -> Result<Self> {
         let cols: Vec<_> = std::str::from_utf8(raw)?.split_ascii_whitespace().collect();
         let [peer, port, codec, pt, octets, tones, rx] = cols.as_slice() else {
@@ -199,13 +204,15 @@ fn counts(data: &[u8]) -> Option<[u32; 5]> {
 #[derive(Default)]
 pub(super) struct Media {
     worker: Option<(Child, Channel)>,
+    talking: bool,
     failures: u8,
     again: Option<f64>,
     pub stats: [u32; 5],
     pub code: i32,
 }
 impl Media {
-    pub fn start(&mut self, rtp: &UdpSocket, leg: &Leg) -> Result<()> {
+    /// The helper sends silence until it is told to talk.
+    pub fn start(&mut self, rtp: &UdpSocket, leg: &Leg, talk: bool) -> Result<()> {
         ensure!(
             self.worker.is_none()
                 && unicast(leg.peer)
@@ -225,12 +232,15 @@ impl Media {
         self.worker = Some((child, pipe));
         let pipe = &self.worker.as_ref().unwrap().1;
         pipe.send_rtp(rtp)?;
-        let config = format!(
-            "{} {} {} {} {}",
-            leg.codec, leg.pt, leg.octets, leg.tones, leg.mode
-        );
-        pipe.send(config.as_bytes())?;
+        pipe.send(leg.config(talk).as_bytes())?;
+        self.talking = talk;
         Ok(())
+    }
+    /// A helper that has just ended gets its successor from `check`.
+    pub fn talk(&mut self) {
+        if let (false, Some((_, pipe))) = (self.talking, &self.worker) {
+            self.talking = pipe.send(b"T").is_ok();
+        }
     }
     pub fn active(&self) -> bool {
         self.worker.is_some()
@@ -347,6 +357,50 @@ mod tests {
         media.stop();
         nap(1.1);
         assert!(!media.check().unwrap());
+    }
+    #[test]
+    fn nobody_hears_the_microphone_before_the_answer() {
+        // The real helper, with a tone in place of the microphone.
+        let socket = || UdpSocket::bind("[::1]:0").unwrap();
+        let (network, phone) = (socket(), socket());
+        phone.connect(network.local_addr().unwrap()).unwrap();
+        network.connect(phone.local_addr().unwrap()).unwrap();
+        network
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (pipe, other) = Channel::pair().unwrap();
+        let helper = concat!(env!("CARGO_MANIFEST_DIR"), "/out/voice/d211-ims-media");
+        let mut helper = ipc::child_process(helper);
+        helper.args(["--loopback", "3"]).stdin(other.input());
+        let mut child = ipc::spawn(&mut helper, &[phone.as_raw_fd()]).unwrap();
+        let leg = Leg::parse(
+            b"2001:db8::3 32000 PCMU 0 0 -1 -1",
+            "2001:db8::1".parse().unwrap(),
+            "2001:db8::2".parse().unwrap(),
+        );
+        pipe.send(leg.unwrap().config(false).as_bytes()).unwrap();
+        let loud = || {
+            let mut packet = [0; 200];
+            let n = network.recv(&mut packet).unwrap();
+            assert_eq!(n, 172);
+            packet[12..n].iter().any(|b| *b != 0xff)
+        };
+        assert!((0..60).all(|_| !loud()));
+        pipe.send(b"T").unwrap();
+        assert!((0..60).any(|_| loud()));
+        assert!((0..10).all(|_| loud()));
+        pipe.send(b"Q").unwrap();
+        assert!(child.wait().unwrap().success());
+        let mut last = [0; 5];
+        while let Ok(Some(report)) = pipe.read(128) {
+            let Some(counts) = counts(&report) else { break };
+            last = counts;
+        }
+        // Sent all the time, but the microphone counts from the answer on.
+        assert!(
+            last[0] > 60 && last[2] > 0 && last[2] < last[0] - 50,
+            "{last:?}"
+        );
     }
     #[test]
     fn reject_bad_media_destinations() {

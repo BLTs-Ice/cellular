@@ -220,6 +220,11 @@ began, in seconds since 1970.
 - The service opens the microphone and the speaker by itself when a call is
   connected. Volume, mute and the choice of the speaker are those of the sound
   server (PipeWire or PulseAudio).
+- It also lets the caller hear that it rings at the other end, so an app plays
+  nothing for `alerting`. Over 4G and Wi-Fi some networks play a ringing tone or
+  an announcement of their own. The service opens the sound for that, but keeps
+  the microphone silent until the answer. If the network plays nothing, and in
+  every call over 2G and 3G, the service plays a ringing tone.
 - If the sound server restarts during a call, the service opens both again. A
   call whose sound cannot be opened goes on without it.
 - The service blocks suspend from the first sign of a call until it is over.

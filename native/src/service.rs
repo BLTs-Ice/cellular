@@ -253,15 +253,11 @@ impl Service {
         self.state["call"] = current.map_or_else(|| json!("idle"), |v| v["state"].clone());
         self.state["call_id"] = current.map_or(Value::Null, |v| v["id"].clone());
     }
-    /// Circuit-switched speech needs the board's modem PCM link. An IMS
-    /// call has its own media worker and never comes this way.
+    /// Only a board whose modem has a PCM link makes calls.
     fn bridge(&mut self) {
-        let call = self.state["call_id"]
-            .as_u64()
-            // The modem numbers its own calls in one byte.
-            .filter(|id| *id <= u64::from(u8::MAX) && self.state["call"] == "active")
+        let task = voice::Task::of(&self.state, self.ims.rings())
             .filter(|_| self.board.detect().is_some_and(|b| b.voice_pcm));
-        self.voice.call(call);
+        self.voice.run(task);
     }
     fn save_prefs(&self) -> Result<()> {
         let mut prefs = json!({"umts":self.state["umts"],"lte":self.state["lte"]});

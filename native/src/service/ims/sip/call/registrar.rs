@@ -69,6 +69,21 @@ impl Registrar {
         }
         None
     }
+    /// Whether the worker asks for a ringing tone, or no longer, within so many
+    /// seconds.
+    fn rings(&self, ring: bool, seconds: f64) -> bool {
+        let end = Instant::now() + Duration::from_secs_f64(seconds / PACE);
+        while Instant::now() < end {
+            while let Ok(Some(report)) = self.owner.read(2048) {
+                let report: Value = serde_json::from_slice(&report).unwrap();
+                if report["ring"] == ring {
+                    return true;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
     fn answer(&mut self, request: &Message, status: &str, seconds: u32) {
         let get = |name| request.one(name).unwrap();
         let contact = get("contact").rsplit_once('=').unwrap().0;
@@ -304,6 +319,36 @@ fn a_request_after_a_long_sleep_uses_a_new_connection() {
         },
     );
     assert_eq!(end, "closed");
+}
+#[test]
+fn a_caller_hears_that_it_rings() {
+    let dial = |live: &mut Live| live.perform(Op::Dial, b"+12025550123").unwrap();
+    let end = serve(240, dial, |r| {
+        let invite = r.wait("INVITE ", 40.).expect("does not call");
+        let get = |name| invite.one(name).unwrap();
+        let say = |status, media| {
+            format!(
+                "SIP/2.0 {status}\r\nVia: {}\r\nFrom: {}\r\nTo: {};tag=1\r\nCall-ID: {}\r\nCSeq: {}\r\n\
+                 {media}Content-Length: 0\r\n\r\n",
+                get("via"),
+                get("from"),
+                get("to"),
+                get("call-id"),
+                get("cseq")
+            )
+        };
+        // The network looks for the other phone.
+        let looking = say("183 Session Progress", "P-Early-Media: inactive, gated\r\n");
+        r.tcp.write_all(looking.as_bytes()).unwrap();
+        assert!(!r.rings(true, 10.));
+        r.tcp.write_all(say("180 Ringing", "").as_bytes()).unwrap();
+        assert!(r.rings(true, 40.));
+        // From here on the network plays something.
+        let playing = say("180 Ringing", "P-Early-Media: sendrecv, gated\r\n");
+        r.tcp.write_all(playing.as_bytes()).unwrap();
+        assert!(r.rings(false, 40.));
+    });
+    assert_eq!(end, "sip-empty");
 }
 #[test]
 fn a_call_outlives_its_connection() {

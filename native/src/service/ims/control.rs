@@ -90,6 +90,7 @@ fn progress(v: &Value) -> Result<Value> {
         );
         out[k] = v[k].clone();
     }
+    out["ring"] = json!(v["ring"] == true);
     Ok(out)
 }
 

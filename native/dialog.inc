@@ -75,7 +75,23 @@ std::string offer(std::string_view invite) {
             std::format("a=rtpmap:{0} {1}\r\na=fmtp:{0} mode-change-capability=2;max-red=0\r\n",
                         efficient, codec));
     }
-    return describe(invite, sdp);
+    // We play what the network has to say before the answer (section 2.2.7).
+    std::string msg(invite);
+    msg.insert(msg.find("\r\nContent-Type: "), "\r\nP-Early-Media: supported");
+    return describe(msg, sdp);
+}
+
+bool usable(const imsd::engine::MediaLeg& leg) {
+    return leg.Valid() && !leg.codec.empty() && leg.remotePort >= 1024 && leg.remoteIp.contains(':');
+}
+
+// Opens the sound as the far side has described it. Before the answer this is
+// what the network plays, its ringing tone or an announcement (TS 24.628). An
+// old way to put a call on hold is to give no address.
+void hear(Session& s) {
+    Action start{Kind::StartMedia};
+    start.media = inside(*s.voice).leg;
+    if (usable(start.media) && start.media.remoteIp != "::") s.pending.push_back(start);
 }
 
 // The network may change the sound of a call, even before it is answered, or
@@ -86,9 +102,7 @@ void agree(Session& s, std::string_view request, std::string before) {
     auto [dialog, sequence, sound, leg] = inside(*s.voice);
     const auto body = imsd::sip::Body(request);
     const bool changes = body.contains("m=audio");
-    const bool usable = leg.Valid() && !leg.codec.empty() && leg.remotePort >= 1024 &&
-        leg.remoteIp.contains(':');
-    if (changes && !usable) {
+    if (changes && !usable(leg)) {
         sound = std::move(before);
         s.pending = {{Kind::SendResponse,
                       imsd::msg::BuildResponse(s.ctx, request, 488, "Not Acceptable Here", "")}};
@@ -96,7 +110,7 @@ void agree(Session& s, std::string_view request, std::string before) {
     }
     std::optional<std::string> sdp;
     // An INVITE without a description asks for ours. An UPDATE does not.
-    if (usable && (changes || request.starts_with("INVITE "))) {
+    if (usable(leg) && (changes || request.starts_with("INVITE "))) {
         sdp = imsd::sdp::BuildAnswer({
             .local = s.ctx.local, .rtpPort = s.mediaPort,
             .sessionId = s.random.UInt(1000000, 9999999), .payloadType = leg.payloadType,
@@ -116,12 +130,7 @@ void agree(Session& s, std::string_view request, std::string before) {
     s.pending = {{Kind::SendResponse, imsd::msg::BuildResponse200(s.ctx, request, sdp, extra)}};
     if (!changes) return;
     s.agreed = tag(imsd::sip::Header(request, "From").value_or(""));
-    // An old way to put a call on hold is to give no address.
-    if (s.voice->State() == imsd::engine::CallState::Active && leg.remoteIp != "::") {
-        Action start{Kind::StartMedia};
-        start.media = leg;
-        s.pending.push_back(start);
-    }
+    hear(s);
 }
 
 void receive(Session &s, std::string_view raw) {
@@ -135,6 +144,8 @@ void receive(Session &s, std::string_view raw) {
             if (!s.agreed.empty() && tag(header("To")) == s.agreed)
                 raw = raw.substr(0, raw.find("\r\n\r\n") + 4);
             s.pending = s.voice->OnInviteResponse(raw);
+            if (s.voice->State() == imsd::engine::CallState::Ringing &&
+                imsd::sip::Body(raw).contains("m=audio")) hear(s);
         }
         return;
     }
@@ -177,7 +188,7 @@ void receive(Session &s, std::string_view raw) {
     }
 }
 
-std::string packed(const Action& a) {
+std::string packed(const Session& s, const Action& a) {
     switch (a.type) {
         case Kind::SendClient: return "S" + a.text;
         case Kind::SendResponse: return "R" + a.text;
@@ -187,7 +198,9 @@ std::string packed(const Action& a) {
         case Kind::StartMedia: {
             const auto &m = a.media;
             if (!m.Valid()) return "X";
-            return std::format("M{} {} {} {} {} {} {}", m.remoteIp, m.remotePort,
+            // Before the answer there is something to listen to, nothing more.
+            const bool answered = s.voice->State() == imsd::engine::CallState::Active;
+            return std::format("{}{} {} {} {} {} {} {}", answered ? 'M' : 'L', m.remoteIp, m.remotePort,
                                m.codec, m.payloadType, int(m.octetAlign), m.dtmfPt.value_or(-1),
                                m.dtmfRxPt.value_or(-1));
         }
@@ -265,7 +278,7 @@ API int d211_action(Session* s, int index, char* buf, size_t size) noexcept {
         if (!s) return -1;
         if (index == -1 && s->voice) return writeOut("N" + s->voice->Number(), buf, size);
         if (index < 0 || static_cast<size_t>(index) >= s->pending.size()) return -1;
-        return writeOut(packed(s->pending[index]), buf, size);
+        return writeOut(packed(*s, s->pending[index]), buf, size);
     } catch (...) { return -1; }
 }
 

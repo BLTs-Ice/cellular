@@ -24,6 +24,8 @@ enum Action {
     Reply(Vec<u8>),
     State(&'static str),
     Deadline(u32),
+    /// What the network plays before the answer, to listen to.
+    Listen(Leg),
     Audio(Leg),
     StopAudio,
     Digit(Vec<u8>),
@@ -199,6 +201,12 @@ impl Dialog {
                     let leg = Leg::parse(arg, c.local, c.peer).context("ims-media-sdp")?;
                     Action::Audio(leg.limit(&self.modes))
                 }
+                b'L' => match Leg::parse(arg, c.local, c.peer) {
+                    Ok(leg) if self.direction == "outgoing" && !self.answered => {
+                        Action::Listen(leg.limit(&self.modes))
+                    }
+                    _ => continue,
+                },
                 b'T' => Action::Deadline(std::str::from_utf8(arg)?.parse::<u32>()?.clamp(1, 95)),
                 b'F' => Action::StopAudio,
                 b'K' => Action::Digit(arg.to_vec()),
@@ -271,7 +279,21 @@ struct Current {
     started: bool,
     done: bool,
     hanging: bool,
+    /// The other phone has begun to ring.
+    rang: bool,
+    /// The network says that it plays something before the answer (RFC 5009).
+    inband: bool,
+    ring: bool,
     returning: Option<returning::Attempt>,
+}
+impl Current {
+    /// Whether the caller needs a ringing tone made on this phone (TS 24.628,
+    /// section 4.7.2.1). What comes from the network always goes first.
+    fn rings(&self) -> bool {
+        let received = self.media.stats[1];
+        let over = self.dialog.answered || self.hanging;
+        self.rang && !self.inband && received == 0 && !over
+    }
 }
 struct Live<'a> {
     c: &'a mut Client,
@@ -295,7 +317,7 @@ impl Live<'_> {
         let [tx, rx, mic, ear, lost] = call.media.stats;
         self.control.tell(json!({"kind":"progress","result":self.result,
             "codec":call.leg.as_ref().map_or("",|l|l.codec.as_str()),"response":call.dialog.code,
-            "tx":tx,"rx":rx,"mic":mic,"ear":ear,"lost":lost,"exit":call.media.code,"reverse":self.flow.closures}))
+            "tx":tx,"rx":rx,"mic":mic,"ear":ear,"lost":lost,"exit":call.media.code,"reverse":self.flow.closures,"ring":call.ring}))
     }
     fn event(&self, state: &str) -> Result<()> {
         let d = &self.call.dialog;
@@ -305,9 +327,13 @@ impl Live<'_> {
         self.control
             .tell(json!({"kind":"call","state":state,"direction":d.direction,"number":d.number}))
     }
+    /// The microphone is heard only in a call that has been answered.
     fn audio(&mut self, leg: Leg) -> Result<()> {
         let call = &mut self.call;
-        ensure!(call.dialog.answered && !call.hanging, "ims-not-answered");
+        let talk = call.dialog.answered;
+        if talk {
+            self.result = "media";
+        }
         if call.media.active() && call.leg.as_ref() == Some(&leg) {
             return Ok(());
         }
@@ -323,9 +349,8 @@ impl Live<'_> {
         }
         let sock = call.rtp.as_ref().context("ims-media-socket")?;
         sock.connect((leg.peer, leg.port))?;
-        call.media.start(sock, &leg)?;
+        call.media.start(sock, &leg, talk)?;
         call.leg = Some(leg);
-        self.result = "media";
         Ok(())
     }
     fn perform(&mut self, op: Op, bytes: &[u8]) -> Result<()> {
@@ -349,7 +374,14 @@ impl Live<'_> {
                     },
                 )?,
                 Action::Deadline(t) => self.call.timer = now() + f64::from(t),
-                Action::Audio(l) => self.audio(l)?,
+                Action::Audio(l) => {
+                    let call = &self.call;
+                    ensure!(call.dialog.answered && !call.hanging, "ims-not-answered");
+                    self.audio(l)?;
+                }
+                // The call goes on if there is nothing to hear yet.
+                Action::Listen(l) if !self.call.hanging => drop(self.audio(l)),
+                Action::Listen(_) => {}
                 Action::StopAudio => self.call.media.stop(),
                 Action::Digit(v) => self.call.media.digits(&v)?,
                 Action::State(s) => {
@@ -472,6 +504,12 @@ impl Live<'_> {
         {
             self.call.reply = self.flow.source;
         }
+        if msg.one("call-id").is_ok_and(|id| id == self.call.dialog.id) {
+            self.call.rang |= msg.status() == Some(180);
+            if let Ok(v) = msg.one("p-early-media") {
+                self.call.inband = v.contains("sendrecv") || v.contains("sendonly");
+            }
+        }
         self.perform(Op::Receive, packet)
     }
     fn report(&self, kind: &str) -> Result<()> {
@@ -560,6 +598,14 @@ impl Live<'_> {
             if self.call.media.check()? {
                 let leg = self.call.leg.take().context("ims-state")?;
                 self.audio(leg)?;
+            }
+            if self.call.dialog.answered {
+                self.call.media.talk();
+            }
+            let ring = self.call.rings();
+            if ring != self.call.ring {
+                self.call.ring = ring;
+                self.status()?;
             }
             self.stay_registered()?;
             if self.call.dialog.refresh_due(now()) {
@@ -715,6 +761,23 @@ mod tests {
             assert!(!packet(&end, b"SIP/2.0 200").is_empty());
         }
     }
+    #[test]
+    fn the_network_goes_first_with_a_ringing_tone() {
+        assert!(!Current::default().rings());
+        let changes: [fn(&mut Current); 5] = [
+            |_| (),
+            |c| c.inband = true,
+            |c| c.media.stats[1] = 1,
+            |c| c.dialog.answered = true,
+            |c| c.hanging = true,
+        ];
+        for (n, change) in changes.into_iter().enumerate() {
+            let mut call = Current::default();
+            call.rang = true;
+            change(&mut call);
+            assert_eq!(call.rings(), n == 0, "{n}");
+        }
+    }
     fn sdp(port: u16, payloads: &str, lines: &str) -> String {
         format!(
             "v=0\r\no=- 1 1 IN IP6 2001:db8::42\r\ns=-\r\nc=IN IP6 2001:db8::42\r\nt=0 0\r\n\
@@ -751,20 +814,17 @@ mod tests {
         )
         .into_bytes()
     }
-    fn legs<'a>(actions: &'a [Action], modes: &media::ModeSets, raw: &str) -> Vec<(&'a Leg, bool)> {
-        let wanted = Leg::parse(
-            raw.as_bytes(),
-            "2001:db8::40".parse().unwrap(),
-            "2001:db8::41".parse().unwrap(),
-        );
-        let wanted = wanted.unwrap().limit(modes);
-        actions
-            .iter()
-            .filter_map(|a| match a {
-                Action::Audio(l) => Some((l, *l == wanted)),
-                _ => None,
-            })
-            .collect()
+    /// How the sound of a call is opened, if it is, and whether that is `raw`.
+    fn opened(actions: &[Action], modes: &media::ModeSets, raw: &str) -> Vec<(&'static str, bool)> {
+        let local = "2001:db8::40".parse().unwrap();
+        let leg = Leg::parse(raw.as_bytes(), local, "2001:db8::41".parse().unwrap());
+        let leg = leg.unwrap().limit(modes);
+        let kind = |a: &Action| match a {
+            Action::Listen(l) => Some(("listen", *l == leg)),
+            Action::Audio(l) => Some(("talk", *l == leg)),
+            _ => None,
+        };
+        actions.iter().filter_map(kind).collect()
     }
     /// A call that rings at the other end, with the 180 it got.
     fn ringing() -> (Client, Dialog, Vec<u8>, Vec<u8>) {
@@ -783,6 +843,7 @@ mod tests {
         let text = String::from_utf8(invite).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         assert!(head.ends_with(&format!("\r\nContent-Length: {}", body.len())));
+        assert!(head.contains("\r\nP-Early-Media: supported\r\n"));
         for line in [
             "m=audio 50004 RTP/AVP 104 97 102 99 98 100",
             "a=rtpmap:104 AMR-WB/16000/1\r\na=fmtp:104 mode-change-capability=2;max-red=0",
@@ -794,17 +855,14 @@ mod tests {
         }
         let early = sdp(40284, "104 98", EFFICIENT);
         let early = response(&ring, "183 Session Progress", &early);
-        assert!(!has_media(
-            &left.actions(&mut a, Op::Receive, &early).unwrap()
-        ));
+        let early = left.actions(&mut a, Op::Receive, &early).unwrap();
+        // The network's own ringing tone, for example. We only listen to it.
+        let leg = "2001:db8::42 40284 AMR-WB 104 0 98 98";
+        assert_eq!(opened(&early, &left.modes, leg), [("listen", true)]);
+        assert!(!left.answered && left.state == "alerting");
         let ok = response(&ring, "200 OK", "");
         let connected = left.actions(&mut a, Op::Receive, &ok).unwrap();
-        let legs = legs(
-            &connected,
-            &left.modes,
-            "2001:db8::42 40284 AMR-WB 104 0 98 98",
-        );
-        assert!(matches!(legs.as_slice(), [(_, true)]));
+        assert_eq!(opened(&connected, &left.modes, leg), [("talk", true)]);
     }
     #[test]
     fn the_network_may_change_the_sound_before_the_answer() {
@@ -822,7 +880,9 @@ mod tests {
         );
         let update = request(&ring, "UPDATE", &other);
         let answer = left.actions(&mut a, Op::Receive, &update).unwrap();
-        assert!(!has_media(&answer) && left.state == "alerting");
+        let leg = "2001:db8::42 40286 AMR-WB 102 0 98 98";
+        assert_eq!(opened(&answer, &left.modes, leg), [("listen", true)]);
+        assert!(!left.answered && left.state == "alerting");
         let reply = String::from_utf8(packet(&answer, b"SIP/2.0 200 OK")).unwrap();
         let (head, body) = reply.split_once("\r\n\r\n").unwrap();
         assert!(head.ends_with(&format!("\r\nContent-Length: {}", body.len())));
@@ -832,12 +892,10 @@ mod tests {
         // The answer to the call repeats what was agreed on in the beginning.
         let ok = response(&ring, "200 OK", &first);
         let connected = left.actions(&mut a, Op::Receive, &ok).unwrap();
-        let legs = legs(
-            &connected,
-            &media::ModeSets::new(),
-            "2001:db8::42 40286 AMR-WB 102 0 98 98",
+        assert_eq!(
+            opened(&connected, &media::ModeSets::new(), leg),
+            [("talk", true)]
         );
-        assert!(matches!(legs.as_slice(), [(_, true)]));
     }
     #[test]
     fn the_network_may_change_the_sound_during_a_call() {
@@ -862,8 +920,8 @@ mod tests {
                 reply.contains(&format!("\r\n{direction}\r\n")),
                 "{direction}"
             );
-            let legs = legs(&answer, &left.modes, "2001:db8::42 40290 PCMA 8 0 -1 -1");
-            assert!(matches!(legs.as_slice(), [(_, true)]));
+            let leg = "2001:db8::42 40290 PCMA 8 0 -1 -1";
+            assert_eq!(opened(&answer, &left.modes, leg), [("talk", true)]);
         }
         // Only a question whether we are still there.
         for (method, sound) in [("UPDATE", None), ("INVITE", Some("8"))] {

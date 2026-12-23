@@ -289,11 +289,15 @@ int session(int fd, bool simulated) {
     if (!(in>>name>>tx.pt>>octets>>dtmf) || tx.pt<0 || tx.pt>127 || dtmf>127 ||
         dtmf< -1 || (octets!=0 && octets!=1) || CodecName(ParseCodec(name))!=name) return 37;
     AudioCodec codec(ParseCodec(name),octets==1);
+    // Before the answer we only listen. The microphone is open, so that nothing
+    // of the first words gets lost, but what it hears goes nowhere.
+    bool talking=true;
     // Optional: the highest encoder mode the peer's mode set allows.
     if (int mode; in>>mode && mode!=-1) {
         if (!IsAmr(codec.type) || mode<0 || mode>(codec.type==Codec::AmrWb ? 8 : 7)) return 37;
         codec.mode=mode;
     }
+    if (int talk; in>>talk) talking=talk!=0;
     if (!codec.open()) return 38;
     tx.tsStep=codec.n;
     uint32_t randoms[3];
@@ -307,7 +311,7 @@ int session(int fd, bool simulated) {
     if (!simulated) {
         char pending=0;
         const auto count=recv(0,&pending,1,MSG_DONTWAIT|MSG_PEEK);
-        if (count==0 || (count>0 && pending!='K') ||
+        if (count==0 || (count>0 && pending!='K' && pending!='T') ||
             (count<0 && errno!=EAGAIN && errno!=EWOULDBLOCK)) return 0;
     }
     if (!simulated && !audio.start()) return 40;
@@ -321,8 +325,9 @@ int session(int fd, bool simulated) {
         if (events[0].revents) {
             char msg[36];
             auto n=recv(0,msg,sizeof(msg),MSG_DONTWAIT);
-            if (n<=0 || msg[0]!='K') break;
-            if (dtmf>=0 && n<=33) tones.Queue(std::string_view(msg+1,n-1));
+            if (n==1 && msg[0]=='T') talking=true;
+            else if (n<=0 || msg[0]!='K') break;
+            else if (dtmf>=0 && n<=33) tones.Queue(std::string_view(msg+1,n-1));
         }
         if (events[1].revents) for (int i=0;i<32;++i) {
             uint8_t packet[2048];
@@ -341,10 +346,12 @@ int session(int fd, bool simulated) {
         ear=simulated ? q.played : audio.played()/codec.n;
         Samples input(codec.n);
         if (simulated) input=tone(codec.n,tick);
-        if (simulated || audio.capture(input)) { ++mic; lastMic=now; }
-        // Send zero PCM at the negotiated cadence during a deliberate mute.
-        // The microphone counter stays still until we have live samples again.
-        else if (audio.muted()) lastMic=now;
+        const bool live=simulated || audio.capture(input);
+        // Send zero PCM at the negotiated cadence during a deliberate mute and
+        // before the answer. The microphone counter stays still until then.
+        if (live || audio.muted()) lastMic=now;
+        if (!talking) std::ranges::fill(input,0);
+        else if (live) ++mic;
         if (now-lastMic>4.0) return 43;
         auto data=codec.encode(input);
         if (data.empty()) return 44;
