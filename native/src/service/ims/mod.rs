@@ -483,7 +483,13 @@ impl Service {
         } else {
             self.release_pdn()
         };
-        eprintln!("cellular: {} ended, {outcome}", path.name());
+        eprintln!(
+            "cellular: {} ended, {outcome} (network {}, data {}, reachable {})",
+            path.name(),
+            self.state["rat"].as_str().unwrap_or("none"),
+            self.state["data"],
+            self.state["reachable"]
+        );
         let ims = &mut self.ims;
         if ims.moving()
             && matches!(

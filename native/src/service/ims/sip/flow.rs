@@ -16,6 +16,11 @@ pub(super) fn bound(ip: Ipv6Addr, port: u16, kind: Type) -> Result<Socket> {
     s.set_only_v6(true)?;
     if kind == Type::STREAM {
         s.set_reuse_address(true)?;
+        // The connection ends with the worker, however that ends. One that
+        // still waits for the network to confirm its end would keep the
+        // namespace, and with it the link that the next worker needs. The
+        // connections a listener accepts inherit this.
+        s.set_linger(Some(Duration::ZERO))?;
     }
     s.bind(&SocketAddrV6::new(ip, port, 0, 0).into())?;
     s.set_write_timeout(Some(Duration::from_secs(4)))?;
@@ -448,6 +453,7 @@ fn esp_status(local: Ipv6Addr) -> Result<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
     #[test]
     fn compact_tcp_records_and_size_limits() {
         let one = b"NOTIFY s SIP/2.0\r\nl: 3\r\n\r\n123";
@@ -468,5 +474,29 @@ mod tests {
             assert!(Framer(bad.to_vec()).take().is_err());
         }
         assert!(f.more(&vec![0u8; 131073]).is_err());
+    }
+    #[test]
+    fn nothing_is_left_of_a_connection_that_is_closed() -> Result<()> {
+        let any = |s: &Socket| Ok::<_, anyhow::Error>(s.local_addr()?.as_socket_ipv6().unwrap());
+        // The peer is told at once, instead of being asked to confirm it.
+        let reset = |mut far: TcpStream| {
+            far.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            far.read(&mut [0]).unwrap_err().kind() == io::ErrorKind::ConnectionReset
+        };
+        let network = TcpListener::bind((Ipv6Addr::LOCALHOST, 0))?;
+        let SocketAddr::V6(to) = network.local_addr()? else {
+            unreachable!()
+        };
+        let ours = dial(Ipv6Addr::LOCALHOST, 0, to)?;
+        let (far, _) = network.accept()?;
+        drop(ours);
+        assert!(reset(far));
+
+        let listener = bound(Ipv6Addr::LOCALHOST, 0, Type::STREAM)?;
+        listener.listen(1)?;
+        let far = TcpStream::connect(any(&listener)?)?;
+        drop(listener.accept()?);
+        assert!(reset(far));
+        Ok(())
     }
 }

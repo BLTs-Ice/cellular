@@ -216,23 +216,28 @@ pub(super) fn open(
     } else {
         ensure!(empty(&links()?, None), "namespace-busy");
     }
-    run(
-        &[
-            IP,
-            "link",
-            "add",
-            "dev",
-            DEV,
-            "parentdev",
-            "wwan0",
-            "type",
-            "wwan",
-            "linkid",
-            "1",
-        ],
-        5,
-    )
-    .context("create-link")?;
+    let add = [
+        IP,
+        "link",
+        "add",
+        "dev",
+        DEV,
+        "parentdev",
+        "wwan0",
+        "type",
+        "wwan",
+        "linkid",
+        "1",
+    ];
+    // The kernel takes a moment to remove what a worker left behind that
+    // was stopped.
+    let end = now() + 2.;
+    let mut made = run(&add, 5);
+    while made.is_err() && now() < end {
+        nap(0.1);
+        made = run(&add, 5);
+    }
+    made.context("create-link")?;
     let guard = Mux { attached: true };
     ensure!(
         links()?
