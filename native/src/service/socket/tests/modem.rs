@@ -505,6 +505,14 @@ impl Host for Modem {
                 self.plug().expect("socket pair");
             }
         }
+        if mode == "--probe-link" {
+            // Two servers get four seconds each to answer.
+            let there = self.cell().sessions.values().any(|v| v == INTERNET);
+            let script = if there { "exit 0" } else { "sleep 1; exit 75" };
+            return std::process::Command::new("/usr/bin/sh")
+                .args(["-c", script])
+                .spawn();
+        }
         std::process::Command::new("/usr/bin/true").spawn()
     }
 }

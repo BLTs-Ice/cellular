@@ -274,3 +274,49 @@ fn a_port_that_fails_right_away_is_not_opened_in_a_loop() -> Result<()> {
     assert!((5..=11).contains(&opened), "{opened}");
     Ok(())
 }
+
+/// Data is on, and its session has a number that was in use before.
+fn used_number() -> Result<Rig> {
+    let mut rig = Rig::new()?;
+    rig.modem.cell().reuse = true;
+    connect(&mut rig)?;
+    rig.modem.hang_session(INTERNET)?;
+    rig.until(5., |s| s.state["data"] == false)?;
+    rig.until(30., |s| s.state["data"] == true)?;
+    assert_eq!(rig.modem.phone().linked.as_ref().unwrap()["cid"], 0);
+    Ok(rig)
+}
+
+#[test]
+fn the_network_may_close_a_session_with_a_used_number() -> Result<()> {
+    let mut rig = used_number()?;
+    // At once, when the report could still be meant for the one before.
+    rig.modem.hang_session(INTERNET)?;
+    rig.modem.ring(3)?;
+    let took = rig.until(20., |s| s.state["call"] == "incoming")?;
+    assert!(took < 1., "{took:.1} s");
+    assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+    rig.until(20., |s| s.state["data"] == false)?;
+    let took = rig.until(30., |s| s.state["data"] == true)?;
+    eprintln!("data after an early end: {took:.1} s");
+    // And later, when there is no doubt.
+    rig.run(70.)?;
+    rig.modem.hang_session(INTERNET)?;
+    let took = rig.until(20., |s| s.state["data"] == false)?;
+    assert!(took < 1., "{took:.1} s");
+    let took = rig.until(30., |s| s.state["data"] == true)?;
+    eprintln!("data after a late end: {took:.1} s");
+    Ok(())
+}
+
+#[test]
+fn a_late_report_does_not_end_the_next_session() -> Result<()> {
+    let mut rig = used_number()?;
+    let starts = rig.modem.cell().count((3, 258));
+    rig.modem.tell((3, 770), ints(&[(1, 0), (2, 0)]))?;
+    rig.run(20.)?;
+    assert_eq!(rig.s.state["data"], true);
+    assert_eq!(rig.s.data.stop_pending, None);
+    assert_eq!(rig.modem.cell().count((3, 258)), starts);
+    Ok(())
+}

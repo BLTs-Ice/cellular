@@ -15,14 +15,28 @@ pub(super) struct Health {
     probe_at: f64,
     check_at: f64,
     probe: Option<(Child, u64, u64)>,
+    /// Finds out whether a session is really over.
+    doubt: Option<Child>,
 }
 impl Health {
     pub(super) fn reset(&mut self) {
-        if let Some((mut p, _, _)) = self.probe.take() {
+        let probe = self.probe.take().map(|(p, _, _)| p);
+        for mut p in probe.into_iter().chain(self.doubt.take()) {
             let _ = p.kill();
             let _ = p.wait();
         }
         *self = Self::default();
+    }
+    /// Does the session carry traffic? The helper can take a while to tell.
+    pub(super) fn alive(&mut self, host: &dyn host::Host) -> Result<Option<bool>> {
+        if self.doubt.is_none() {
+            self.doubt = Some(host.helper("--probe-link", 45)?);
+        }
+        let done = self.doubt.as_mut().expect("just set").try_wait()?;
+        if done.is_some() {
+            self.doubt = None;
+        }
+        Ok(done.map(|status| status.success()))
     }
     fn counts(&mut self, host: &dyn host::Host) -> Result<(u64, u64)> {
         if self.stats.is_none() {

@@ -1,5 +1,9 @@
 use super::*;
 
+/// A report about an earlier session with the same number comes within this
+/// time, if at all.
+const LATE: f64 = 60.;
+
 impl Service {
     pub(super) fn saved(&self) -> Option<Value> {
         self.port.as_ref()?;
@@ -164,23 +168,27 @@ impl Service {
         if self.data.closing() {
             return Ok(());
         }
-        let Some(id) = self.data.stop_pending.take() else {
+        let Some(id) = self.data.stop_pending else {
             return Ok(());
         };
-        if self.saved_cid() != Some(id) {
-            return Ok(());
-        }
-        // An old unsolicited stop for a reused CID is ambiguous. Do not
-        // tear down a bearer carrying traffic for a new session.
-        if self.data.reused && self.state["data"] == true && self.state["data_wanted"] == true {
-            match network::probe() {
-                Ok(0) => return Ok(()),
-                Err(_) => {
-                    self.data.stop_pending = Some(id);
-                    return Ok(());
-                }
-                _ => {}
+        let mut over = self.saved_cid() == Some(id);
+        // An old unsolicited stop for a reused CID is ambiguous for a while.
+        // Do not tear down a bearer carrying traffic for a new session.
+        if over
+            && self.data.reused
+            && now() - self.data.connected < LATE
+            && self.state["data"] == true
+            && self.state["data_wanted"] == true
+        {
+            match self.health.alive(&*self.host) {
+                Ok(None) => return Ok(()),
+                Ok(Some(alive)) => over = !alive,
+                Err(_) => {}
             }
+        }
+        self.data.stop_pending = None;
+        if !over {
+            return Ok(());
         }
         self.data.recovering = self.state["data_wanted"] == true;
         self.clear_link(true)?;
