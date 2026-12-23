@@ -20,7 +20,7 @@ cd strongswan-6.2.0
 timeout -k 5 10 "$script/../out/target/release/cellular-dev" adapt-ike .
 export CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fno-omit-frame-pointer"
 export LDFLAGS="-Wl,-z,relro,-z,now"
-timeout -k 5 95 ./configure --prefix=/opt/d211-ims/ike --sysconfdir=/run/cellular/ims/ike/etc \
+timeout -k 5 95 ./configure --prefix=/opt/cellular-ims/ike --sysconfdir=/run/cellular/ims/ike/etc \
   --localstatedir=/run/cellular/ims/ike/var --with-piddir=/run/cellular/ims/ike \
   --disable-ikev1 --disable-resolve --disable-updown --disable-attr \
   --disable-scripts --disable-pki --disable-xauth-generic --enable-monolithic \
@@ -29,7 +29,7 @@ timeout -k 5 95 ./configure --prefix=/opt/d211-ims/ike --sysconfdir=/run/cellula
 timeout -k 5 390 make -j"${JOBS:-6}" V=0
 timeout -k 5 50 make DESTDIR="$target/package" install
 grep -q 'eap-aka' config.status
-lib="$target/package/opt/d211-ims/ike/lib/ipsec"
+lib="$target/package/opt/cellular-ims/ike/lib/ipsec"
 for plugin in eap_aka eap_identity p_cscf kernel_netlink vici; do
     nm -D "$lib/libcharon.so" > "$target/symbols"
     grep -q " ${plugin}_plugin_create$" "$target/symbols"

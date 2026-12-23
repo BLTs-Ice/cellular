@@ -3,11 +3,11 @@
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 work=$(realpath "${1:?build-ike directory}")
-root="$work/package/opt/d211-ims/ike"
+root="$work/package/opt/cellular-ims/ike"
 sources="$work/strongswan-6.2.0"
 target="$top/out/ike"
 grep -Fq 'VALIDSIG 948F158A4E76A27BF3D07532DF42C170B34DBA77 ' "$work/verified"
-cmp "$top/native/ike_card.h" "$sources/src/libcharon/plugins/eap_aka/d211_card.h"
+cmp "$top/native/ike_card.h" "$sources/src/libcharon/plugins/eap_aka/cellular_card.h"
 mkdir -p "$target/lib"
 for name in libcharon libsimaka libstrongswan; do
   install -m755 "$root/lib/ipsec/$name.so.0" "$target/lib/$name.so.0"

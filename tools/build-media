@@ -8,18 +8,18 @@ test "$(cat "$engine/source.commit")" = c3b7d01d433b5aca7e50cc5468dc11cd5646c44c
 cd "$engine"
 printf '%s  media.cpp\n' 80400b0bc926355426d9b37d8a7242d62daff970164a2eb4471565563b294405 | sha256sum --check -
 # The upstream command line, filesystem, media dumps, loggers, microphone
-# tools and dynamic peer latching are not part of the D211 executable.
+# tools and dynamic peer latching are not part of this executable.
 { sed -n '56,424p;517,720p' media.cpp; echo '}'; } > ImsdRtp.hpp
 mkdir -p "$out"
 read -ra deps <<< "$(pkg-config --cflags --libs libpulse libsystemd webrtc-audio-processing-1)"
 timeout -k 5 90 g++ -std=c++23 -O2 -Wall -Wextra -Wno-unused-function -fstack-protector-strong \
   -D_FORTIFY_SOURCE=2 -I"$engine" -I"$3" "$top/native/media.cpp" \
   "$3/"{callpath,controls,streams}.cpp \
-  -pthread -ldl -Wl,-z,now,-z,relro,-rpath,'$ORIGIN' "${deps[@]}" -o "$out/d211-ims-media"
+  -pthread -ldl -Wl,-z,now,-z,relro,-rpath,'$ORIGIN' "${deps[@]}" -o "$out/cellular-ims-media"
 # The circuit-switched call bridge shares the voice path and needs no engine.
 read -ra deps <<< "$(pkg-config --cflags --libs alsa libpulse-simple libpulse libsystemd webrtc-audio-processing-1)"
 timeout -k 5 90 g++ -std=c++23 -O2 -Wall -Wextra -fstack-protector-strong \
   -D_FORTIFY_SOURCE=2 -I"$3" "$top/native/voice.cpp" \
   "$3/"{callpath,controls,streams}.cpp \
-  -pthread -Wl,-z,now,-z,relro "${deps[@]}" -o "$out/d211-voice"
-timeout -k 5 8 "$out/d211-ims-media" --selftest
+  -pthread -Wl,-z,now,-z,relro "${deps[@]}" -o "$out/cellular-voice"
+timeout -k 5 8 "$out/cellular-ims-media" --selftest

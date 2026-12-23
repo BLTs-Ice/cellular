@@ -168,7 +168,7 @@ void receive(Session &s, std::string_view raw) {
         if (header("To").find(";tag=") != std::string_view::npos) {
             answer(481, "Call/Transaction Does Not Exist"); return;
         }
-        s.voice.emplace(s.ctx, s.random, "d211", imsd::engine::IncomingInvite{raw}, s.mediaPort);
+        s.voice.emplace(s.ctx, s.random, "call", imsd::engine::IncomingInvite{raw}, s.mediaPort);
         s.pending = s.voice->OnInvite();
         if (!s.voice->Terminated()) {
             s.userCall = true;
@@ -212,8 +212,8 @@ std::string packed(const Session& s, const Action& a) {
 }
 }
 
-API int d211_profile(Session* s, const char* aor, const char* ppi, const char* route,
-                     int port) noexcept {
+API int ims_profile(Session* s, const char* aor, const char* ppi, const char* route,
+                    int port) noexcept {
     try {
         if (!s || !s->selected || s->cseq != 2 || s->mediaPort || !aor || !ppi || !route ||
             !*aor || !*route || !clean(aor,512) || !clean(ppi,80) || !clean(route,4096) ||
@@ -227,7 +227,7 @@ API int d211_profile(Session* s, const char* aor, const char* ppi, const char* r
     } catch (...) { return -1; }
 }
 
-API int d211_step(Session* s, int op, const char* arg, size_t n) noexcept {
+API int ims_step(Session* s, int op, const char* arg, size_t n) noexcept {
     try {
         if (!s || !s->mediaPort || !arg || n > 65507) return -1;
         s->pending.clear();
@@ -239,7 +239,7 @@ API int d211_step(Session* s, int op, const char* arg, size_t n) noexcept {
                     t.substr(1).find_first_not_of("0123456789") != std::string_view::npos) return -1;
                 s->userCall = true;
                 s->target = imsd::msg::RuriFor(t, s->ctx.id.domain);
-                s->voice.emplace(s->ctx, s->random, "d211", std::string(t), s->mediaPort, false, false);
+                s->voice.emplace(s->ctx, s->random, "call", std::string(t), s->mediaPort, false, false);
                 s->pending = s->voice->Start();
                 break;
             }
@@ -273,7 +273,7 @@ API int d211_step(Session* s, int op, const char* arg, size_t n) noexcept {
     } catch (...) { return -1; }
 }
 
-API int d211_action(Session* s, int index, char* buf, size_t size) noexcept {
+API int ims_action(Session* s, int index, char* buf, size_t size) noexcept {
     try {
         if (!s) return -1;
         if (index == -1 && s->voice) return writeOut("N" + s->voice->Number(), buf, size);
@@ -282,7 +282,7 @@ API int d211_action(Session* s, int index, char* buf, size_t size) noexcept {
     } catch (...) { return -1; }
 }
 
-API int d211_clear_call(Session* s) noexcept {
+API int ims_clear_call(Session* s) noexcept {
     if (!s || !s->voice || !s->voice->Terminated()) return -1;
     s->pending.clear();
     s->voice.reset();

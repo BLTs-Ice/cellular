@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * D211 endpoint for strongSwan's SIM/AKA manager. The D211 cellular service
+ * Endpoint for strongSwan's SIM/AKA manager. The cellular service
  * hands out just one inherited connection for this IKE session. No card
  * credentials on the command line, in files, or reachable by another client.
  */
@@ -10,7 +10,7 @@
 #include <string.h>
 #include <errno.h>
 
-static int d211_fd(const char *name)
+static int cellular_fd(const char *name)
 {
     const char *v = getenv(name);
     char *end = NULL;
@@ -26,12 +26,12 @@ static int d211_fd(const char *name)
     return (int)fd;
 }
 
-static status_t d211_usim(simaka_card_t *card, identification_t *id,
-                          char rand[AKA_RAND_LEN], char autn[AKA_AUTN_LEN],
-                          char ck[AKA_CK_LEN], char ik[AKA_IK_LEN],
-                          char res[AKA_RES_MAX], int *res_len)
+static status_t cellular_usim(simaka_card_t *card, identification_t *id,
+                              char rand[AKA_RAND_LEN], char autn[AKA_AUTN_LEN],
+                              char ck[AKA_CK_LEN], char ik[AKA_IK_LEN],
+                              char res[AKA_RES_MAX], int *res_len)
 {
-    int fd = d211_fd("D211_USIM_FD");
+    int fd = cellular_fd("CELLULAR_USIM_FD");
     unsigned char msg[32], reply[49];
     status_t ok = FAILED;
     struct pollfd wait = {.fd = fd, .events = POLLIN};
@@ -65,9 +65,9 @@ static status_t d211_usim(simaka_card_t *card, identification_t *id,
     return ok;
 }
 
-static simaka_card_t d211_card = {
+static simaka_card_t cellular_card = {
     .get_triplet = (void*)return_false,
-    .get_quintuplet = d211_usim,
+    .get_quintuplet = cellular_usim,
     .resync = (void*)return_false,
     .get_pseudonym = (void*)return_null,
     .set_pseudonym = (void*)nop,

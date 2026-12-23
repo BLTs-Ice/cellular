@@ -21,8 +21,9 @@ Both run without Python on the device. The service keeps persistent state in
 control socket in `/run/cellular`. See the [integration guide](docs/integration.md)
 for provisioning and upgrades from the pre-release package.
 
-On a provisioned D211 with IMS support, a new profile allows up to 4G
-and enables VoLTE and Wi-Fi Calling preferences. Mobile data starts off.
+On a provisioned phone with IMS support, so far the iPhone 8 Plus, a new
+profile allows up to 4G and enables VoLTE and Wi-Fi Calling preferences.
+Mobile data starts off.
 This provider needs a working mobile data connection for VoLTE. It can
 register over suitable Wi-Fi independently. The carrier must support
 the service on the active SIM. Run `cellular ims status` to check the

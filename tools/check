@@ -2,7 +2,7 @@
 # Tests use synthetic peers. Never load a kernel module or contact a carrier.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ! -f out/voice/libd211ims.so ]]; then
+if [[ ! -f out/voice/libcellular-ims.so ]]; then
   echo 'Build the native provider first with tools/build.' >&2
   exit 1
 fi

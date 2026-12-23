@@ -12,9 +12,9 @@ before calculating the manifest, or disable post-processing for this package.
 The target needs IOSM with the XMM7480 ROM port, WWAN links, a matching
 device tree, iproute2, kmod, systemd, NetworkManager, mobile-broadband-provider-info, curl and the
 runtime libraries from the build. IMS also needs XFRM, ESP for IPv4 and IPv6,
-the XFRM statistics interface and a supported audio path. The D211 media worker
-expects the `tablet` session at UID 1000 with D-Bus and PulseAudio-compatible
-sockets. The provider also carries the audio of circuit-switched calls. Install
+the XFRM statistics interface and a supported audio path. The programs that
+carry the sound of calls expect the `tablet` session at UID 1000 with D-Bus and
+PulseAudio-compatible sockets. They serve circuit-switched calls, too. Install
 [Phone](https://github.com/BLTs-Ice/phone) with its user agent for a dialer. If
 its older PCM helper is running, the provider leaves the audio to that helper.
 

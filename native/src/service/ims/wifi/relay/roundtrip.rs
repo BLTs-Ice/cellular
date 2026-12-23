@@ -189,6 +189,6 @@ fn continuity() -> Result<()> {
     drop(old);
     assert!(!link::links()?
         .iter()
-        .any(|d| d["ifname"] == link::DEV || d["ifname"] == "d211inner"));
+        .any(|d| d["ifname"] == link::DEV || d["ifname"] == "ims-inner"));
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! Apply D211 integration to a newly extracted, SHA-256 pinned strongSwan 6.2.0.
+//! Adapt a newly extracted, SHA-256 pinned strongSwan 6.2.0 to this service.
 use anyhow::{ensure, Context, Result};
 use std::{fs, path::Path};
 
@@ -16,20 +16,20 @@ fn change(path: &Path, anchor: &str, replacement: &str) -> Result<()> {
 pub fn adapt(native: &Path, root: &Path) -> Result<()> {
     let source = root.join("src/libcharon");
     let aka = source.join("plugins/eap_aka");
-    fs::copy(native.join("ike_card.h"), aka.join("d211_card.h"))?;
+    fs::copy(native.join("ike_card.h"), aka.join("cellular_card.h"))?;
     let plugin = aka.join("eap_aka_plugin.c");
     change(
         &plugin,
         r#"#include <simaka_manager.h>"#,
         r#"#include <simaka_manager.h>
-#include "d211_card.h""#,
+#include "cellular_card.h""#,
     )?;
     change(
         &plugin,
         r#"lib->set(lib, "aka-manager", this->mgr);"#,
         r#"lib->set(lib, "aka-manager", this->mgr);
-    if (d211_fd("D211_USIM_FD") >= 0) {
-        this->mgr->add_card(this->mgr, &d211_card);
+    if (cellular_fd("CELLULAR_USIM_FD") >= 0) {
+        this->mgr->add_card(this->mgr, &cellular_card);
     }"#,
     )?;
 
@@ -44,7 +44,7 @@ pub fn adapt(native: &Path, root: &Path) -> Result<()> {
 							chunk_empty);"#,
         r#"        cfg = get_auth_cfg(this, FALSE);
         if (!this->peer_cfg ||
-            !streq(this->peer_cfg->get_name(this->peer_cfg), "d211-wifi") ||
+            !streq(this->peer_cfg->get_name(this->peer_cfg), "cellular-wifi") ||
             (cfg && (uintptr_t)cfg->get(cfg, AUTH_RULE_AUTH_CLASS) == AUTH_CLASS_EAP)) {
             message->add_notify(message, FALSE, EAP_ONLY_AUTHENTICATION, chunk_empty);
         }"#,
@@ -55,24 +55,24 @@ pub fn adapt(native: &Path, root: &Path) -> Result<()> {
         &task,
         r#"				mutual_eap = TRUE;"#,
         r#"                if (this->peer_cfg &&
-                    streq(this->peer_cfg->get_name(this->peer_cfg), "d211-wifi")) {
+                    streq(this->peer_cfg->get_name(this->peer_cfg), "cellular-wifi")) {
                     auth_cfg_t *want = get_auth_cfg(this, FALSE);
                     identification_t *expected = want ? want->get(want, AUTH_RULE_IDENTITY) : NULL;
                     eap_payload_t *eap = (eap_payload_t*)message->get_payload(message, PLV2_EAP);
                     if (!eap || eap->get_code(eap) != EAP_REQUEST) {
-                        DBG1(DBG_IKE, "D211 peer has no EAP request");
+                        DBG1(DBG_IKE, "IMS peer has no EAP request");
                         goto peer_auth_failed;
                     }
                     if (!expected || !id->equals(id, expected)) {
                         host_t *peer = this->ike_sa->get_other_host(this->ike_sa);
                         if (id->get_type(id) == ID_FQDN &&
                             chunk_equals(id->get_encoding(id), chunk_from_str("ims"))) {
-                            DBG1(DBG_IKE, "D211 peer returned APN identity");
+                            DBG1(DBG_IKE, "IMS peer returned APN identity");
                         } else if (id->get_type(id) == ID_IPV4_ADDR &&
                                    chunk_equals(id->get_encoding(id), peer->get_address(peer))) {
-                            DBG1(DBG_IKE, "D211 peer returned gateway address");
+                            DBG1(DBG_IKE, "IMS peer returned gateway address");
                         } else {
-                            DBG1(DBG_IKE, "D211 unexpected remote identity");
+                            DBG1(DBG_IKE, "IMS peer has another identity");
                         }
                         goto peer_auth_failed;
                     }
@@ -88,7 +88,7 @@ pub fn adapt(native: &Path, root: &Path) -> Result<()> {
         &task,
         &format!("id_payload = id_payload_create_from_identification(\n{line}"),
         r#"if (first_auth && this->peer_cfg &&
-                    streq(this->peer_cfg->get_name(this->peer_cfg), "d211-wifi")) {
+                    streq(this->peer_cfg->get_name(this->peer_cfg), "cellular-wifi")) {
                     identification_t *apn = identification_create_from_string("@ims");
                     id_payload = id_payload_create_from_identification(PLV2_ID_RESPONDER, apn);
                     apn->destroy(apn);
@@ -110,8 +110,8 @@ pub fn adapt(native: &Path, root: &Path) -> Result<()> {
     change(
         &pcscf,
         r#"DBG1(DBG_CFG, "received P-CSCF server IP %H", server);"#,
-        r#"if (streq(ike_sa->get_name(ike_sa), "d211-wifi")) {
-                const char *v = getenv("D211_PROXY_FD");
+        r#"if (streq(ike_sa->get_name(ike_sa), "cellular-wifi")) {
+                const char *v = getenv("CELLULAR_PROXY_FD");
                 char *end = NULL;
                 long fd = v ? strtol(v, &end, 10) : -1;
                 int kind = 0;
@@ -135,7 +135,7 @@ pub fn adapt(native: &Path, root: &Path) -> Result<()> {
         r#"		if (!req)
 		{
 			/* otherwise add all trusted CA certificates */"#,
-        r#"        if (!req && peer_cfg && streq(peer_cfg->get_name(peer_cfg), "d211-wifi")) {
+        r#"        if (!req && peer_cfg && streq(peer_cfg->get_name(peer_cfg), "cellular-wifi")) {
             req = certreq_payload_create_type(CERT_X509);
         }
         if (!req)

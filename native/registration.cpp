@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// D211 bindings for the Catcrafts imsd 1.2.7 message and IPsec engines.
+// Bindings for the Catcrafts imsd 1.2.7 message and IPsec engines.
 // No modem access, sockets, disk output or logging in this translation unit.
 #include "Imsd.hpp"
 #include <cstring>
@@ -108,25 +108,25 @@ std::string signOff(std::string value) {
 }
 }
 #define API extern "C" __attribute__((visibility("default")))
-API Session* d211_new_plmn(const char* peer, const char* local, const char* imsi, unsigned width) noexcept {
+API Session* ims_new_plmn(const char* peer, const char* local, const char* imsi, unsigned width) noexcept {
     if (!peer || !local || !imsi) return nullptr;
     try { return new Session(peer, local, imsi, width); } catch (...) { return nullptr; }
 }
-API void d211_free(Session* s) noexcept { delete s; }
-API int d211_initial(Session* s, char* buf, size_t size) noexcept {
+API void ims_free(Session* s) noexcept { delete s; }
+API int ims_initial(Session* s, char* buf, size_t size) noexcept {
     try { return writeOut(s->initial(), buf, size); } catch (...) { return -1; }
 }
-API int d211_security(Session* s, const char* header) noexcept {
+API int ims_security(Session* s, const char* header) noexcept {
     try { return s->security(header); } catch (...) { return 0; }
 }
-API int d211_transport(Session* s, int tcp) noexcept {
+API int ims_transport(Session* s, int tcp) noexcept {
     try {
         if (!s || !s->selected || s->cseq != 1 || (tcp != 0 && tcp != 1)) return -1;
         s->ctx.transport = tcp ? "TCP" : "UDP";
         return 0;
     } catch (...) { return -1; }
 }
-API int d211_port(Session* s, int n) noexcept {
+API int ims_port(Session* s, int n) noexcept {
     if (!s->selected) return 0;
     switch (n) {
         case 0: return s->sa.portPs;
@@ -136,17 +136,17 @@ API int d211_port(Session* s, int n) noexcept {
         default: return 0;
     }
 }
-API int d211_protected(Session* s, int end, char* buf, size_t size) noexcept {
+API int ims_protected(Session* s, int end, char* buf, size_t size) noexcept {
     try { return writeOut(end ? signOff(s->request(true)) : s->request(false), buf, size); }
     catch (...) { return -1; }
 }
-API int d211_renew(Session* s, char* buf, size_t size) noexcept {
+API int ims_renew(Session* s, char* buf, size_t size) noexcept {
     try {
         if (!s || s->cseq < 2 || !s->mediaPort) return -1;
         return writeOut(s->request(false,true),buf,size);
     } catch (...) { return -1; }
 }
-API int d211_setup2(Session* s, const char* nonce, const char* cnonce, int quality,
+API int ims_setup2(Session* s, const char* nonce, const char* cnonce, int quality,
                    const unsigned char* res, size_t len,
                    const unsigned char* ck, const unsigned char* ik,
                    char* buf, size_t size) noexcept {

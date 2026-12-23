@@ -38,5 +38,5 @@ report=$(timeout -k 2 5 ../../bin/cellular doctor)
 grep -Eq '"port": "(rom|runtime|unavailable)"' <<<"$report"
 grep -Eq '"iosm": (true|false)' <<<"$report"
 timeout -k 3 10 ./cellulard --check
-timeout -k 2 8 out/voice/d211-ims-media --selftest
+timeout -k 2 8 out/voice/cellular-ims-media --selftest
 echo "Verified $(wc -l < SHA256SUMS) runtime files. Activation is disabled."

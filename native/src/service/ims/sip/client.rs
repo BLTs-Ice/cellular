@@ -43,21 +43,21 @@ impl Api {
         // SAFETY: the installed library is verified by integrity::check before
         // entry. These are the exported C signatures, kept with their handle.
         unsafe {
-            let lib = Library::new(pkg.join("out/voice/libd211ims.so"))?;
+            let lib = Library::new(pkg.join("out/voice/libcellular-ims.so"))?;
             Ok(Self {
-                new: *lib.get(b"d211_new_plmn")?,
-                free: *lib.get(b"d211_free")?,
-                initial: *lib.get(b"d211_initial")?,
-                renew: *lib.get(b"d211_renew")?,
-                protected: *lib.get(b"d211_protected")?,
-                action: *lib.get(b"d211_action")?,
-                port: *lib.get(b"d211_port")?,
-                transport: *lib.get(b"d211_transport")?,
-                security: *lib.get(b"d211_security")?,
-                profile: *lib.get(b"d211_profile")?,
-                step: *lib.get(b"d211_step")?,
-                clear: *lib.get(b"d211_clear_call")?,
-                setup: *lib.get(b"d211_setup2")?,
+                new: *lib.get(b"ims_new_plmn")?,
+                free: *lib.get(b"ims_free")?,
+                initial: *lib.get(b"ims_initial")?,
+                renew: *lib.get(b"ims_renew")?,
+                protected: *lib.get(b"ims_protected")?,
+                action: *lib.get(b"ims_action")?,
+                port: *lib.get(b"ims_port")?,
+                transport: *lib.get(b"ims_transport")?,
+                security: *lib.get(b"ims_security")?,
+                profile: *lib.get(b"ims_profile")?,
+                step: *lib.get(b"ims_step")?,
+                clear: *lib.get(b"ims_clear_call")?,
+                setup: *lib.get(b"ims_setup2")?,
                 _library: lib,
             })
         }
@@ -78,7 +78,7 @@ pub(super) struct Client {
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        // SAFETY: unique successful d211_new_plmn, freed exactly once before dlclose.
+        // SAFETY: unique successful ims_new_plmn, freed exactly once before dlclose.
         unsafe {
             (self.api.free)(self.session);
         }
@@ -103,7 +103,7 @@ impl Client {
             CString::new(local.to_string())?,
             CString::new(id.digits())?,
         ];
-        // SAFETY: arguments are NUL-terminated and copied by d211_new_plmn. All
+        // SAFETY: arguments are NUL-terminated and copied by ims_new_plmn. All
         // subsequent calls use this owned non-null session and checked buffers.
         let session = unsafe {
             (api.new)(
@@ -226,7 +226,7 @@ impl Client {
     }
     pub fn step(&mut self, op: i32, data: &[u8]) -> Result<i32> {
         ensure!(data.len() <= 65507 && !data.contains(&0), "ims-invalid");
-        // SAFETY: d211_step uses the explicit length and does not retain data.
+        // SAFETY: ims_step uses the explicit length and does not retain data.
         let n = unsafe { (self.api.step)(self.session, op, data.as_ptr().cast(), data.len()) };
         ensure!((0..=32).contains(&n), "ims-step");
         Ok(n)

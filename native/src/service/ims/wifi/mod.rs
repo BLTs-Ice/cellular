@@ -19,7 +19,7 @@ use vici::Api;
 
 const PRIVATE: &str = "/run/cellular/ims/ike";
 const VICI: &str = "/run/cellular/ims/ike/client.vici";
-const PROFILE: &str = "d211-wifi";
+const PROFILE: &str = "cellular-wifi";
 const CHILD: &str = "ims-tunnel";
 const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 const CONF: &str = include_str!("charon.conf");
@@ -96,7 +96,7 @@ impl Charon {
                 != fs::metadata("/proc/1/ns/net")?.ino(),
             "namespace-required"
         );
-        link::private_link("d211air")?;
+        link::private_link("ims-air")?;
         ensure_private()?;
         // SAFETY: the kernel returns a new anonymous file for this config.
         let fd = unsafe { libc::memfd_create(c"ike-settings".as_ptr(), libc::MFD_CLOEXEC) };
@@ -110,8 +110,8 @@ impl Charon {
         cmd.current_dir(PRIVATE)
             .env("LD_LIBRARY_PATH", "/usr/lib/cellular/out/ike/lib")
             .env("STRONGSWAN_CONF", "/proc/self/fd/3")
-            .env("D211_USIM_FD", "4")
-            .env("D211_PROXY_FD", "5");
+            .env("CELLULAR_USIM_FD", "4")
+            .env("CELLULAR_PROXY_FD", "5");
         let process = ipc::spawn(
             &mut cmd,
             &[conf.as_raw_fd(), ike.as_raw_fd(), proxies.as_raw_fd()],
@@ -402,7 +402,7 @@ impl Prepared {
         ensure!(!tunnel.relay.failed(), "wifi-transport");
         ensure!(boot_time() < expires, "wifi-timeout");
         // Last fallible step. On error the candidate goes away with
-        // d211inner and LTE's more specific routes are still in place.
+        // ims-inner and LTE's more specific routes are still in place.
         mux.detach()?;
         Ok(tunnel)
     }

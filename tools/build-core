@@ -7,7 +7,7 @@ mkdir -p "$out"
 test "$(cat "$engine/source.commit")" = c3b7d01d433b5aca7e50cc5468dc11cd5646c44c
 timeout -k 5 140 "${CXX:-g++}" -std=c++23 -O1 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     -fvisibility=hidden -fPIC -shared -I"$engine" "$top/native/registration.cpp" \
-    -Wl,-z,relro,-z,now -o "$out/libd211ims.so"
+    -Wl,-z,relro,-z,now -o "$out/libcellular-ims.so"
 cp "$engine/LICENSE.imsd" "$out/COPYING"
 cp "$engine/source.commit" "$out/imsd.commit"
-file "$out/libd211ims.so"
+file "$out/libcellular-ims.so"

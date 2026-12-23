@@ -4,7 +4,7 @@
 #include <span>
 
 // One worker per answered IMS call. The same worker and mode survive a
-// Wi-Fi -> LTE transfer. ID 256 is reserved for IMS in d211ims/control.py.
+// Wi-Fi -> LTE transfer. The service gives every IMS call the ID 256.
 class Sound {
     Voice::Mode mode;
     Voice::Streams streams;

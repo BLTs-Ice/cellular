@@ -181,7 +181,7 @@ impl Service {
         self.radio.poll = 0.;
         let readback = self.probe_sim();
         sent?;
-        // The D211 can report a refresh during the very first status read.
+        // The modem can report a refresh during the very first status read.
         // Keep the acknowledgement separate from the asynchronous state.
         // A subscriber can wait for the next state without a second submit.
         let observed = readback.unwrap_or_default();

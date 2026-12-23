@@ -3,7 +3,7 @@
 use super::*;
 use socket2::{Domain, Socket, Type};
 use std::{io, os::unix::fs::MetadataExt, process::Stdio};
-pub(super) const DEV: &str = "d211ims1";
+pub(super) const DEV: &str = "ims1";
 const IP: &str = "/usr/bin/ip";
 pub(super) fn batch(input: &str) -> Result<()> {
     ensure!(input.len() <= 4096, "ip-input");
@@ -186,7 +186,7 @@ impl Existing {
                 self.local
             ));
         }
-        routes.push_str("route del ::/0 dev d211inner\n");
+        routes.push_str("route del ::/0 dev ims-inner\n");
         batch(&routes).context("handover-route")?;
         Ok(mode)
     }
@@ -207,9 +207,9 @@ pub(super) fn open(
                 && e.media.is_none_or(unicast),
             "invalid-link-parameters"
         );
-        private_link("d211inner")?;
+        private_link("ims-inner")?;
         ensure!(
-            addresses_in(&addresses("d211inner")?, "d211inner")
+            addresses_in(&addresses("ims-inner")?, "ims-inner")
                 .any(|a| a["local"] == e.local.to_string() && a["prefixlen"] == 128),
             "handover-address"
         );
@@ -404,7 +404,7 @@ mod tests {
             json!({"ifname":DEV,"flags":["UP"],"linkinfo":{"info_kind":"wwan","info_data":{"linkid":1}}}),
         ];
         assert!(empty(&data, Some(DEV)));
-        assert!(!empty(&data, Some("d211inner")));
+        assert!(!empty(&data, Some("ims-inner")));
         data[1]["linkinfo"]["info_data"]["linkid"] = json!(0);
         assert!(!empty(&data, Some(DEV)));
         data[1]["linkinfo"]["info_data"]["linkid"] = json!(1);

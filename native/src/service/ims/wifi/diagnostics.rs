@@ -1,9 +1,9 @@
 //! Reduce private IKE logs to fixed, non-identifying status codes.
 pub(super) const LABELS: &[(&str, &str)] = &[
-    ("d211 peer has no eap request", "wifi-peer-no-request"),
-    ("d211 peer returned apn identity", "wifi-peer-id-apn"),
-    ("d211 peer returned gateway address", "wifi-peer-id-ip"),
-    ("d211 unexpected remote identity", "wifi-identity"),
+    ("ims peer has no eap request", "wifi-peer-no-request"),
+    ("ims peer returned apn identity", "wifi-peer-id-apn"),
+    ("ims peer returned gateway address", "wifi-peer-id-ip"),
+    ("ims peer has another identity", "wifi-identity"),
     (
         "verification of auth payload with eap msk failed",
         "wifi-peer-bad-msk",

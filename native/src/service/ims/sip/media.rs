@@ -113,7 +113,7 @@ const UNIT: &[&str] = &[
     "--setenv=XDG_CONFIG_HOME=/tmp/phone",
     "--setenv=PULSE_SERVER=unix:/run/user/1000/pulse/native",
     "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
-    "/usr/lib/cellular/out/voice/d211-ims-media",
+    "/usr/lib/cellular/out/voice/cellular-ims-media",
     "--handoff",
 ];
 
@@ -369,7 +369,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let (pipe, other) = Channel::pair().unwrap();
-        let helper = concat!(env!("CARGO_MANIFEST_DIR"), "/out/voice/d211-ims-media");
+        let helper = concat!(env!("CARGO_MANIFEST_DIR"), "/out/voice/cellular-ims-media");
         let mut helper = ipc::child_process(helper);
         helper.args(["--loopback", "3"]).stdin(other.input());
         let mut child = ipc::spawn(&mut helper, &[phone.as_raw_fd()]).unwrap();

@@ -28,7 +28,7 @@ const UNIT: &[&str] = &[
     "--setenv=XDG_CONFIG_HOME=/tmp/phone",
     "--setenv=PULSE_SERVER=unix:/run/user/1000/pulse/native",
     "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
-    "/usr/lib/cellular/out/voice/d211-voice",
+    "/usr/lib/cellular/out/voice/cellular-voice",
 ];
 // Long enough for any call. A longer one gets a new worker on the next tick.
 const SECONDS: u32 = 6 * 3600;

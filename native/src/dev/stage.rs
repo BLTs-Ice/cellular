@@ -10,9 +10,9 @@ use std::{
 
 const LIBRARIES: [&str; 8] = [
     "out/voice/libvo-amrwbenc.so.0",
-    "out/voice/libd211ims.so",
-    "out/voice/d211-ims-media",
-    "out/voice/d211-voice",
+    "out/voice/libcellular-ims.so",
+    "out/voice/cellular-ims-media",
+    "out/voice/cellular-voice",
     "out/ike/charon",
     "out/ike/lib/libcharon.so.0",
     "out/ike/lib/libsimaka.so.0",
