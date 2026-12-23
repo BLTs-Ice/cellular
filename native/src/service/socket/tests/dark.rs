@@ -97,3 +97,18 @@ fn a_call_over_wifi_goes_on_in_the_dark() -> Result<()> {
     signs_off(&mut rig, &worker, 5.)?;
     rig.registered("volte").map(drop)
 }
+
+#[test]
+fn the_modem_rests_its_signal_reports_meanwhile() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    let count = |rig: &Rig| rig.modem.cell().count((9, 258));
+    let mut asked = count(&rig);
+    for (dark, more) in [(false, 0), (true, 1), (true, 0), (false, 1)] {
+        rig.modem.phone().dark = dark;
+        rig.run(5.)?;
+        assert_eq!(count(&rig), asked + more);
+        asked += more;
+    }
+    Ok(())
+}

@@ -373,7 +373,8 @@ impl Service {
             self.error(&e);
         }
         if let Some(port) = self.port.as_mut() {
-            self.radio.reports.update(port, now());
+            let dark = || self.host.dark();
+            self.radio.reports.update(port, now(), dark);
         }
         self.publish()
     }

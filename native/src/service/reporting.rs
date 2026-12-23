@@ -1,23 +1,11 @@
-//! Gate only the periodic signal-strength report on a blank D211 panel.
+//! Rest the periodic signal-strength report while the screen is dark.
 //! ARI subscriptions, registration, paging, call and SMS handling stay live.
 use super::*;
 
 #[derive(Default)]
 pub(super) struct Reporting {
-    panel: Option<PathBuf>,
     paused: bool,
     next: f64,
-}
-
-// Ambiguous, missing or unreadable panel state keeps the normal behavior.
-fn panel(root: &Path) -> Option<PathBuf> {
-    let mut devices = fs::read_dir(root).ok()?;
-    let panel = devices.next()?.ok()?.path();
-    devices.next().is_none().then_some(panel)
-}
-fn dark(p: &Path) -> bool {
-    fs::read_to_string(p.join("bl_power")).is_ok_and(|v| v.trim() == "4")
-        && fs::read_to_string(p.join("brightness")).is_ok_and(|v| v.trim() == "0")
 }
 
 // IBINetSetRadioSignalReporting is a one-way setting. A successful write
@@ -28,16 +16,9 @@ fn request(port: &mut Port, enabled: bool) -> Result<()> {
 }
 
 impl Reporting {
-    pub(super) fn begin(port: &mut Port, board: &Board) -> Result<Self> {
+    pub(super) fn begin(port: &mut Port) -> Result<Self> {
         request(port, true)?;
-        let panel = board
-            .detect()
-            .filter(|p| p.compatible == "apple,d211")
-            .and_then(|_| panel(Path::new("/sys/class/backlight")));
-        Ok(Self {
-            panel,
-            ..Self::default()
-        })
+        Ok(Self::default())
     }
 
     fn change(&mut self, port: &mut Port, pause: bool) -> Result<()> {
@@ -48,15 +29,12 @@ impl Reporting {
         Ok(())
     }
 
-    pub(super) fn update(&mut self, port: &mut Port, t: f64) {
-        let Some(p) = self.panel.as_deref() else {
-            return;
-        };
+    pub(super) fn update(&mut self, port: &mut Port, t: f64, dark: impl FnOnce() -> bool) {
         if t < self.next {
             return;
         }
         // Piggyback on the existing event loop. No alarm or wake source.
-        let pause = dark(p);
+        let pause = dark();
         self.next = t + 1.;
         if self.change(port, pause).is_err() && pause {
             // Reporting is optional. A failed write must never detach a
@@ -96,62 +74,23 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn only_blank_and_zero_brightness_quiet_the_reports() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let p = tmp.path().join("panel");
-        assert!(panel(tmp.path()).is_none());
-        fs::create_dir(&p)?;
-        assert_eq!(panel(tmp.path()), Some(p.clone()));
-        fs::create_dir(tmp.path().join("second"))?;
-        assert!(panel(tmp.path()).is_none());
-        for (power, brightness, expected) in [
-            ("4\n", "0\n", true),
-            ("0", "0", false),
-            ("4", "1", false),
-            ("3", "0", false),
-            ("-1", "0", false),
-            ("4", "", false),
-            ("?", "0", false),
-        ] {
-            fs::write(p.join("bl_power"), power)?;
-            fs::write(p.join("brightness"), brightness)?;
-            assert_eq!(dark(&p), expected);
-        }
-        Ok(())
-    }
-    #[test]
-    fn one_message_per_transition_restore_on_error_and_stop() -> Result<()> {
+    fn one_message_per_transition_and_restore_on_stop() -> Result<()> {
         let (mut port, mut peer) = pair()?;
-        let tmp = tempfile::tempdir()?;
-        let p = tmp.path();
-        let mut report = Reporting {
-            panel: Some(p.to_path_buf()),
-            ..Reporting::default()
-        };
-        request(&mut port, true)?;
+        let mut report = Reporting::begin(&mut port)?;
         expect(&mut peer, true)?;
-        report.update(&mut port, 2.);
-        fs::write(p.join("bl_power"), "4\n")?;
-        fs::write(p.join("brightness"), "0\n")?;
-        report.update(&mut port, 2.5);
+        report.update(&mut port, 2., || false);
+        // Looks at the screen once per second only.
+        report.update(&mut port, 2.5, || unreachable!());
         empty(&peer)?;
-        report.update(&mut port, 3.);
+        report.update(&mut port, 3., || true);
         expect(&mut peer, false)?;
         for t in 4..200 {
-            report.update(&mut port, t as f64);
+            report.update(&mut port, t as f64, || true);
         }
         empty(&peer)?;
-        fs::write(p.join("bl_power"), "0\n")?;
-        report.update(&mut port, 200.);
+        report.update(&mut port, 200., || false);
         expect(&mut peer, true)?;
-        fs::write(p.join("bl_power"), "4\n")?;
-        report.update(&mut port, 201.);
-        expect(&mut peer, false)?;
-        fs::remove_file(p.join("bl_power"))?;
-        report.update(&mut port, 202.);
-        expect(&mut peer, true)?;
-        fs::write(p.join("bl_power"), "4\n")?;
-        report.update(&mut port, 203.);
+        report.update(&mut port, 201., || true);
         expect(&mut peer, false)?;
         report.change(&mut port, false)?;
         report.change(&mut port, false)?;
@@ -171,17 +110,15 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn no_other_board_changes_and_failed_write_does_not_latch() -> Result<()> {
-        let (mut port, mut peer) = pair()?;
-        let tmp = tempfile::tempdir()?;
-        let b = Board::system(tmp.path().to_path_buf());
-        let mut report = Reporting::begin(&mut port, &b)?;
-        expect(&mut peer, true)?;
-        assert!(report.panel.is_none());
-        report.update(&mut port, 10.);
-        empty(&peer)?;
+    fn a_failed_write_does_not_latch() -> Result<()> {
+        let (mut port, peer) = pair()?;
+        let mut report = Reporting::begin(&mut port)?;
         drop(peer);
-        assert!(report.change(&mut port, true).is_err());
+        report.update(&mut port, 10., || true);
+        assert!(!report.paused);
+        // Tries again after 15 seconds, not with every turn of the loop.
+        report.update(&mut port, 24.9, || unreachable!());
+        report.update(&mut port, 25., || true);
         assert!(!report.paused);
         Ok(())
     }

@@ -369,7 +369,6 @@ impl Service {
         }
         self.radio.reports = reporting::Reporting::begin(
             self.port.as_mut().context(notice!("modem_not_connected"))?,
-            &self.board,
         )?;
         let id = self.saved_cid().filter(|_| !self.data.closing());
         if id.is_none() && !self.data.closing() {
