@@ -1,5 +1,6 @@
 //! Register a single contact with the proxy of this private bearer. Always
-//! attempt a scoped deregistration, even when a protected reply is lost.
+//! attempt a scoped deregistration, even when a protected reply is lost, but
+//! not once the registration has run out.
 use super::*;
 use std::{os::unix::fs::MetadataExt, time::Duration};
 mod call;
@@ -64,7 +65,7 @@ pub(super) fn diagnostic(s: &str) -> bool {
             && matches!(mode, "tcp" | "udp")
             && (matches!(
                 outcome,
-                "still-bound" | "released" | "unconfirmed" | "refused"
+                "still-bound" | "released" | "expired" | "unconfirmed" | "refused"
             ) || code(outcome, RELEASE_CODES)
                 || fail_mode(outcome))
     } else if let Some(v) = s.strip_prefix("protected-") {
@@ -202,6 +203,7 @@ fn protected(
             bail!("sip-refused");
         }
     }
+    let mut expired = false;
     let result = (|| {
         let (_, reply) = response.map_err(|e| anyhow::anyhow!("{}", flow.failure(&e)))?;
         let valid = reply.lifetime(&req)?;
@@ -216,6 +218,7 @@ fn protected(
         let grant = call::Grant::new(sent, valid);
         if let Err(e) = grant.and_then(|g| call::serve(c, flow, route, control, &reply, g)) {
             let issue = worker::reason(&e);
+            expired = issue == "ims-expired";
             let result = if worker::problem(&issue) {
                 &issue
             } else {
@@ -229,7 +232,11 @@ fn protected(
         let _ = control.tell(json!({"kind":"closing"}));
         Ok::<_, anyhow::Error>(routing)
     })();
-    let outcome = release(c, flow, &req);
+    let outcome = if expired {
+        "expired".into()
+    } else {
+        release(c, flow, &req)
+    };
     let mode = if flow.tcp() { "tcp" } else { "udp" };
     Ok(format!("registered-{outcome}-{mode}-{}", result?))
 }

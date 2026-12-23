@@ -156,6 +156,7 @@ pub(super) fn problem(s: &str) -> bool {
             | "sip-transport"
             | "ims-expiry"
             | "ims-refresh"
+            | "ims-expired"
             | "sip-empty"
             | "sip-truncated"
             | "ims-reset"

@@ -154,3 +154,15 @@ fn a_call_that_comes_during_a_renewal_goes_on_ringing() {
     );
     assert_eq!(end, "sip-empty");
 }
+#[test]
+fn a_registration_that_ran_out_in_sleep_is_left_alone() {
+    let end = serve(
+        60,
+        |_| pace::sleep(60.),
+        |r| {
+            // The network has forgotten the phone and its keys.
+            assert!(r.wait("REGISTER", 30.).is_none());
+        },
+    );
+    assert_eq!(end, "ims-expired");
+}

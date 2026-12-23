@@ -245,3 +245,20 @@ fn a_command_waits_until_the_phone_has_signed_off() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_registration_that_ran_out_in_sleep_is_made_again_at_once() -> Result<()> {
+    for start in [volte, wifi] {
+        let (mut rig, worker) = start()?;
+        let access = rig.s.state["ims"].as_str().unwrap().to_owned();
+        pace::sleep(4000.);
+        worker.say(json!({"kind":"closing"}))?;
+        worker.say(json!({"kind":"result","result":"registered-expired-tcp-ready"}))?;
+        let awake = now();
+        rig.registered(&access)?;
+        eprintln!("{access} again after {:.1} s", now() - awake);
+        // The phone falls asleep again ten seconds after a wake.
+        assert!(now() - awake < 5.);
+    }
+    Ok(())
+}

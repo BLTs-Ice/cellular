@@ -494,9 +494,11 @@ impl Service {
         let t = boot_time();
         let gate = ims.policy.gate(path);
         let released = outcome.starts_with("registered-released-");
+        // It ran out while the phone was asleep. Nobody has refused anything.
+        let expired = outcome.starts_with("registered-expired-");
         if release == "unconfirmed" {
             gate.failed(outcome, release, t);
-        } else if ims.closing && (ims.online.is_none() || released) {
+        } else if (ims.closing && (ims.online.is_none() || released)) || expired {
             gate.reset();
         } else if ims.online.is_some() && voice == "ims-refresh" && released {
             gate.after = t + 2.;

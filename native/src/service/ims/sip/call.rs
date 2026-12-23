@@ -425,7 +425,11 @@ impl Live<'_> {
             if !renewal.overdue() {
                 return Ok(());
             }
-            ensure!(self.call.started, "ims-refresh");
+        }
+        if !self.call.started {
+            // It ran out while the phone was asleep. Nothing is left to renew.
+            ensure!(t < self.grant.end, "ims-expired");
+            ensure!(self.renewal.is_none(), "ims-refresh");
         }
         if t >= self.grant.renew.max(self.retry) {
             let data = self.c.renew()?;
