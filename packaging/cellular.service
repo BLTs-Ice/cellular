@@ -2,7 +2,9 @@
 Description=Intel cellular modem service
 After=systemd-udev-trigger.service local-fs.target NetworkManager.service
 ConditionPathExists=/etc/cellular/enabled
-ConditionPathExists=/var/lib/cellular/firmware/ios/bbticket.der
+# The phone's own modem files: provisioned by hand, or copied by the installer.
+ConditionPathExists=|/var/lib/cellular/firmware/ios/bbticket.der
+ConditionPathExists=|/usr/lib/firmware/apple/ice17/bbticket.der
 ConditionPathExists=/var/lib/cellular/activation-ticket.der
 ConditionPathExists=/sys/bus/pci/devices/0000:01:00.0
 

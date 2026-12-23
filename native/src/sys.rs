@@ -117,14 +117,24 @@ fn own_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// A file only the service's user may read or change.
 pub fn private_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    owned_file(path, limit, 0o077)
+}
+
+/// A file anyone may read, but only the service's user may change.
+pub fn public_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    owned_file(path, limit, 0o022)
+}
+
+fn owned_file(path: &Path, limit: usize, refused: u32) -> Result<Vec<u8>> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = f.metadata()?;
     ensure!(
-        meta.is_file() && meta.uid() == own_uid() && meta.mode() & 0o077 == 0,
+        meta.is_file() && meta.uid() == own_uid() && meta.mode() & refused == 0,
         "unsafe-private-file"
     );
     ensure!(

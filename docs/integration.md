@@ -24,6 +24,7 @@ Install `cellular-intel` for the Intel XMM7480. It provides one client,
 explicit `/etc/cellular/enabled` marker, PCI endpoint `0000:01:00.0`, the
 device's activation ticket and a signed modem boot ticket. The staging tool
 does not create the marker or provision the modem.
+[Local device inputs](#local-device-inputs) tells where they come from.
 
 ## Moving from a pre-release installation
 
@@ -48,16 +49,24 @@ until it was turned on, which can incur carrier charges. The modem takes
 most of a minute to start. A running service alone does not guarantee
 network registration, calls or SMS.
 
-The provider expects a previously provisioned device. Use only authorized
+The modem needs files that Apple made for one phone. Use only authorized
 inputs from that specific phone. Never commit or distribute them. The
 service does not issue tickets, retrieve activation material or write the
 modem's flash. Only an explicit user request can submit a SIM PIN or PUK.
 
-Under `/var/lib/cellular/` the expected inputs are as follows.
+### Modem files
+
+An Orchard installation copies them from the phone's iOS partition to
+`/usr/lib/firmware/apple/ice17`, where only root can read them. Apple's
+public settings for the board's modem go to
+`/usr/lib/firmware/apple/ice17-default`. Install the system again if it was
+installed before Orchard did this, or provision the files by hand.
+
+Files provisioned by hand go before the installed ones. Under
+`/var/lib/cellular/` the service expects the following.
 
 | Path | Purpose |
 | --- | --- |
-| `activation-ticket.der` | Normal device activation |
 | `firmware/bbcl` and `firmware/bbpc` | Original sealed factory envelopes |
 | `firmware/ios/` | Signed modem ticket, images, provisioning and configuration files listed by the [loader](../native/src/firmware.rs) |
 | `default-bundle/` | If available, board-specific signed PRI and global settings with their corresponding property lists |

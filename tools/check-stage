@@ -28,7 +28,8 @@ test -x ../systemd/system-sleep/cellular
 test -s ../../share/licenses/cellular/LICENSE
 test -s ../../share/licenses/cellular/packaging/voice.sha256
 for condition in /etc/cellular/enabled /var/lib/cellular/activation-ticket.der \
-    /var/lib/cellular/firmware/ios/bbticket.der; do
+    '|/var/lib/cellular/firmware/ios/bbticket.der' \
+    '|/usr/lib/firmware/apple/ice17/bbticket.der'; do
   grep -Fxq "ConditionPathExists=$condition" "$unit"
 done
 timeout -k 2 5 ../../bin/cellular --help | grep -q 'cellular doctor'

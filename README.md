@@ -126,7 +126,7 @@ JOBS=4 tools/package
 
 The package tool uses the current commit and the verified source files. It builds with `makepkg`, runs the tests and checks an extracted copy of the final archive. The unsigned `cellular-intel` package and its checksum are in `out/packages/`. You can inspect the package with `pacman -Qip`. No installation, network registration or kernel change occurs.
 
-The target still needs a compatible kernel, matching userspace libraries and its own private modem inputs. The service stays disabled until the owner provisions it. Existing experimental installations may already provide the same CLI or unit. Resolve package ownership before installing.
+The target still needs a compatible kernel, matching userspace libraries and its own [private modem inputs](docs/integration.md#local-device-inputs). The service stays disabled until the owner provisions it. Existing experimental installations may already provide the same CLI or unit. Resolve package ownership before installing.
 
 ## Architecture
 

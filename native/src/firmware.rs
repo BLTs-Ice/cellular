@@ -12,7 +12,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     os::fd::AsRawFd,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MIB: usize = 1024 * 1024;
@@ -37,6 +37,21 @@ const BINARY: &[&str] = &[
 ];
 type Bundle = BTreeMap<&'static str, Vec<u8>>;
 
+/// Where an Orchard installation puts the phone's own modem files.
+const INSTALLED: &str = "/usr/lib/firmware/apple/ice17";
+
+/// The folders of the factory envelopes and of the files from iOS. A set that
+/// the owner put in the state folder goes before the installed one.
+fn folders(state: &Path, installed: &Path) -> (PathBuf, PathBuf) {
+    let own = state.join("firmware");
+    let ios = own.join("ios");
+    if ios.join("bbticket.der").exists() {
+        (own, ios)
+    } else {
+        (installed.into(), installed.into())
+    }
+}
+
 fn envelope(data: &[u8], tag: &str) -> Result<()> {
     let mut head = &data[..data.len().min(256)];
     for part in ["comb", "fdrd", "IMG4", "IM4P", tag] {
@@ -49,10 +64,9 @@ fn envelope(data: &[u8], tag: &str) -> Result<()> {
     Ok(())
 }
 
-fn bundle(folder: &Path) -> Result<Bundle> {
+fn bundle(folder: &Path, ios: &Path) -> Result<Bundle> {
     private_dir(folder)?;
-    let ios = folder.join("ios");
-    private_dir(&ios)?;
+    private_dir(ios)?;
     let mut inputs = Bundle::new();
     let mut remaining = 160 * MIB;
     for &name in IMAGES
@@ -230,7 +244,8 @@ fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
 }
 
 pub fn boot(board: &Board) -> Result<()> {
-    let inputs = bundle(&Path::new(STATE).join("firmware"))?;
+    let (folder, ios) = folders(Path::new(STATE), Path::new(INSTALLED));
+    let inputs = bundle(&folder, &ios)?;
     let file = board.open(ROM)?;
     file.try_lock()?;
     send(
@@ -273,6 +288,51 @@ mod tests {
         }
         assert!(request(&payload("AudioFW.elf", u32::MAX, 3), &mut layout).is_err());
         assert!(envelope(b"combfdrdIMG4IM4Pbbpc", "bbcl").is_err());
+        Ok(())
+    }
+    #[test]
+    fn owner_files_go_before_the_installed_ones() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = tmp.path().join("state");
+        let installed = tmp.path().join("ice17");
+        let ios = state.join("firmware/ios");
+        std::fs::create_dir_all(&ios)?;
+        // An empty folder is not a set of files.
+        assert_eq!(
+            folders(&state, &installed),
+            (installed.clone(), installed.clone())
+        );
+        std::fs::write(ios.join("bbticket.der"), [0])?;
+        assert_eq!(folders(&state, &installed), (state.join("firmware"), ios));
+        Ok(())
+    }
+    #[test]
+    fn installed_files_make_a_whole_set() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // The names in Orchard's recipes, devices/d211/firmware.json.
+        const NAMES: &str = "bbticket.der psi_ram.bin ebl.bin SYS_SW.elf 2GFW.elf 3GFW.elf \
+            TDSFW.elf LTEFW.elf RFFW.elf AudioFW.elf Debug_info.elf bbcfg.bin static.nvm \
+            dynamic.nvm bbcl bbpc prov.der";
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        };
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        mode(dir, 0o700)?;
+        for name in NAMES.split_whitespace() {
+            let data = match name {
+                "bbcl" | "bbpc" => format!("combfdrdIMG4IM4P{name}"),
+                _ => name.to_owned(),
+            };
+            std::fs::write(dir.join(name), data)?;
+            mode(&dir.join(name), 0o600)?;
+        }
+        let set = bundle(dir, dir)?;
+        assert_eq!(set.len(), NAMES.split_whitespace().count());
+        assert_eq!(&set["calib.nvm"][8..], b"combfdrdIMG4IM4Pbbcl");
+        // The phone's own files stay private.
+        mode(&dir.join("static.nvm"), 0o644)?;
+        assert!(bundle(dir, dir).is_err());
         Ok(())
     }
     #[test]
