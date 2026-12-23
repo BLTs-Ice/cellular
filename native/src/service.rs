@@ -80,6 +80,8 @@ struct RadioState {
     probed: bool,
     pri_status: Option<u32>,
     ps_home: bool,
+    /// The modem can take calls without IMS.
+    cs_home: bool,
     card_changed: bool,
     serving: Option<radio::Serving>,
     roaming: bool,
@@ -233,8 +235,8 @@ impl Service {
         self.publish()
     }
     fn stay_awake(&mut self) {
-        self.power
-            .hold(self.state["call"] != "idle" || self.start.awake());
+        let busy = self.state["call"] != "idle" || self.start.awake() || self.changing_over();
+        self.power.hold(busy);
     }
     /// The modem's messages up to now need nothing more from the phone.
     fn settled(&self) {

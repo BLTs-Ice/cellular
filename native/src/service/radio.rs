@@ -41,17 +41,19 @@ impl RadioState {
     }
 
     fn registration(&mut self, f: &Frame) {
-        let (ps, plmn, roaming) = if f.key.1 == 539 {
-            (6, 11, 13)
+        let (cs, ps, plmn, roaming) = if f.key.1 == 539 {
+            (3, 6, 11, 13)
         } else {
-            (5, 10, 12)
+            (2, 5, 10, 12)
         };
         if f.num(1) != Some(0) || !f.distinct() || f.num(ps).is_none() {
             self.ps_home = false;
+            self.cs_home = false;
             self.serving = None;
             self.roaming = true;
             return;
         }
+        self.cs_home = f.num(cs) == Some(0);
         let registered = f.num(ps) == Some(0);
         let home = registered && f.num(roaming) == Some(0);
         self.serving = home.then(|| Serving::decode(f.get(plmn))).flatten();

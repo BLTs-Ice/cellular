@@ -35,6 +35,8 @@ pub(super) struct Cell {
     /// An occupied APN already refuses the request for an IPv4 session.
     pub strict: bool,
     pub registered: bool,
+    /// The network carries data only.
+    pub packet_only: bool,
     /// The network types in use: 2G, 3G and LTE.
     pub modes: [u32; 3],
     /// Requests to change them get lost.
@@ -105,7 +107,7 @@ impl Cell {
                     ((63, 775), vec![field(1, [self.activation])]),
                 ]
             }
-            (7, 283) => vec![(answer, self.registration(6, 11, 13))],
+            (7, 283) => vec![(answer, self.registration())],
             (8, 259) => {
                 let modes = self.modes.map(u32::to_le_bytes).concat();
                 vec![(answer, vec![ok(), field(3, modes)])]
@@ -163,16 +165,18 @@ impl Cell {
             _ => vec![(answer, vec![ok()])],
         }
     }
-    pub fn registration(&self, ps: u16, plmn: u16, roaming: u16) -> Vec<Field> {
+    fn registration(&self) -> Vec<Field> {
         let mut network = 1u16.to_le_bytes().to_vec();
         network.extend(7u16.to_le_bytes());
         network.extend([0; 4]);
         network.extend(self.rat.to_le_bytes());
+        let state = |there| if there { 0 } else { 10 };
         vec![
             int(1, 0),
-            int(ps, if self.registered { 0 } else { 10 }),
-            field(plmn, network),
-            int(roaming, 0),
+            int(3, state(self.registered && !self.packet_only)),
+            int(6, state(self.registered)),
+            field(11, network),
+            int(13, 0),
         ]
     }
     fn start(&mut self, answer: Key, f: &Frame) -> Vec<(Key, Vec<Field>)> {
@@ -259,6 +263,8 @@ pub(super) struct Phone {
     pub statistics: PathBuf,
     /// The Wi-Fi interface has an address.
     pub wifi: bool,
+    /// The screen is off.
+    pub dark: bool,
     /// The far ends of the channels to the IMS workers, one after another.
     pub workers: Vec<Arc<Worker>>,
 }
@@ -318,6 +324,7 @@ impl Modem {
                 ipv4_only: false,
                 strict: false,
                 registered: true,
+                packet_only: false,
                 modes: [1; 3],
                 silent_modes: false,
                 activation: 0,
@@ -488,6 +495,9 @@ impl Host for Modem {
     fn wifi(&self) -> Option<(String, Ipv4Addr)> {
         let up = self.phone().wifi;
         up.then(|| ("wlan0".to_owned(), Ipv4Addr::new(192, 0, 2, 42)))
+    }
+    fn dark(&self) -> bool {
+        self.phone().dark
     }
     fn room_for_ims(&self) -> Result<()> {
         ensure!(self.phone().linked.is_some(), "missing-main-link");

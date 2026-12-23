@@ -23,6 +23,12 @@ pub(crate) use sip::check_library;
 pub(super) use worker::launch;
 pub(crate) use worker::run_worker;
 const CALL_ID: u16 = 256;
+/// How long the screen has to be on before calls go back to Wi-Fi. A look at
+/// the clock is no reason to register twice, and whoever wants to make a call
+/// has usually dialed by then.
+const IN_USE: f64 = 60.;
+/// How long a change from Wi-Fi to the modem may keep the phone awake.
+const CHANGE: f64 = 20.;
 
 #[derive(Default)]
 pub(super) struct Ims {
@@ -34,6 +40,11 @@ pub(super) struct Ims {
     bound: Option<(String, Ipv4Addr)>,
     link_since: f64,
     probe_at: f64,
+    /// From when on calls may go over Wi-Fi although the modem could take
+    /// them. Not while the screen is dark.
+    wifi_from: f64,
+    /// Until then the phone stays awake for a change from Wi-Fi.
+    change_until: f64,
     watcher: Option<socket2::Socket>,
     pdn: Option<pdn::Pdn>,
     leftover: pdn::Leftover,
@@ -214,6 +225,10 @@ impl Service {
         if t < ims.probe_at {
             return;
         }
+        let dark = host.dark();
+        if dark != ims.wifi_from.is_infinite() {
+            ims.wifi_from = if dark { f64::INFINITY } else { t + IN_USE };
+        }
         ims.probe_at = t + if answered && ims.watcher.is_none() {
             0.25
         } else {
@@ -228,6 +243,27 @@ impl Service {
             ims.link = current;
             ims.link_since = t;
         }
+    }
+    /// VoLTE is there for the taking.
+    fn volte_ready(&self, t: f64) -> bool {
+        self.ims.policy.lte.ready(t) && self.lte_available()
+    }
+    /// Wi-Fi goes off when the phone falls asleep, and the network would go
+    /// on sending calls there. The modem wakes the phone for a call. So it
+    /// takes over as soon as the screen is dark, if it can, and keeps the
+    /// calls until the phone has been in use for a while.
+    fn modem_first(&self, t: f64) -> bool {
+        t < self.ims.wifi_from && (self.radio.cs_home || self.volte_ready(t))
+    }
+    /// Nobody can reach the phone between two registrations. That is no
+    /// time to fall asleep.
+    pub(super) fn changing_over(&self) -> bool {
+        let t = boot_time();
+        t < self.ims.change_until
+            && (self.ims.closing
+                || (self.ims.access != Some(Access::Wifi)
+                    && self.ims.online.is_none()
+                    && self.volte_ready(t)))
     }
     pub(super) fn retire_ims_card(&mut self) {
         // The identifiers of the old SIM may already have been reused.
@@ -335,20 +371,25 @@ impl Service {
             }
         }
         let settling = self.ims.link.is_some() && t - self.ims.link_since < 5.;
+        let modem_first = self.modem_first(t);
         let policy = &self.ims.policy;
         let want = policy.choose(
             t,
-            self.ims.link.is_some() && !settling && self.have_modem(),
+            self.ims.link.is_some() && !settling && !modem_first && self.have_modem(),
             self.lte_available(),
         );
         if self.ims.access.is_some() {
             if self.ims.access != want {
+                if modem_first && self.ims.access == Some(Access::Wifi) {
+                    self.ims.change_until = t + CHANGE;
+                }
                 self.request_close();
             }
             return Ok(());
         }
         let Some(path) = want else { return Ok(()) };
-        if path == Access::Lte && policy.wifi.enabled && settling && !policy.wifi.hold {
+        let wait = settling && !modem_first;
+        if path == Access::Lte && policy.wifi.enabled && wait && !policy.wifi.hold {
             return Ok(());
         }
         self.ims.access = Some(path);

@@ -46,6 +46,10 @@ pub(super) trait Host {
     fn wifi(&self) -> Option<(String, Ipv4Addr)> {
         ims::wifi_link().ok()
     }
+    /// The screen is off. The phone may go to sleep at any time.
+    fn dark(&self) -> bool {
+        power::dark(Path::new("/sys/class/backlight"))
+    }
     /// The data link is up, and the place next to it is free.
     fn room_for_ims(&self) -> Result<()> {
         ims::check_parent()

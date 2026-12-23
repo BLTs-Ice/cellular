@@ -22,7 +22,7 @@ fn wifi() -> Result<(Rig, Arc<Worker>)> {
     assert_eq!(worker.cards(), 2);
     Ok((rig, worker))
 }
-fn answered(rig: &mut Rig, worker: &Worker) -> Result<()> {
+pub(super) fn answered(rig: &mut Rig, worker: &Worker) -> Result<()> {
     worker.call("incoming")?;
     rig.until(2., |s| s.state["call"] == "incoming")?;
     assert_eq!(request(&mut rig.s, b"answer\n")?, "ok call=256\n");

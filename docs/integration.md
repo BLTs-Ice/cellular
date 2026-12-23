@@ -591,6 +591,15 @@ Wi-Fi Calling is preferred when both services are enabled and Wi-Fi is
 usable. Transfer to LTE during a call needs both preferences and actual LTE
 coverage. A failed IMS dial is never redialed automatically.
 
+Wi-Fi is off while the phone sleeps, so no call could come in that way. When
+the screen goes dark, the service therefore signs off from Wi-Fi Calling and
+registers VoLTE instead. Without VoLTE it leaves calls to the older networks.
+It goes back to Wi-Fi Calling when the screen has been on for a minute. If
+there is no mobile network for calls either, Wi-Fi Calling stays registered,
+but calls reach the phone only while it is awake. The service takes the
+screen for dark when `bl_power` of every device in `/sys/class/backlight` is
+other than zero.
+
 ### Returning an answered LTE call to Wi-Fi
 
 This experimental path needs both preferences enabled, a single answered

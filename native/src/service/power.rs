@@ -134,6 +134,18 @@ impl Power {
     }
 }
 
+/// Every backlight is switched off. A computer without one is never dark.
+pub(super) fn dark(backlights: &Path) -> bool {
+    let mut off = fs::read_dir(backlights)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| fs::read_to_string(d.path().join("bl_power")).ok())
+        .map(|power| power.trim() != "0")
+        .peekable();
+    off.peek().is_some() && off.all(|off| off)
+}
+
 impl Drop for Power {
     fn drop(&mut self) {
         if let Some(child) = self.held.take() {
@@ -169,6 +181,23 @@ mod tests {
         let mut power = Power::default();
         power.wake(&tmp.path().join("missing/wakeup"), true);
         assert!(power.armed.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn dark_means_that_every_backlight_is_off() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        assert!(!dark(&tmp.path().join("missing")));
+        assert!(!dark(tmp.path()));
+        let set = |name: &str, power: &str| -> Result<bool> {
+            fs::create_dir_all(tmp.path().join(name))?;
+            fs::write(tmp.path().join(name).join("bl_power"), power)?;
+            Ok(dark(tmp.path()))
+        };
+        assert!(!set("panel", "0\n")?);
+        assert!(set("panel", "4\n")?);
+        assert!(!set("second", "0\n")?);
+        assert!(set("second", "1\n")?);
         Ok(())
     }
 

@@ -380,6 +380,7 @@ mod tests {
     mod clients;
     mod contacts;
     mod crash;
+    mod dark;
     mod events;
     mod ims;
     mod messages;
