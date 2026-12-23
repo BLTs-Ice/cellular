@@ -23,13 +23,14 @@ impl Service {
         self.data.v4_only = record["ipv4_only"] == true;
         match self.ask((3, 259), ints(&[(1, 0), (3, id), (5, 0), (6, 255)])) {
             Err(e) if e.is::<Lost>() => return Err(e),
-            Ok(reply) if reply.num(3) == Some(0) => {
-                self.until(3., |s| s.data.stopped.contains(&id))?;
-            }
             // Unknown to the modem, or no answer: there is no more to do.
             _ => {}
         }
         self.clear_link(true)
+    }
+    /// The next session may use the access point of one that was just closed.
+    pub(super) fn vacate(&mut self) -> Result<()> {
+        self.until(packet::CLOSING, |s| s.data.vacated())
     }
 
     pub(super) fn end_recovery(&mut self) -> Result<()> {
@@ -198,6 +199,7 @@ impl Service {
     }
 
     fn request_context(&mut self) -> Result<u32> {
+        self.vacate()?;
         let fields = self.data.start_fields()?;
         // The modem answers at once. Its answer may get lost, and then the
         // report about the session settles the question.

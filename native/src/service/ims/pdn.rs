@@ -247,6 +247,7 @@ impl Service {
         ensure!(self.ims.pdn.is_none() && self.lte_available(), "not-ready");
         self.ims.leftover.next = 0.;
         self.close_leftover_ims();
+        self.vacate()?;
         let internet = self.saved_cid().context("missing-internet")?;
         let known = self
             .data

@@ -14,6 +14,9 @@ use std::{
 pub(super) const INTERNET: &str = "data.example";
 /// The modem answers at once, so that time can pass faster while waiting.
 pub(super) const PACE: f64 = 8.;
+/// How long the modem takes to close a session after it has agreed to. The
+/// access point stays occupied until then.
+const CLOSING: f64 = 0.2;
 
 /// What the modem knows and how it behaves.
 pub(super) struct Cell {
@@ -45,6 +48,7 @@ pub(super) struct Cell {
     pub activation: u8,
     pub rat: u32,
     pub sessions: BTreeMap<u32, String>,
+    closing: BTreeSet<u32>,
     pub next: u32,
     /// Numbers of closed sessions are used again.
     pub reuse: bool,
@@ -129,13 +133,12 @@ impl Cell {
             (3, 258) => self.start(answer, f),
             (3, 259) => {
                 let id = f.num(3).unwrap();
-                if self.sessions.remove(&id).is_none() {
-                    return vec![(answer, ints(&[(1, 0), (3, 1), (5, id)]))];
+                let open = self.sessions.contains_key(&id) && self.closing.insert(id);
+                let mut answers = vec![(answer, ints(&[(1, 0), (3, u32::from(!open)), (5, id)]))];
+                if open {
+                    answers.push(((3, 770), ints(&[(1, 0), (2, id)])));
                 }
-                vec![
-                    (answer, ints(&[(1, 0), (3, 0), (5, id)])),
-                    ((3, 770), ints(&[(1, 0), (2, id)])),
-                ]
+                answers
             }
             (3, 264) => {
                 let known = self.sessions.contains_key(&f.num(3).unwrap());
@@ -330,6 +333,7 @@ impl Modem {
                 activation: 0,
                 rat: 3,
                 sessions: BTreeMap::new(),
+                closing: BTreeSet::new(),
                 next: 0,
                 reuse: false,
                 calls: BTreeSet::new(),
@@ -374,6 +378,7 @@ impl Modem {
         self.phone().port = Some(cellular::board::ROM);
         let mut cell = self.cell();
         cell.sessions.clear();
+        cell.closing.clear();
         cell.calls.clear();
         cell.next = 0;
     }
@@ -404,7 +409,7 @@ impl Modem {
     }
 }
 
-fn serve(cell: &Mutex<Cell>, far: UnixStream) {
+fn serve(cell: &Arc<Mutex<Cell>>, far: UnixStream) {
     pace::set(PACE);
     let Ok(mut port) = Port::new(File::from(OwnedFd::from(far))) else {
         return;
@@ -425,9 +430,22 @@ fn serve(cell: &Mutex<Cell>, far: UnixStream) {
         {
             continue;
         }
-        let answers = state.reply(&f);
+        let mut answers = state.reply(&f);
         let late = state.late.filter(|(key, _)| *key == f.key);
         drop(state);
+        if f.key == (3, 259) && answers.len() == 2 {
+            let (cell, file) = (cell.clone(), port.file.try_clone().unwrap());
+            let (id, report) = (f.num(3).unwrap(), answers.split_off(1));
+            std::thread::spawn(move || {
+                pace::set(PACE);
+                nap(CLOSING);
+                let mut state = cell.lock().unwrap();
+                state.sessions.remove(&id);
+                state.closing.remove(&id);
+                drop(state);
+                reply(&mut Port::new(file).unwrap(), 0, report)
+            });
+        }
         if let Some((_, delay)) = late {
             let file = port.file.try_clone().unwrap();
             std::thread::spawn(move || {

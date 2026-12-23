@@ -42,6 +42,9 @@ pub fn leftover(path: &Path) -> Option<Value> {
     private_json(path).ok().filter(|v| cid(&v["cid"]).is_some())
 }
 
+/// How long to wait for the report that a session has ended.
+pub const CLOSING: f64 = 3.;
+
 #[derive(Default)]
 pub struct Session {
     pub generation: Value,
@@ -51,6 +54,10 @@ pub struct Session {
     pub uncertain: bool,
     pub accepted: Option<u32>,
     pub stopped: BTreeSet<u32>,
+    /// Sessions of any kind that the modem has agreed to close, and when. It
+    /// reports the end about 0.2 s later. Until then the access point is
+    /// occupied, and a new session for it fails.
+    pub closing: BTreeMap<u32, f64>,
     pub other: BTreeSet<u32>,
     pub active: BTreeMap<u32, Value>,
     pub seen: BTreeSet<u32>,
@@ -166,6 +173,25 @@ impl Session {
         self.starting = None;
         self.active.remove(&id);
         Ok(trx)
+    }
+    /// Whether the access points of closed sessions can be used again.
+    pub fn vacated(&self) -> bool {
+        self.closing.values().all(|t| now() - t >= CLOSING)
+    }
+    pub fn observe_closing(&mut self, f: &Frame) {
+        match (f.key, f.num(3)) {
+            ((3, 515), Some(0)) if f.instance() => {
+                if let Some(id) = f.num(5) {
+                    self.closing.insert(id, now());
+                }
+            }
+            ((3, 770), _) if f.instance() => {
+                if let Some(id) = f.num(2) {
+                    self.closing.remove(&id);
+                }
+            }
+            _ => {}
+        }
     }
     pub fn observe_stop(&mut self, path: &Path, f: &Frame) -> Result<()> {
         if !matches!(f.key, (3, 515 | 770))

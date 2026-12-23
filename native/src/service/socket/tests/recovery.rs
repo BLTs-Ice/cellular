@@ -13,7 +13,27 @@ fn attach_register_and_connect() -> Result<()> {
     assert_eq!(rig.modem.phone().linked.as_ref().unwrap()["cid"], 0);
     assert_eq!(request(&mut rig.s, b"data off\n")?, "ok\n");
     assert!(rig.modem.phone().linked.is_none());
+    rig.run(1.)?;
     assert!(rig.modem.cell().sessions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn data_can_be_turned_off_and_on_at_once() -> Result<()> {
+    let mut rig = Rig::new()?;
+    connect(&mut rig)?;
+    let starts = rig.modem.cell().count((3, 258));
+    for n in 1..=2 {
+        assert_eq!(request(&mut rig.s, b"data off\n")?, "ok\n");
+        let start = now();
+        assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
+        assert!(now() - start < 2.);
+        assert_eq!(rig.s.state["data"], true);
+        // The modem has not refused anything that could be taken for a
+        // network without IPv6.
+        assert_eq!(rig.modem.cell().count((3, 258)), starts + n);
+        assert!(!rig.s.data.v4_only);
+    }
     Ok(())
 }
 

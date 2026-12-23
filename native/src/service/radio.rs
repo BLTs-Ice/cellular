@@ -110,6 +110,7 @@ impl Radio for Service {
                 }
             }
             (3, 515 | 769 | 770) => {
+                self.data.observe_closing(f);
                 self.data.observe_stop(&self.run.join("pdp-stop.json"), f)?;
                 if f.key.1 != 515 {
                     self.data.observe_data(f, self.saved_cid());

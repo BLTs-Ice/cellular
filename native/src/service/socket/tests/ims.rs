@@ -149,7 +149,7 @@ fn a_lost_answer_about_volte_is_not_the_end_of_it() -> Result<()> {
 fn a_crash_leaves_nothing_that_blocks_volte() -> Result<()> {
     let (mut rig, _worker) = volte()?;
     rig.restart()?;
-    volte_returns(&mut rig, 30.)
+    volte_returns(&mut rig, 8.)
 }
 
 #[test]
