@@ -414,7 +414,12 @@ impl Service {
         }
         // The polls repeat what is left to do.
         self.radio.complete = true;
-        self.refresh()?;
+        if let Err(e) = self.refresh() {
+            if e.is::<Lost>() {
+                return Err(e);
+            }
+            self.radio.poll = now() + 3.;
+        }
         // Where the time went, should it ever take long.
         eprintln!(
             "cellular: ready {:.1} s after opening the port ({activation}, checked in {:.1} s)",

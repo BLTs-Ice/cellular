@@ -346,3 +346,22 @@ fn calls_work_while_no_file_can_be_written() -> Result<()> {
     assert_eq!(written["data"], true);
     Ok(())
 }
+
+#[test]
+fn a_step_that_fails_is_repeated_on_the_same_port() -> Result<()> {
+    for key in [(1, 18), (63, 263), (7, 283)] {
+        let mut rig = Rig::new()?;
+        rig.modem.cell().late = Some((key, 7.));
+        // The first call can come before everything is set up.
+        rig.run(1.)?;
+        rig.modem.ring(3)?;
+        rig.until(15., |s| s.state["call"] == "incoming")?;
+        rig.modem.cell().late = None;
+        rig.attached()?;
+        rig.until(10., |s| s.radio.complete)?;
+        assert_eq!(rig.s.state["call"], "incoming", "{key:?}");
+        assert_eq!(rig.modem.phone().opened, 1, "{key:?}");
+        assert_eq!(rig.s.state["error"], "", "{key:?}");
+    }
+    Ok(())
+}
