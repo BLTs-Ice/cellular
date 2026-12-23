@@ -10,8 +10,12 @@ ConditionPathExists=/sys/bus/pci/devices/0000:01:00.0
 Type=simple
 Environment=PATH=/usr/bin:/bin
 ExecStart=/usr/lib/cellular/cellulard
+# A call may be waiting. Only a service that keeps failing has to wait: 1, 2,
+# 4, 8 and then 15 seconds.
 Restart=on-failure
-RestartSec=15
+RestartSec=1
+RestartSteps=4
+RestartMaxDelaySec=15
 KillMode=mixed
 TimeoutStopSec=52
 LimitCORE=0
