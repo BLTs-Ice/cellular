@@ -60,10 +60,12 @@ fn the_older_networks_take_over_without_volte() -> Result<()> {
     assert_eq!(rig.modem.phone().workers.len(), 1);
     assert_eq!(rig.s.state["ims"], "");
     assert!(!rig.s.power.holding());
+    // They are not as good as Wi-Fi, so it returns at once.
     rig.modem.phone().dark = false;
-    rig.run(30.)?;
-    assert_eq!(rig.modem.phone().workers.len(), 1);
-    rig.registered("wificalling").map(drop)
+    let start = now();
+    rig.registered("wificalling")?;
+    assert!(now() - start < 5.);
+    Ok(())
 }
 
 #[test]

@@ -40,8 +40,8 @@ pub(super) struct Ims {
     bound: Option<(String, Ipv4Addr)>,
     link_since: f64,
     probe_at: f64,
-    /// From when on calls may go over Wi-Fi although the modem could take
-    /// them. Not while the screen is dark.
+    /// From when on calls may go over Wi-Fi although VoLTE is there. Not
+    /// while the screen is dark.
     wifi_from: f64,
     /// Until then the phone stays awake for a change from Wi-Fi.
     change_until: f64,
@@ -250,10 +250,12 @@ impl Service {
     }
     /// Wi-Fi goes off when the phone falls asleep, and the network would go
     /// on sending calls there. The modem wakes the phone for a call. So it
-    /// takes over as soon as the screen is dark, if it can, and keeps the
-    /// calls until the phone has been in use for a while.
+    /// takes over as soon as the screen is dark, if it can. VoLTE keeps the
+    /// calls until the phone has been in use for a while. The older networks
+    /// are not as good as Wi-Fi.
     fn modem_first(&self, t: f64) -> bool {
-        t < self.ims.wifi_from && (self.radio.cs_home || self.volte_ready(t))
+        let dark = self.ims.wifi_from.is_infinite();
+        (dark && self.radio.cs_home) || (t < self.ims.wifi_from && self.volte_ready(t))
     }
     /// Nobody can reach the phone between two registrations. That is no
     /// time to fall asleep.
