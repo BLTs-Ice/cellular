@@ -18,17 +18,28 @@ use std::{
 #[cfg(test)]
 pub mod pace {
     thread_local!(static PACE: std::cell::Cell<f64> = const { std::cell::Cell::new(1.) });
+    thread_local!(static SLEPT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) });
     pub fn set(times: f64) {
         PACE.set(times);
     }
     pub fn get() -> f64 {
         PACE.get()
     }
+    /// The phone was asleep for so long. Only one of the clocks went on.
+    pub fn sleep(seconds: f64) {
+        SLEPT.set(SLEPT.get() + seconds);
+    }
+    pub fn slept() -> f64 {
+        SLEPT.get()
+    }
 }
 #[cfg(not(test))]
 mod pace {
     pub const fn get() -> f64 {
         1.
+    }
+    pub const fn slept() -> f64 {
+        0.
     }
 }
 
@@ -46,7 +57,7 @@ pub fn now() -> f64 {
     clock(libc::CLOCK_MONOTONIC) * pace::get()
 }
 pub fn boot_time() -> f64 {
-    clock(libc::CLOCK_BOOTTIME) * pace::get()
+    clock(libc::CLOCK_BOOTTIME) * pace::get() + pace::slept()
 }
 pub fn wall_time() -> f64 {
     clock(libc::CLOCK_REALTIME)

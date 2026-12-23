@@ -259,7 +259,7 @@ fn the_phone_stays_awake_to_find_out_and_not_for_long() -> Result<()> {
     // Waking up is noticed by the clocks, and the modem asked at once.
     rig.modem.cell().silent = true;
     rig.s.radio.poll = now() + 15.;
-    rig.s.slept -= 30.;
+    pace::sleep(30.);
     rig.until(6., |s| s.start.awake())?;
     let modem = rig.modem.clone();
     rig.until(20., |_| restarts(&modem) == 1)?;

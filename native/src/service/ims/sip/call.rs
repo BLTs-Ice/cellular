@@ -163,6 +163,23 @@ impl Dialog {
         Ok(actions)
     }
 }
+/// A request to renew the registration, and until when to wait for an
+/// answer. The time asleep does not count, nobody could read it then.
+struct Renewal {
+    request: Message,
+    end: f64,
+}
+impl Renewal {
+    fn new(request: Message) -> Self {
+        Self {
+            request,
+            end: now() + 10.,
+        }
+    }
+    fn overdue(&self) -> bool {
+        now() >= self.end
+    }
+}
 fn renew_after(seconds: u32) -> Result<f64> {
     ensure!((60..=864000).contains(&seconds), "ims-expiry");
     Ok(f64::from((seconds / 2).min(1800)))
@@ -191,7 +208,7 @@ struct Live<'a> {
     control: &'a Channel,
     call: Current,
     renew_at: f64,
-    renewal: Option<(Message, f64)>,
+    renewal: Option<Renewal>,
     result: &'static str,
 }
 impl Live<'_> {
@@ -348,7 +365,7 @@ impl Live<'_> {
     }
     fn incoming(&mut self, packet: &[u8]) -> Result<()> {
         let msg = Message::parse(packet)?;
-        if let Some((req, _)) = &self.renewal {
+        if let Some(Renewal { request: req, .. }) = &self.renewal {
             if let Some(code) = msg.matches(req)? {
                 if code < 200 {
                     return Ok(());
@@ -401,11 +418,11 @@ impl Live<'_> {
             }
             self.call.media.check()?;
             let t = boot_time();
-            if let Some((_, end)) = &self.renewal {
-                ensure!(t < *end, "ims-refresh");
+            if let Some(renewal) = &self.renewal {
+                ensure!(!renewal.overdue(), "ims-refresh");
             } else if !self.call.started && t >= self.renew_at {
                 let data = self.c.renew()?;
-                self.renewal = Some((Message::parse(&data)?, t + 10.));
+                self.renewal = Some(Renewal::new(Message::parse(&data)?));
                 self.flow.send(&data)?;
             }
             if t >= report {
@@ -551,6 +568,17 @@ mod tests {
             assert!(!right.answered && !left.answered);
             assert!(!packet(&end, b"SIP/2.0 200").is_empty());
         }
+    }
+    #[test]
+    fn a_renewal_may_be_answered_after_sleep() {
+        let mut c = client("2001:db8::40");
+        let renewal = Renewal::new(Message::parse(&c.renew().unwrap()).unwrap());
+        // The answer waits in the socket until the phone is awake again.
+        pace::sleep(600.);
+        assert!(!renewal.overdue());
+        pace::set(1000.);
+        nap(11.);
+        assert!(renewal.overdue());
     }
     #[test]
     fn bounded_renewal() {
