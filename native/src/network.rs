@@ -12,6 +12,10 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, net::Ipv4Addr, path::Path};
 
 const DNS: &str = "/run/cellular/pdp-dns.json";
+/// The C library asks for the IPv4 and the IPv6 address at once and from one
+/// port. Some mobile networks close that port after the first answer. The
+/// first lookup of every program then takes five seconds.
+const ONE_BY_ONE: &str = "single-request-reopen";
 fn usable(a: Ipv4Addr) -> bool {
     !a.is_unspecified()
         && !a.is_loopback()
@@ -257,9 +261,13 @@ fn nm_dns(servers: &[String]) -> Result<()> {
     let mut args = vec!["nmcli", "device", "modify", "lo"];
     if !drop.is_empty() {
         args.extend(["-ipv4.dns", &drop]);
+        if wanted.is_empty() {
+            args.extend(["-ipv4.dns-options", ONE_BY_ONE]);
+        }
     }
     if !add.is_empty() {
         args.extend(["+ipv4.dns", &add]);
+        args.extend(["+ipv4.dns-options", ONE_BY_ONE]);
         if current == owned {
             args.extend(["ipv4.dns-priority", "700"]);
         }
