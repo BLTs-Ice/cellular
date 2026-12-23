@@ -174,11 +174,13 @@ fn restarts_in_vain_become_rare_and_the_user_is_told() -> Result<()> {
         rig.modem.phone().tells = tells;
         die(&mut rig);
         let modem = rig.modem.clone();
-        let mut pauses = Vec::new();
-        for n in 1..=7 {
+        for (n, pause) in (1..).zip([60., 120., 240., 480., 960., 1800., 1800.]) {
+            let start = boot_time();
             rig.until(40., |_| restarts(&modem) == n)?;
             rig.until(5., |s| !s.start.running())?;
-            pauses.push((rig.s.start.next - boot_time()).ceil() as u32);
+            // It counts from some moment in between, however slow this machine is.
+            let expected = start + pause..=boot_time() + pause;
+            assert!(expected.contains(&rig.s.start.next), "{n}");
             if n == 7 {
                 break;
             }
@@ -187,7 +189,6 @@ fn restarts_in_vain_become_rare_and_the_user_is_told() -> Result<()> {
             assert_eq!(restarts(&modem), n);
             rig.s.start.next = boot_time();
         }
-        assert_eq!(pauses, [60, 120, 240, 480, 960, 1800, 1800]);
         rig.until(40., |s| s.state["modem_state"] == "dead")?;
         rig.until(40., |s| s.state["error_code"] == "modem_dead")?;
         // A crash of the service does not start the count anew.
