@@ -52,21 +52,36 @@ fn ensure_private() -> Result<()> {
         }
         private_dir(dir)?;
     }
-    let pid = Path::new(PRIVATE).join("charon.pid");
-    ensure!(!pid.try_exists()?, "wifi-busy");
-    if Path::new(VICI).try_exists()? {
-        let st = fs::symlink_metadata(VICI)?;
+    vacant(Path::new(PRIVATE), "charon")
+}
+/// No other tunnel uses this directory. One that was killed, as when Wi-Fi is
+/// suddenly gone, has left its files behind. Nobody else would remove them.
+fn vacant(dir: &Path, program: &str) -> Result<()> {
+    let pid = dir.join("charon.pid");
+    if pid.try_exists()? {
+        let id: u32 = fs::read_to_string(&pid)?.trim().parse().unwrap_or(0);
+        // The number may belong to another program by now.
+        let owner = fs::read_to_string(format!("/proc/{id}/comm"));
+        ensure!(
+            owner.map_or(true, |name| name.trim() != program),
+            "wifi-busy"
+        );
+        fs::remove_file(&pid)?;
+    }
+    let socket = dir.join("client.vici");
+    if socket.try_exists()? {
+        let st = fs::symlink_metadata(&socket)?;
         ensure!(st.uid() == 0 && st.file_type().is_socket(), "wifi-busy");
         let sock = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
         sock.set_nonblocking(true)?;
         ensure!(
-            sock.connect(&socket2::SockAddr::unix(VICI)?)
+            sock.connect(&socket2::SockAddr::unix(&socket)?)
                 .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
-                && fs::symlink_metadata(VICI)?.ino() == st.ino()
+                && fs::symlink_metadata(&socket)?.ino() == st.ino()
                 && !pid.try_exists()?,
             "wifi-busy"
         );
-        fs::remove_file(VICI)?;
+        fs::remove_file(&socket)?;
     }
     Ok(())
 }
@@ -442,6 +457,30 @@ mod tests {
             assert!(Prepared::validate(ip, proxy, offered, &peers).is_err());
         }
         Ok(())
+    }
+    #[test]
+    fn a_tunnel_that_was_killed_is_not_in_the_way() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pid = dir.path().join("charon.pid");
+        let mut tunnel = std::process::Command::new("/usr/bin/sleep")
+            .arg("60")
+            .spawn()?;
+        let name = format!("/proc/{}/comm", tunnel.id());
+        while fs::read_to_string(&name)? != "sleep\n" {
+            nap(0.001);
+        }
+        fs::write(&pid, format!("{}\n", tunnel.id()))?;
+        let busy = vacant(dir.path(), "sleep").map_err(|e| e.to_string());
+        assert_eq!(busy, Err("wifi-busy".into()));
+        // Somebody else has got its number.
+        vacant(dir.path(), "charon")?;
+        assert!(!pid.exists());
+        fs::write(&pid, format!("{}\n", tunnel.id()))?;
+        tunnel.kill()?;
+        tunnel.wait()?;
+        vacant(dir.path(), "sleep")?;
+        assert!(!pid.exists());
+        vacant(dir.path(), "charon")
     }
     #[test]
     fn trusted_gateway_and_installed_child_required() {
