@@ -59,6 +59,7 @@ impl Message {
                 "v" => "via",
                 "l" => "content-length",
                 "m" => "contact",
+                "x" => "session-expires",
                 other => other,
             };
             fields
@@ -198,6 +199,15 @@ impl Message {
         }
         Ok(0)
     }
+    /// For how many seconds a call goes on without a refresh, and whether that
+    /// is the job of the side that has sent this answer.
+    pub fn session(&self) -> Option<(u32, bool)> {
+        let value = self.one("session-expires").ok()?;
+        let seconds = pattern!(r"(?-u)^[0-9]{1,6}(?:[ \t;]|$)").find(value)?;
+        let server = pattern!(r"(?i-u);[ \t]*refresher[ \t]*=[ \t]*uas[ \t]*(?:;|$)");
+        let seconds = seconds.as_str().trim_end_matches([' ', '\t', ';']);
+        Some((seconds.parse().ok()?, server.is_match(value)))
+    }
     pub fn profile(&self) -> Result<[String; 3]> {
         // Only protected P-Associated-URI may identify a participant. The
         // private registration identity must never be put in an INVITE.
@@ -222,6 +232,21 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn who_refreshes_a_call() {
+        for (line, expected) in [
+            ("Session-Expires: 1800;refresher=uac", Some((1800, false))),
+            ("x: 90 ; a=b; Refresher = UAS ;c", Some((90, true))),
+            ("Session-Expires: 1800", Some((1800, false))),
+            ("Expires: 1800", None),
+            ("Session-Expires: 1800s", None),
+            ("Session-Expires: 12345678;refresher=uas", None),
+            ("x: 90;refresher=uac\r\nx: 90;refresher=uac", None),
+        ] {
+            let msg = Message::parse(format!("SIP/2.0 200 OK\r\n{line}\r\n\r\n").as_bytes());
+            assert_eq!(msg.unwrap().session(), expected, "{line}");
+        }
+    }
     #[test]
     fn match_transaction_compact_and_folded_fields() {
         let req=Message::parse(b"REGISTER sip:example SIP/2.0\r\nv: x;\r\n branch=xyz\r\ni: 12\r\nCSeq: 3 REGISTER\r\nl: 0\r\n\r\n").unwrap();

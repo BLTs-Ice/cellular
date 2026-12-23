@@ -5,6 +5,33 @@ namespace {
 using Action = imsd::engine::Action;
 using Kind = Action::Type;
 
+// The engine keeps the dialog of a call to itself, and it has no request for
+// what it promises in every INVITE: to refresh the call (RFC 4028).
+struct Inside {
+    const imsd::msg::Dialog& dialog;
+    int& sequence;
+};
+Inside inside(imsd::engine::CallMachine&);
+template <auto Dialog, auto Sequence> struct Open {
+    friend Inside inside(imsd::engine::CallMachine& call) {
+        return {call.*Dialog, call.*Sequence};
+    }
+};
+template struct Open<&imsd::engine::CallMachine::d_, &imsd::engine::CallMachine::nextCseq_>;
+
+std::string refresh(Session& s, std::string_view seconds) {
+    auto [dialog, sequence] = inside(*s.voice);
+    const std::vector<std::string> extra = {
+        std::format("Contact: <sip:{}@{}>", imsd::msg::ContactUser(s.ctx),
+                    imsd::util::HostPort(s.ctx.local, s.ctx.portUs)),
+        "Supported: 100rel, timer",
+        std::format("Session-Expires: {};refresher=uac", seconds),
+        std::format("Min-SE: {}", dialog.minSe),
+    };
+    return imsd::msg::BuildInDialog(s.ctx, dialog, "UPDATE", ++sequence,
+                                    s.random.Token(20), extra);
+}
+
 bool clean(std::string_view t, size_t bound) {
     return t.size() <= bound && t.find_first_of("\r\n") == std::string_view::npos;
 }
@@ -117,6 +144,12 @@ API int d211_step(Session* s, int op, const char* arg, size_t n) noexcept {
                          imsd::msg::BuildSubscribeReg(s->ctx, s->random.Token(26),
                                                      s->random.Token(12), s->random.Token(18))});
                     break;
+            case 9: // seconds until the call would end
+                if (t.empty() || t.size() > 6 ||
+                    t.find_first_not_of("0123456789") != std::string_view::npos) return -1;
+                if (s->voice && s->voice->State() == imsd::engine::CallState::Active)
+                    s->pending.push_back({Kind::SendClient, refresh(*s, t)});
+                break;
             default: return -1;
         }
         for (auto &a : s->pending) {

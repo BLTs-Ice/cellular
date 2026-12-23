@@ -17,6 +17,7 @@ enum Op {
     Timeout,
     Tone,
     Subscribe = 8,
+    Refresh,
 }
 enum Action {
     Send(Vec<u8>),
@@ -28,6 +29,13 @@ enum Action {
     Digit(Vec<u8>),
     Deleted,
 }
+/// The network ends a call that nobody refreshes (RFC 4028). This is about
+/// the calls where we have promised to do it.
+struct Session {
+    seconds: u32,
+    end: f64,
+    due: f64,
+}
 #[derive(Default)]
 struct Dialog {
     direction: &'static str,
@@ -38,8 +46,33 @@ struct Dialog {
     accepted: bool,
     answered: bool,
     modes: media::ModeSets,
+    session: Option<Session>,
 }
 impl Dialog {
+    fn refresh_due(&self, t: f64) -> bool {
+        let due = |s: &Session| (s.due..s.end).contains(&t);
+        self.answered && self.session.as_ref().is_some_and(due)
+    }
+    /// An answer to an INVITE or UPDATE settles who refreshes the call, and
+    /// how often. If it does not say, everything stays as it was.
+    fn settle(&mut self, answer: &Message, sent: bool) {
+        let get = |name| answer.one(name).unwrap_or("");
+        if !matches!(answer.status(), Some(200..=299))
+            || !(get("cseq").ends_with(" INVITE") || get("cseq").ends_with(" UPDATE"))
+            || get("call-id") != self.id
+        {
+            return;
+        }
+        let Some((seconds, server)) = answer.session() else {
+            return;
+        };
+        let t = now();
+        self.session = (sent == server).then(|| Session {
+            seconds,
+            end: t + f64::from(seconds),
+            due: t + f64::from(seconds) / 2.,
+        });
+    }
     fn actions(&mut self, c: &mut Client, op: Op, data: &[u8]) -> Result<Vec<Action>> {
         let mut received = None;
         match op {
@@ -64,6 +97,7 @@ impl Dialog {
                     if seq.ends_with(" INVITE") && self.id == id {
                         self.code = code;
                     }
+                    self.settle(&msg, false);
                 } else {
                     let words: Vec<_> = msg.start.split(' ').collect();
                     ensure!(
@@ -86,11 +120,21 @@ impl Dialog {
             _ => {}
         }
         let mut actions = Vec::new();
-        let target = self.number.clone();
-        let data = if op == Op::Dial {
-            target.as_bytes()
-        } else {
+        let text = match (op, &mut self.session) {
+            (Op::Dial, _) => self.number.clone(),
+            (Op::Refresh, Some(s)) => {
+                // The answer says when the next one is due. If there is none,
+                // half of the time left is enough for another try.
+                let t = now();
+                s.due = t + ((s.end - t) / 2.).max(30.);
+                s.seconds.to_string()
+            }
+            _ => String::new(),
+        };
+        let data = if text.is_empty() {
             data
+        } else {
+            text.as_bytes()
         };
         for n in 0..c.step(op as i32, data)? {
             let bytes = c.action(n)?;
@@ -109,7 +153,13 @@ impl Dialog {
                     }
                     Action::Send(arg.to_vec())
                 }
-                b'R' => Action::Reply(media::restrict(arg, &self.modes)),
+                b'R' => {
+                    let reply = media::restrict(arg, &self.modes);
+                    if let Ok(reply) = Message::parse(&reply) {
+                        self.settle(&reply, true);
+                    }
+                    Action::Reply(reply)
+                }
                 b'E' => {
                     let state = match arg {
                         b"dialing" => "dialing",
@@ -476,6 +526,9 @@ impl Live<'_> {
             }
             self.call.media.check()?;
             self.stay_registered()?;
+            if self.call.dialog.refresh_due(now()) {
+                self.perform(Op::Refresh, b"")?;
+            }
             let t = boot_time();
             if t >= report {
                 self.status()?;
@@ -620,6 +673,103 @@ mod tests {
             assert_eq!(right.state, "ended");
             assert!(!right.answered && !left.answered);
             assert!(!packet(&end, b"SIP/2.0 200").is_empty());
+        }
+    }
+    /// Two phones in a call, first the one that has to refresh the session.
+    fn talking(refresher: &str) -> [(Client, Dialog); 2] {
+        let (mut a, mut b) = (client("2001:db8::40"), client("2001:db8::42"));
+        let (mut left, mut right) = (Dialog::default(), Dialog::default());
+        let start = left.actions(&mut a, Op::Dial, b"+12025550123").unwrap();
+        let invite = String::from_utf8(packet(&start, b"INVITE ")).unwrap();
+        assert!(invite.contains("\r\nSession-Expires: 1800;refresher=uac\r\n"));
+        let invite = invite.replace("refresher=uac", &format!("refresher={refresher}"));
+        right
+            .actions(&mut b, Op::Receive, invite.as_bytes())
+            .unwrap();
+        let accept = right.actions(&mut b, Op::Answer, b"").unwrap();
+        let ok = packet(&accept, b"SIP/2.0 200");
+        let connected = left.actions(&mut a, Op::Receive, &ok).unwrap();
+        right
+            .actions(&mut b, Op::Receive, &packet(&connected, b"ACK "))
+            .unwrap();
+        assert!(left.answered && right.answered);
+        let mut sides = [(a, left), (b, right)];
+        if refresher == "uas" {
+            sides.reverse();
+        }
+        sides
+    }
+    fn number(packet: &[u8]) -> u32 {
+        let msg = Message::parse(packet).unwrap();
+        let (n, _) = msg.one("cseq").unwrap().split_once(' ').unwrap();
+        n.parse().unwrap()
+    }
+    #[test]
+    fn a_long_call_is_refreshed_by_the_side_that_promised_it() {
+        // The network ends it after 30 minutes otherwise (RFC 4028).
+        for refresher in ["uac", "uas"] {
+            let [(mut c, mut d), (mut far, mut other)] = talking(refresher);
+            let mut last = 0;
+            for _ in 0..3 {
+                let t = now();
+                assert!(!d.refresh_due(t + 890.) && d.refresh_due(t + 901.));
+                assert!(!other.refresh_due(t + 1e6));
+                let update = d.actions(&mut c, Op::Refresh, b"").unwrap();
+                let update = packet(&update, b"UPDATE ");
+                let text = String::from_utf8_lossy(&update);
+                for line in [
+                    "Contact: <sip:",
+                    "Supported: 100rel, timer\r\n",
+                    "Session-Expires: 1800;refresher=uac\r\n",
+                ] {
+                    assert!(text.contains(&format!("\r\n{line}")), "{line}");
+                }
+                let answer = other.actions(&mut far, Op::Receive, &update).unwrap();
+                let ok = packet(&answer, b"SIP/2.0 200");
+                assert!(d.actions(&mut c, Op::Receive, &ok).unwrap().is_empty());
+                assert!(number(&update) > last);
+                last = number(&update);
+            }
+            // The far side ignores a request with an older number.
+            let bye = packet(&d.actions(&mut c, Op::Hangup, b"").unwrap(), b"BYE ");
+            assert!(number(&bye) > last);
+            other.actions(&mut far, Op::Receive, &bye).unwrap();
+            assert_eq!(other.state, "ended");
+            assert!(!d.refresh_due(now() + 1e6));
+        }
+    }
+    #[test]
+    fn a_refresh_that_got_lost_is_repeated() {
+        pace::set(500.);
+        let [(mut c, mut d), _] = talking("uac");
+        let end = now() + 1800.;
+        for (after, next) in [(900., 450.), (450., 225.)] {
+            nap(after);
+            let t = now();
+            assert!(d.refresh_due(t));
+            d.actions(&mut c, Op::Refresh, b"").unwrap();
+            assert!(!d.refresh_due(t + next - 50.) && d.refresh_due(t + next + 50.));
+        }
+        // The call has outlived its time. So nobody is counting.
+        assert!(!d.refresh_due(end + 50.));
+    }
+    #[test]
+    fn the_far_side_may_take_over_the_refresh() {
+        for (line, ours) in [
+            ("Session-Expires: 600\r\n", false),
+            ("Session-Expires: 600;refresher=uas\r\n", true),
+            ("", true),
+        ] {
+            let [(mut c, mut d), (mut far, mut other)] = talking("uac");
+            let update = other.actions(&mut far, Op::Hangup, b"").unwrap();
+            let update = String::from_utf8(packet(&update, b"BYE ")).unwrap();
+            let update = update
+                .replace("BYE", "UPDATE")
+                .replace("Content-Length", &format!("{line}Content-Length"));
+            let answer = d.actions(&mut c, Op::Receive, update.as_bytes()).unwrap();
+            packet(&answer, b"SIP/2.0 200");
+            assert_eq!(d.refresh_due(now() + 590.), ours && !line.is_empty());
+            assert_eq!(d.refresh_due(now() + 1790.), line.is_empty());
         }
     }
     #[test]

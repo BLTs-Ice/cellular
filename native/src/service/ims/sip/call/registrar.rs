@@ -71,11 +71,14 @@ fn serve(
         .unwrap();
     let (control, owner) = Channel::pair().unwrap();
     let peer = thread::spawn(move || {
-        registrar(&mut Registrar {
+        let mut peer = Registrar {
             tcp: far,
             buffer: Vec::new(),
             owner,
-        })
+        };
+        registrar(&mut peer);
+        // Only the connection is closed. The service is still there.
+        peer.owner
     });
     pace::set(PACE);
     let mut c = client("2001:db8::40");
