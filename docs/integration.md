@@ -177,8 +177,8 @@ began, in seconds since 1970.
   connected. Volume, mute and the choice of the speaker are those of the sound
   server (PipeWire or PulseAudio).
 - The service blocks suspend from the first sign of a call until it is over.
-  It does not light the screen. On Omarchy A, `omarchy-powerctl wake` does.
-  After an event has woken the phone, it stays awake for ten seconds.
+  It does not light the screen. On Omarchy A, `omarchy-powerctl wake` does,
+  and the phone stays awake for ten seconds after an event has woken it.
 - If nobody is connected to the service, nothing rings, and there is no list
   of missed calls. Keep the app's listener running in the background.
 - If the service crashes, the modem goes on with its own calls. The next
