@@ -75,9 +75,13 @@ impl Start {
                 .clamp(PAUSE.0, PAUSE.1),
         }
     }
-    fn save(&self, run: &Path) -> Result<()> {
+    /// Another instance of the service keeps to the pause, too. That is worth
+    /// a try, but no reason to leave the modem as it is.
+    fn save(&self, run: &Path) {
         let v = json!({"next":self.next,"pause":self.pause,"tries":self.tries});
-        write_json(&run.join("modem-start.json"), &v, 0o600)
+        if write_json(&run.join("modem-start.json"), &v, 0o600).is_err() {
+            eprintln!("cellular: the time of the modem start was not written");
+        }
     }
     pub(super) fn running(&self) -> bool {
         self.helper.is_some()
@@ -259,7 +263,7 @@ impl Service {
         if again {
             s.tries = s.tries.saturating_add(1);
         }
-        s.save(&self.run)?;
+        s.save(&self.run);
         let mode = if again { "--restart" } else { "--prepare" };
         match self.host.helper(mode, 420) {
             Ok(child) => {
@@ -275,27 +279,27 @@ impl Service {
                 self.busy(self.start.busy())
             }
             Err(_) => {
-                let pause = self.pause_start()?;
+                let pause = self.pause_start();
                 self.message("error", notice!("prepare_error_retry", pause));
                 Ok(())
             }
         }
     }
     /// The next start waits from now on. Returns for how many seconds.
-    fn pause_start(&mut self) -> Result<u32> {
+    fn pause_start(&mut self) -> u32 {
         let s = &mut self.start;
         let pause = s.pause;
         s.next = boot_time() + pause;
         s.pause = (pause * 2.).min(PAUSE.1);
-        s.save(&self.run)?;
-        Ok(pause as u32)
+        s.save(&self.run);
+        pause as u32
     }
     fn started(&mut self, status: ExitStatus) -> Result<()> {
         self.start.helper = None;
         self.start.misses = 0;
         self.start.silent = false;
         self.retry = 0.;
-        let pause = self.pause_start()?;
+        let pause = self.pause_start();
         if status.success() && self.host.present(&self.board, RPC) {
             self.message("error", notice!(""));
         } else if self.start.restarting && self.start.tries >= GIVE_UP {

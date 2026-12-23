@@ -360,8 +360,12 @@ impl Service {
         self.expire_calls();
         self.stay_awake();
         self.bridge();
-        self.start_modem()?;
-        self.retry_data()?;
+        if let Err(e) = self.start_modem() {
+            self.error(&e);
+        }
+        if let Err(e) = self.retry_data() {
+            self.error(&e);
+        }
         if let Err(e) = self.monitor() {
             self.error(&e);
         }

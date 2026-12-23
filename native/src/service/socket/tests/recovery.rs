@@ -365,3 +365,18 @@ fn a_step_that_fails_is_repeated_on_the_same_port() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_silent_modem_is_restarted_while_no_file_can_be_written() -> Result<()> {
+    let mut rig = Rig::new()?;
+    rig.attached()?;
+    let record = rig.s.run.join("modem-start.json");
+    fs::create_dir(&record)?;
+    fs::write(record.join("occupied"), "")?;
+    rig.modem.phone().revive = true;
+    rig.modem.cell().silent = true;
+    rig.until(60., |s| s.state["registered"] == false)?;
+    rig.until(60., |s| s.state["registered"] == true)?;
+    assert_eq!(rig.modem.phone().helpers, ["--restart"]);
+    Ok(())
+}
