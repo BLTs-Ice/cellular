@@ -96,14 +96,14 @@ goes to the session of `tablet`, which must have UID 1000.
   stand for `args`. The code `unexpected` has a text only. A line that is no
   valid request at all is always answered in plain text.
 - Most answers take a fraction of a second. Changing the network type can take
-  half a minute, and each part of a message up to a minute. The command line
-  client gives up after 430 seconds.
+  more than half a minute, and each part of a message up to one minute. The
+  command line client gives up after 430 seconds.
 - If the connection closes without an answer, the outcome is unknown. Never
   repeat `dial` or `sms-send` by yourself then.
 
 The commands below work in the same way as `cellular COMMAND` in a shell.
 There, `cellular --json COMMAND` prints the JSON form, and the exit status is
-zero on success.
+zero on success. `cellular sms-send NUMBER TEXT` takes the plain text.
 
 | Request | Effect and result |
 | --- | --- |
@@ -167,11 +167,11 @@ woken less often. In a shell, `cellular events` prints `events all`.
 | `ending` | It is about to end |
 | `ended` | Over. This is the last event about this call, and the ID may be used again |
 
-`number` is empty if the caller withholds it. `cause` is the network's
-[reason](https://www.etsi.org/deliver/etsi_ts/124000_124099/124008/17.08.00_60/ts_124008v170800p.pdf)
-for the end, if it gave one: 16 is a normal end, 17 is busy. `bearer` appears
-only with calls over IMS and is `volte` or `wificalling`. It can change during
-a call.
+`number` is empty if the caller withholds it. `cause` is the number that the
+modem gives for the end of a call, or null. `bearer` appears only with calls
+over IMS and is `volte` or `wificalling`. It can change during a call. The
+objects in the answer to `calls` also have `since`, the time at which the call
+began, in seconds since 1970.
 
 - The service opens the microphone and the speaker by itself when a call is
   connected. Volume, mute and the choice of the speaker are those of the sound
@@ -185,8 +185,8 @@ a call.
   instance starts within a second or so and reports them again. A call over
   IMS ends. A regular stop or restart of the service ends every connected
   call.
-- There is one call at a time, for practical purposes: no command holds,
-  swaps or joins calls.
+- A second call can ring during the first one. `hang-up` declines it, and the
+  first one goes on. No command holds, swaps or joins calls.
 
 **Emergency calls are not supported.** `dial` refuses the usual emergency
 numbers with the code `emergency_unsupported`. Tell the user to take another

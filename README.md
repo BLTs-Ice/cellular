@@ -10,7 +10,7 @@ Linux kernel changes and an experimental modem service for the Intel XMM7480 on 
 
 Use [**Phone Suite**](https://github.com/BLTs-Ice/phone-suite) for the Omarchy A interface. It bundles [Phone](https://github.com/BLTs-Ice/phone), [Contacts](https://github.com/BLTs-Ice/contacts), [Messages](https://github.com/BLTs-Ice/messages) and the [Mobile Data](https://github.com/BLTs-Ice/mobile-data) panel. The Phone agent connects calls and SMS to the modem service. The panel reads signal strength and controls the available network features.
 
-The suite and Cellular ship separately. You can build and test this provider without installing the suite.
+The suite and Cellular ship separately. You can build and test this provider without installing the suite. The service runs without any app, and [your own](docs/integration.md#writing-a-phone-app) can use the same interface as Phone.
 
 ## Installing the service
 
@@ -41,6 +41,7 @@ XR userspace support is pending.
 | [Userspace build](#build-and-test-without-a-phone) | One checkout, native build and offline tests |
 | [Arch Linux ARM package](#arch-linux-arm-package) | Build and inspect a disabled service for aarch64 |
 | [Integration guide](docs/integration.md) | Local device inputs, capabilities, diagnostics and commands |
+| [Writing a phone app](docs/integration.md#writing-a-phone-app) | The complete interface for calls, messages, events and status |
 | [Validation record](docs/validation.md) | Hardware evidence, field results and open tests |
 | [Clean installations](docs/d211-resources.md) | Resource use with and without the XMM7480 driver, before provisioning |
 | [LTE field test](docs/d211-live.md) | Signed boot, network registration, data transfer, service memory and CPU |
