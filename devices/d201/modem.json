@@ -8,8 +8,6 @@
     "3g",
     "4g"
   ],
-  "voice_pcm": false,
-  "ims": false,
   "pri": "overrides_D201_D211",
   "validation": "untested"
 }

@@ -698,8 +698,11 @@ only for matching Intel hardware. A different modem needs its own service,
 driver and endpoints. Keep the status and control contracts documented in
 [Phone's modem guide](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md).
 Add the appropriate device and provider records in [Mobile Data](https://github.com/BLTs-Ice/mobile-data).
-Limit the network choices and IMS flags to the features shared by the board
-and the running service. Report a new board as unverified until tested.
+Limit the network choices to the features shared by the board and the running
+service. Calls need no entry there: they have sound, and VoLTE and Wi-Fi
+Calling are available, where the device tree has the modem's sound link,
+`/sound/baseband`. The kernel calls its PCM `Baseband`.
+Report a new board as unverified until tested.
 
 Run offline fixtures before connecting hardware. On the phone, verify the
 ROM port and the unrelated Wi-Fi endpoint first. Test signed boot, packet

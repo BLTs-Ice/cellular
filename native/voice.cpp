@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <ctime>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -32,6 +33,30 @@ int64_t now() {
     return int64_t(t.tv_sec) * 1000 + t.tv_nsec / 1000000;
 }
 
+// The kernel calls the modem's link "Baseband". It belongs to the phone's sound
+// card, and the name of the card and the place of the link differ by phone.
+std::string modemLink() {
+    snd_pcm_info_t *info;
+    snd_pcm_info_alloca(&info);
+    std::string found;
+    for (int card = -1; found.empty() && snd_card_next(&card) >= 0 && card >= 0;) {
+        const auto name = "hw:" + std::to_string(card);
+        snd_ctl_t *control;
+        if (snd_ctl_open(&control, name.c_str(), SND_CTL_NONBLOCK) < 0)
+            continue;
+        for (int device = -1; found.empty() && snd_ctl_pcm_next_device(control, &device) >= 0 &&
+                              device >= 0;) {
+            snd_pcm_info_set_device(info, device);
+            snd_pcm_info_set_stream(info, SND_PCM_STREAM_CAPTURE);
+            if (snd_ctl_pcm_info(control, info) >= 0 &&
+                std::string_view(snd_pcm_info_get_id(info)).starts_with("Baseband"))
+                found = name + "," + std::to_string(device);
+        }
+        snd_ctl_close(control);
+    }
+    return found;
+}
+
 struct Pcm {
     snd_pcm_t *pcm = nullptr;
     snd_pcm_sframes_t capacity = 0;
@@ -42,7 +67,9 @@ struct Pcm {
         }
     }
     bool open(snd_pcm_stream_t direction) {
-        int rc = snd_pcm_open(&pcm, "hw:Plus,4", direction, SND_PCM_NONBLOCK);
+        const auto link = modemLink();
+        int rc = link.empty() ? -ENODEV
+                              : snd_pcm_open(&pcm, link.c_str(), direction, SND_PCM_NONBLOCK);
         if (rc >= 0)
             rc = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                                     2, nominal, 0, 80000);

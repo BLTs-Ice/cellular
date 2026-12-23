@@ -17,7 +17,7 @@ mod sys;
 mod telephony;
 
 use anyhow::{bail, ensure, Context, Result};
-use cellular::board::{Board, PCM};
+use cellular::board::Board;
 use std::{env, path::Path, process::ExitCode};
 
 fn run() -> Result<u8> {
@@ -57,9 +57,8 @@ fn run() -> Result<u8> {
         "" | "--check" => {
             let library = service::ims::check_library(pkg);
             let supported = library.is_ok()
-                && board.detect().is_some_and(|b| b.ims && b.voice_pcm)
-                && Path::new("/proc/net/xfrm_stat").is_file()
-                && Path::new(PCM).is_dir();
+                && board.detect().is_some_and(|b| b.voice)
+                && Path::new("/proc/net/xfrm_stat").is_file();
             if mode == "--check" {
                 library?;
                 println!("Provider verified. IMS available: {supported}");

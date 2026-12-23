@@ -253,10 +253,10 @@ impl Service {
         self.state["call"] = current.map_or_else(|| json!("idle"), |v| v["state"].clone());
         self.state["call_id"] = current.map_or(Value::Null, |v| v["id"].clone());
     }
-    /// Only a board whose modem has a PCM link makes calls.
+    /// Only where the kernel knows the modem's sound link.
     fn bridge(&mut self) {
         let task = voice::Task::of(&self.state, self.ims.rings())
-            .filter(|_| self.board.detect().is_some_and(|b| b.voice_pcm));
+            .filter(|_| self.board.detect().is_some_and(|b| b.voice));
         self.voice.run(task);
     }
     fn save_prefs(&self) -> Result<()> {

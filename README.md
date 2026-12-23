@@ -21,9 +21,8 @@ Both run without Python on the device. The service keeps persistent state in
 control socket in `/run/cellular`. See the [integration guide](docs/integration.md)
 for provisioning and upgrades from the pre-release package.
 
-On a provisioned phone with IMS support, so far the iPhone 8 Plus, a new
-profile allows up to 4G and enables VoLTE and Wi-Fi Calling preferences.
-Mobile data starts off.
+On a provisioned iPhone 8 or 8 Plus, a new profile allows up to 4G
+and enables VoLTE and Wi-Fi Calling preferences. Mobile data starts off.
 This provider needs a working mobile data connection for VoLTE. It can
 register over suitable Wi-Fi independently. The carrier must support
 the service on the active SIM. Run `cellular ims status` to check the
@@ -55,8 +54,8 @@ for each test. The 3G voice results below predate the Rust port.
 | Board | Model | Hardware profile | Evidence |
 | --- | --- | --- | --- |
 | [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data, 3G voice, modem-level SMS and outgoing VoLTE. A local build also switched an active call to Wi-Fi and back. |
-| [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
-| [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE | Unverified, IMS disabled |
+| [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G, LTE, baseband PCM and IMS | Unverified |
+| [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE. No calls until the kernel supports its sound | Unverified |
 
 The D211 prototype used a different kernel transport. It carried mobile data on 2G, 3G and LTE, sent and received SMS, and handled circuit-switched calls. Incoming and outgoing VoLTE and Wi-Fi calls carried AMR-WB audio in both directions. The dialer provides mute, speaker routing and speaker echo cancellation.
 

@@ -16,16 +16,14 @@ pub const RPC: &str = "/dev/wwan0xmmrpc0";
 pub struct Profile {
     pub compatible: String,
     pub networks: Vec<String>,
-    pub ims: bool,
-    pub voice_pcm: bool,
+    /// The kernel knows the modem's sound link. Without it no call has sound.
+    pub voice: bool,
     pub pri: String,
 }
 
 impl Profile {
-    fn load(path: &Path, name: &str, pci: &Path) -> Option<Self> {
+    fn load(path: &Path, name: &str, pci: &Path, voice: bool) -> Option<Self> {
         let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        let ims = v["ims"].as_bool()?;
-        let voice_pcm = v["voice_pcm"].as_bool()?;
         let pri = v["pri"].as_str()?;
         let networks = v["networks"].as_array()?;
         if v["compatible"] != name
@@ -34,7 +32,6 @@ impl Profile {
             || v["device"] != "0x7480"
             || v["vendor"] != fs::read_to_string(pci.join("vendor")).ok()?.trim()
             || v["device"] != fs::read_to_string(pci.join("device")).ok()?.trim()
-            || (ims && !voice_pcm)
             || !(1..=3).contains(&networks.len())
             || networks[..] != ["2g", "3g", "4g"][..networks.len()]
             || !pri
@@ -50,14 +47,13 @@ impl Profile {
                 .iter()
                 .map(|n| n.as_str().unwrap().to_owned())
                 .collect(),
-            ims,
-            voice_pcm,
+            voice,
             pri: pri.to_owned(),
         })
     }
 
     pub fn capabilities(&self, available: bool) -> Value {
-        let voice = available && self.ims && self.voice_pcm;
+        let voice = available && self.voice;
         json!({"networks": self.networks, "volte": voice && self.networks.iter().any(|n| n == "4g"),
                "wifi_calling": voice, "sim_pin":true, "sim_contacts":true})
     }
@@ -96,7 +92,8 @@ impl Board {
             }
             let file = self.package.join("devices").join(board).join("modem.json");
             if file.is_file() {
-                return Profile::load(&file, name, &self.path(PCI));
+                let voice = self.path(PCM).is_dir();
+                return Profile::load(&file, name, &self.path(PCI), voice);
             }
         }
         None
@@ -310,9 +307,19 @@ mod tests {
                 b.path("/proc/device-tree/compatible"),
                 format!("apple,{name}\0apple,t8015\0"),
             )?;
-            let p = b.detect().unwrap();
-            assert_eq!(p.ims, name == "d211");
-            assert_eq!(p.capabilities(true)["volte"], name == "d211");
+            // Every board makes calls once its device tree has the sound link.
+            for link in [false, true] {
+                if link {
+                    fs::create_dir_all(b.path(PCM))?;
+                }
+                let p = b.detect().unwrap();
+                assert_eq!(p.compatible, format!("apple,{name}"));
+                for call in ["volte", "wifi_calling"] {
+                    assert_eq!(p.capabilities(true)[call], link);
+                    assert_eq!(p.capabilities(false)[call], false);
+                }
+            }
+            fs::remove_dir_all(b.path("/proc/device-tree/sound"))?;
         }
         let run = b.path(crate::RUN);
         let _sock = UnixListener::bind(run.join("control.sock"))?;
