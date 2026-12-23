@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    events::{Reply, Topic},
+    *,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
     io::Read,
@@ -38,6 +41,8 @@ pub(super) fn listen(path: &Path, gid: u32) -> Result<UnixListener> {
 }
 
 type Words = Zeroizing<Vec<String>>;
+/// In front of a request, it asks for the answer in that form.
+const JSON: &str = "json";
 
 /// It has connected, and the rest of its line is on the way.
 pub(super) struct Client {
@@ -93,10 +98,14 @@ fn parse(line: &[u8]) -> Result<Words> {
             .map(str::to_string)
             .collect::<Vec<_>>(),
     );
-    ensure!(!words.is_empty(), "empty line");
-    let sms = words[0].eq_ignore_ascii_case("sms-send");
+    // The text of a message is the only word whose case matters.
+    let command = usize::from(words.first().is_some_and(|w| w.eq_ignore_ascii_case(JSON)));
+    let sms = words
+        .get(command)
+        .context("empty line")?
+        .eq_ignore_ascii_case("sms-send");
     for (i, w) in words.iter_mut().enumerate() {
-        if i < 2 || !sms {
+        if i < command + 2 || !sms {
             w.make_ascii_lowercase();
         }
     }
@@ -145,6 +154,9 @@ impl Service {
             self.radio.sim.status.lock.check()?;
             bail!(notice!("sim_not_ready"));
         }
+        if let Some(reply) = self.inbox_command(w)? {
+            return Ok(reply);
+        }
         if let Some(reply) = self.ims_command(w)? {
             return Ok(reply);
         }
@@ -159,19 +171,6 @@ impl Service {
                 let bytes = STANDARD.decode(payload).context(notice!("bad_text"))?;
                 let text = std::str::from_utf8(&bytes).context(notice!("bad_text"))?;
                 self.queue_message(number, text)?;
-            }
-            ["sms-ack", name] => {
-                let stem = name.strip_suffix(".json").context(notice!("bad_record"))?;
-                ensure!(
-                    (1..=24).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_digit()),
-                    notice!("bad_record")
-                );
-                let spool = self.storage.join("incoming-sms");
-                if let Ok(metadata) = spool.symlink_metadata() {
-                    ensure!(metadata.is_dir(), notice!("bad_record"));
-                }
-                unlink(spool.join(name))?;
-                return Ok(name.to_string());
             }
             ["sim"] => return telephony::sim(self),
             ["calls"] => {
@@ -233,55 +232,35 @@ impl Service {
             }
         }
     }
-    fn serve(&mut self, mut stream: UnixStream, words: &Words) -> Result<()> {
+    fn serve(&mut self, stream: UnixStream, words: &Words) -> Result<()> {
         stream.set_nonblocking(false)?;
-        let sim_only = words.as_slice() == ["sim", "events"];
-        if sim_only || words.as_slice() == ["events"] {
-            ensure!(self.subscribers.len() < 64, "subscriber limit");
-            stream.set_nonblocking(true)?;
-            stream.write_all(b"ok\n")?;
-            if sim_only {
-                let status = self.radio.sim.status;
-                let initial = json!({"event":"sim","kind":"snapshot",
-                    "state":status.lock.label(),"enabled":status.enabled});
-                writeln!(stream, "{initial}")?;
-            } else {
-                for c in self.calls.values() {
-                    let mut v = json!({"event":"call","id":c["id"],"direction":c["direction"],"state":c["state"],
-                    "number":c["number"],"cause":c["cause"]});
-                    if self.state["ims_call"]
-                        .as_str()
-                        .is_some_and(|s| !s.is_empty())
-                        && self.state["call_id"] == c["id"]
-                    {
-                        v["bearer"] = self.state["ims_call"].clone();
-                    }
-                    writeln!(stream, "{v}")?;
-                }
-            }
-            self.subscribers.push(Subscriber { stream, sim_only });
-            return Ok(());
+        let mut words: Vec<_> = words.iter().map(String::as_str).collect();
+        let json = words[0] == JSON;
+        if json {
+            words.remove(0);
         }
-        let result = self.command(&words.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut reply = Reply { stream, json };
+        if let Some(topic) = Topic::of(&words) {
+            return self.subscribe(reply, topic);
+        }
+        let mut result = self.command(&words);
+        if json && result.is_ok() && words == ["status"] {
+            // As text, it only ever said that the service is there.
+            result = Ok(self.state.to_string());
+        }
         if let Some(m) = self.outbox.back_mut().filter(|m| m.client.is_none()) {
             // The reply follows when the message is sent.
-            m.client = Some(stream);
+            m.client = Some(reply);
             return Ok(());
         }
-        let reply = match result {
-            Ok(answer) if answer.is_empty() => "ok\n".to_owned(),
-            Ok(answer) => format!("ok {answer}\n"),
-            Err(e) => {
-                self.error(&e);
-                if self.port.is_some() && !self.host.present(&self.board, RPC) {
-                    self.detach();
-                }
-                format!("error: {}\n", describe(&e))
+        if let Err(e) = &result {
+            self.error(e);
+            if self.port.is_some() && !self.host.present(&self.board, RPC) {
+                self.detach();
             }
-        };
+        }
         self.busy(self.start.busy())?;
-        stream.write_all(reply.as_bytes())?;
-        Ok(())
+        Ok(reply.send(&result)?)
     }
 
     fn radio_events(&mut self, ready: &[i32]) -> Result<()> {
@@ -401,6 +380,7 @@ mod tests {
     mod clients;
     mod contacts;
     mod crash;
+    mod events;
     mod ims;
     mod messages;
     mod modem;

@@ -67,6 +67,191 @@ The modem verifies its firmware. A boot failure is a reason to check the
 board, kernel and local provisioning. Do not substitute another device's
 files. Use a separate recovery path until the full service has been tested.
 
+## Writing a phone app
+
+The service needs no app. It starts the modem, keeps mobile data, VoLTE and
+Wi-Fi Calling connected, carries the sound of calls, wakes the phone and keeps
+it awake during a call, and stores received messages. An app adds what a
+person needs on top of that: it rings, shows the caller, answers, keeps a
+history and tells what is wrong. This section is the whole contract.
+[Phone's modem guide](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md)
+describes the part of it that Phone uses.
+
+### Connecting
+
+Connect to the Unix stream socket `/run/cellular/control.sock`. Root and
+members of the primary group of the account `tablet` may do so. The app runs
+as an ordinary user and needs no other privilege. The sound of a call always
+goes to the session of `tablet`, which must have UID 1000.
+
+- One connection carries one request: a line of UTF-8 text that ends with LF,
+  at most 65536 bytes long. Send it within two seconds.
+- The answer is one line: `ok`, `ok RESULT` or `error: TEXT`. The text is
+  English and meant for people.
+- Put the word `json` in front of a request to get the answer as a JSON
+  object: `{"ok":true,"result":...}` or
+  `{"ok":false,"code":"no_call","args":[],"message":"There is no call to answer or end"}`.
+  Decide and translate by `code`. The [catalogue](../native/messages.json)
+  lists every code as `error.CODE` with its placeholders `%1`, `%2`, which
+  stand for `args`. The code `unexpected` has a text only. A line that is no
+  valid request at all is always answered in plain text.
+- Most answers take a fraction of a second. Changing the network type can take
+  half a minute, and each part of a message up to a minute. The command line
+  client gives up after 430 seconds.
+- If the connection closes without an answer, the outcome is unknown. Never
+  repeat `dial` or `sms-send` by yourself then.
+
+The commands below work in the same way as `cellular COMMAND` in a shell.
+There, `cellular --json COMMAND` prints the JSON form, and the exit status is
+zero on success.
+
+| Request | Effect and result |
+| --- | --- |
+| `dial NUMBER` | Call. Returns `call=ID`, as JSON `{"call":ID}` |
+| `answer [ID]` | Answer the call that rings |
+| `hang-up [ID]` | End or decline a call. Without an ID, the most urgent one: ringing before connected |
+| `dtmf DIGITS` | Send 1 to 32 tones into the connected call: `0-9`, `*`, `#`, `A-D` |
+| `calls` | The current calls as a JSON list |
+| `sms-send NUMBER BASE64` | Send a text, encoded as Base64 of its UTF-8 form. The answer comes when the network has taken every part: `reference=1,2`, as JSON `{"reference":[1,2]}` |
+| `sms-list` | The names of the stored messages, oldest first |
+| `sms-read RECORD` | One stored message, see [below](#messages) |
+| `sms-ack RECORD` | Delete it |
+| `events all` | Subscribe, see [below](#events) |
+| `status` | As text only `ok`. As JSON the whole [status](#status) |
+| `data on`, `data off` | Mobile data. `ok` means that the wish is saved. The connection may still be on its way, and the service keeps trying |
+| `max 2g`, `max 3g`, `max 4g` | The fastest network type to use |
+| `ims volte on`, `ims wifi on`, or `off` | Calls over LTE and over Wi-Fi |
+| `modem restart` | See [below](#when-the-modem-stops-answering) |
+
+The commands for the [SIM PIN](#sim-pin-and-tray-events) and the
+[SIM phonebook](#sim-phonebook) have sections of their own.
+
+### Events
+
+Send `events all` and keep the connection open. After the `ok` line come JSON
+objects, one per line: first everything there is, up to a line that says
+`ready`, and then each change as it happens. No polling is needed.
+
+```text
+{"event":"status","status":{"modem_state":"ready","registered":true,"bars":3,...}}
+{"event":"sim","kind":"snapshot","state":"ready","enabled":false}
+{"event":"call","id":3,"direction":"incoming","state":"incoming","number":"+12025550100","cause":null}
+{"event":"sms","record":"1735689600000000000.json"}
+{"event":"ready"}
+{"event":"call","id":3,"direction":"incoming","state":"active","number":"+12025550100","cause":null}
+{"event":"status","status":{"call":"active","call_id":3,...}}
+```
+
+- Do not send anything else on this connection, and do not close your side of
+  it for writing. Either one ends the subscription.
+- Read all the time. The service never waits for a client. It drops one whose
+  buffer is full.
+- Ignore events, fields and values that you do not know. More may follow.
+- When the connection ends, connect again after a second or two. The lines up
+  to `ready` are the truth then: a call that is not among them is over.
+
+There are two older forms. `events` sends the calls there are, and after that
+events of the kinds `call`, `sms` and `sim`. `sim events` sends only those
+about the SIM. An app that needs no signal strength can use `events` to be
+woken less often. In a shell, `cellular events` prints `events all`.
+
+### Calls
+
+| `state` | Meaning |
+| --- | --- |
+| `incoming` | It rings. Play a tone, light the screen and offer to answer |
+| `connecting` | It was answered and is not connected yet |
+| `dialing`, `alerting` | Outgoing: on its way, and ringing at the other end |
+| `active` | Connected. The service carries the sound |
+| `held` | On hold at the network's side |
+| `ending` | It is about to end |
+| `ended` | Over. This is the last event about this call, and the ID may be used again |
+
+`number` is empty if the caller withholds it. `cause` is the network's
+[reason](https://www.etsi.org/deliver/etsi_ts/124000_124099/124008/17.08.00_60/ts_124008v170800p.pdf)
+for the end, if it gave one: 16 is a normal end, 17 is busy. `bearer` appears
+only with calls over IMS and is `volte` or `wificalling`. It can change during
+a call.
+
+- The service opens the microphone and the speaker by itself when a call is
+  connected. Volume, mute and the choice of the speaker are those of the sound
+  server (PipeWire or PulseAudio).
+- The service blocks suspend from the first sign of a call until it is over.
+  It does not light the screen. On Omarchy A, `omarchy-powerctl wake` does.
+  After an event has woken the phone, it stays awake for ten seconds.
+- If nobody is connected to the service, nothing rings, and there is no list
+  of missed calls. Keep the app's listener running in the background.
+- If the service crashes, the modem goes on with its own calls. The next
+  instance starts within a second or so and reports them again. A call over
+  IMS ends. A regular stop or restart of the service ends every connected
+  call.
+- There is one call at a time, for practical purposes: no command holds,
+  swaps or joins calls.
+
+**Emergency calls are not supported.** `dial` refuses the usual emergency
+numbers with the code `emergency_unsupported`. Tell the user to take another
+phone.
+
+### Messages
+
+Every received message, or part of a long one, is a record until an app
+acknowledges it. The records survive a restart of the phone. The event names
+the record, and `sms-read` returns it.
+
+```json
+{"kind":"sms","time":1735689600.5,"sms":{"sender":"+12025550100","text":"Hello","time":"2025-01-01T00:00:00+00:00","alphabet":"gsm7","part":null},"fields":{}}
+```
+
+- `sms.time` is the time stamp of the network, `time` the phone's own clock.
+- `part` is null, or for a long message `[REFERENCE, COUNT, INDEX]`, with the
+  index beginning at 1. Join the parts of one sender and reference. They can
+  come in any order.
+- An `alphabet` of `8bit` means that `text` holds bytes in hexadecimal, for
+  example of a notification about a picture message.
+- A delivery report has `report` in place of `sms`. A record with neither
+  could not be decoded. `fields` keeps what the modem delivered.
+- Save the message first, then send `sms-ack`. After a crash in between, the
+  same record comes again. Its name is unique.
+- Only one program may acknowledge. Others can read along.
+
+The files are in `/var/lib/cellular/incoming-sms`, readable for the same group
+as the socket. Messages use the mobile network. Wi-Fi Calling does not carry
+them.
+
+### Status
+
+The file `/run/cellular/status.json` has the same content as the `status`
+events. Everybody can read it, so there is no number and no name in it. It is
+replaced as a whole on each change, and it is missing while the service does
+not run.
+
+| Field | Meaning |
+| --- | --- |
+| `modem_state` | See [the table below](#when-the-modem-stops-answering). `modem` is true while the port is in use |
+| `sim_lock` | `ready`, `pin`, `puk`, `blocked`, `absent`, `initializing`, `other` or `unknown` |
+| `registered` | Connected to a mobile network. Calls and messages work |
+| `rat` | The current network: `2G`, `3G`, `4G` or empty |
+| `signal`, `bars` | Signal strength in percent, and as 0 to 4 bars |
+| `data_wanted`, `data` | Mobile data is turned on, and it is connected |
+| `reachable` | The last test of the connection: true, false or null for not tested |
+| `max`, `max_active` | The network type chosen, and the one that the modem uses |
+| `ims` | Registered for calls over `volte` or `wificalling`, or empty |
+| `ims_volte`, `ims_wifi` | What the user has chosen |
+| `ims_blocked` | The network refused these. The service asks again after six hours, or when the choice is turned off and on |
+| `call`, `call_id` | State and ID of the most urgent call, or `idle` and null |
+| `busy` | What the service is doing right now, as a text. `busy_code` and `busy_arg` belong to it |
+| `error`, `radio_error` | What went wrong last, in general and with the network type, with `_code` and `_arg` in the same way. Empty when it is solved |
+| `capabilities` | What this phone can do. Hide the rest |
+
+`cellular sim` prints the network code and, if the card has it, the name of
+the operator as `operator` and `spn`.
+
+### What is missing
+
+Besides emergency calls, there are no commands for holding and joining calls,
+service codes that expect an answer (USSD), picture messages (MMS), a flight
+mode and the name of the network in use. VoLTE needs mobile data turned on.
+
 ## SIM PIN and tray events
 
 The interactive owner supports the following PIN1 operations on an Intel
@@ -111,8 +296,7 @@ capability. States are `unknown`, `absent`, `initializing`, `pin`, `puk`,
 `blocked`, `other` and `ready`. Follow `cellular sim events` to get one
 initial snapshot followed by newline-delimited events until disconnect.
 This uses a dedicated `sim events` subscription that excludes calls,
-messages, card identifiers and attempt counters. Both this subscription
-and the existing `events` stream emit
+messages, card identifiers and attempt counters. Every event stream emits
 `event=sim` and `kind=state` after a confirmed change. Hardware notices
 may produce `edge-in`, `edge-out`, `debounce`, `inserted` or `removed`.
 A modem status indication produces `refresh`. Read the confirmed state
@@ -338,7 +522,8 @@ does not confirm registration or guarantee that a call will stay on LTE.
 
 Once the unit is running, `cellular status` reads a JSON snapshot. The Mobile
 Data panel uses the control commands below. Commands that change preferences
-take effect on the phone.
+take effect on the phone. For the complete interface, see
+[Writing a phone app](#writing-a-phone-app).
 
 | Command | Effect |
 | --- | --- |
@@ -348,6 +533,10 @@ take effect on the phone.
 | `cellular ims status` | Check the active registration and renewal count where IMS is supported |
 | `cellular ims volte on` or `off` | Change the LTE voice preference |
 | `cellular ims wifi on` or `off` | Change the Wi-Fi Calling preference |
+
+If the modem does not answer a change of the network type, the service
+repeats it after 30 seconds and then less often, up to every ten minutes. It
+does not do so during a call or after a refusal.
 
 The service blocks suspend while a call is ringing, connecting or active,
 and for up to two minutes while it starts the modem. While it runs, it also
@@ -389,8 +578,10 @@ the firmware again, as after a cold boot. It never resets the PCI bus.
 The snapshot lives at `/run/cellular/status.json`. The control socket
 at `/run/cellular/control.sock` is mode 0660 for root and the desktop
 account's primary group. Membership grants access to chargeable operations.
-Keep that group private. The user agent imports incoming messages from
-`/var/lib/cellular/incoming-sms`. Keep the spool, call records, logs
+Keep that group private. Received messages wait in
+`/var/lib/cellular/incoming-sms` until an app takes them over. Records of the
+current calls and sessions are in `/run/cellular`, readable for root only.
+Keep the spool, call records, logs
 and all subscriber information out of reports and public test fixtures.
 
 When mobile data is enabled, connectivity checks may resolve `example.com`

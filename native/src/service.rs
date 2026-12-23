@@ -33,9 +33,11 @@ use std::{
 mod calls;
 mod contacts;
 mod data;
+mod events;
 mod health;
 mod host;
 pub(crate) mod ims;
+mod inbox;
 mod outbox;
 mod power;
 mod radio;
@@ -89,10 +91,6 @@ struct RadioState {
     dtmf: VecDeque<u16>,
     sms: VecDeque<(u8, [u8; 4])>,
 }
-struct Subscriber {
-    stream: UnixStream,
-    sim_only: bool,
-}
 
 pub struct Service {
     board: Board,
@@ -113,7 +111,9 @@ pub struct Service {
     attention: Option<power::Attention>,
     voice: voice::Voice,
     clients: Vec<socket::Client>,
-    subscribers: Vec<Subscriber>,
+    subscribers: Vec<events::Subscriber>,
+    /// The status that the last event has told them.
+    told: Value,
     /// Where clients connect. It lives as long as the event loop.
     server: Option<RawFd>,
     sms_ref: u8,
@@ -181,6 +181,7 @@ impl Service {
             voice: voice::Voice::default(),
             clients: Vec::new(),
             subscribers: Vec::new(),
+            told: Value::Null,
             server: None,
             sms_ref: 0,
             outbox: VecDeque::new(),
@@ -215,6 +216,7 @@ impl Service {
                 }
             }
         }
+        self.emit_status();
         Ok(())
     }
     fn message(&mut self, key: &str, msg: Notice) {
@@ -229,17 +231,6 @@ impl Service {
     fn busy(&mut self, code: &'static str) -> Result<()> {
         self.message("busy", notice!(code));
         self.publish()
-    }
-    fn emit(&mut self, v: &Value) {
-        let line = format!("{v}\n");
-        self.subscribers.retain_mut(|c| {
-            (c.sim_only && v["event"] != "sim") || c.stream.write_all(line.as_bytes()).is_ok()
-        });
-        if v["event"] == "call" {
-            // Whatever the service is waiting for right now, the phone must
-            // not go back to sleep in the meantime.
-            self.stay_awake();
-        }
     }
     fn stay_awake(&mut self) {
         self.power

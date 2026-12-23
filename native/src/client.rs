@@ -41,6 +41,14 @@ Usage:
   cellular dial NUMBER
   cellular dtmf DIGITS
   cellular sms-send NUMBER TEXT
+  cellular sms-list
+  cellular sms-read RECORD
+  cellular sms-ack RECORD
+  cellular events
+
+Events prints what there is and then every change, one JSON object per line,
+until it is interrupted. A received message is kept until sms-ack removes it.
+Put --json first for replies in that form, with a code for each error.
 
 For contacts, write requires a free slot. Enter name and number on separate
 lines. For replace or remove, supply the original pair first. To erase one
@@ -100,20 +108,26 @@ fn response(reader: &mut impl BufRead) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn sim_events(mut stream: UnixStream, output: &mut impl Write) -> Result<()> {
+/// Print events as they come. `only` is the one kind that may come.
+fn follow(
+    mut stream: UnixStream,
+    request: &str,
+    only: Option<&str>,
+    output: &mut impl Write,
+) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    stream.write_all(b"sim events\n")?;
+    stream.write_all(request.as_bytes())?;
     let mut input = BufReader::new(stream);
-    ensure!(
-        response(&mut input)? == "ok",
-        "SIM event stream unavailable"
-    );
+    ensure!(response(&mut input)? == "ok", "event stream unavailable");
     input.get_ref().set_read_timeout(None)?;
     loop {
         let line = response(&mut input)?;
-        let v: serde_json::Value = serde_json::from_str(&line).context("invalid SIM event")?;
-        ensure!(v["event"] == "sim", "unexpected event");
+        let v: serde_json::Value = serde_json::from_str(&line).context("invalid event")?;
+        ensure!(
+            only.is_none_or(|kind| v["event"] == kind),
+            "unexpected event"
+        );
         writeln!(output, "{line}")?;
         output.flush()?;
     }
@@ -139,13 +153,20 @@ fn run(args: &[String], run: &Path) -> Result<u8> {
         println!("{v:#}");
         return Ok(0);
     }
-    if args[0].eq_ignore_ascii_case("events") {
-        bail!("events is a subscription on the service socket");
+    let connect =
+        || UnixStream::connect(run.join("control.sock")).context("cellular service unavailable");
+    if args == ["events"] {
+        follow(
+            connect()?,
+            "events all\n",
+            None,
+            &mut std::io::stdout().lock(),
+        )?;
+        return Ok(0);
     }
     if args == ["sim", "events"] {
-        let socket = UnixStream::connect(run.join("control.sock"))
-            .context("cellular service unavailable")?;
-        sim_events(socket, &mut std::io::stdout().lock())?;
+        let output = &mut std::io::stdout().lock();
+        follow(connect()?, "sim events\n", Some("sim"), output)?;
         return Ok(0);
     }
     if args.len() >= 2 && args[0] == "sim" && args[1] == "pin" {
@@ -154,12 +175,22 @@ fn run(args: &[String], run: &Path) -> Result<u8> {
     if args.len() >= 2 && args[0] == "sim" && args[1] == "contacts" {
         return contact_client::run(&args[2..], run);
     }
+    let json = matches!(args[0].as_str(), "--json" | "json");
+    let args = &args[usize::from(json)..];
+    ensure!(!args.is_empty(), "usage: cellular --json COMMAND");
+    let already =
+        matches!(args[0].as_str(), "status" | "doctor" | "events") || args == ["sim", "events"];
+    ensure!(!json || !already, "this command prints JSON without --json");
     let line = encode(args)?;
-    let socket =
-        UnixStream::connect(run.join("control.sock")).context("cellular service unavailable")?;
-    let text = exchange(socket, &line)?;
+    let line = if json { format!("json {line}") } else { line };
+    let text = exchange(connect()?, &line)?;
     println!("{text}");
-    Ok(u8::from(!(text == "ok" || text.starts_with("ok "))))
+    let ok = if json {
+        serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["ok"] == true)
+    } else {
+        text == "ok" || text.starts_with("ok ")
+    };
+    Ok(u8::from(!ok))
 }
 
 fn main() -> ExitCode {
@@ -197,12 +228,49 @@ mod tests {
         a.write_all(b"{\"event\":\"call\",\"number\":\"synthetic\"}\n")?;
         a.shutdown(std::net::Shutdown::Write)?;
         let mut out = Vec::new();
-        assert!(sim_events(b.try_clone()?, &mut out).is_err());
+        assert!(follow(b.try_clone()?, "sim events\n", Some("sim"), &mut out).is_err());
         b.shutdown(std::net::Shutdown::Write)?;
         let mut cmd = String::new();
         a.read_to_string(&mut cmd)?;
         assert_eq!(cmd, "sim events\n");
         assert_eq!(out, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn json_replies_decide_the_exit_status() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let sock = UnixListener::bind(tmp.path().join("control.sock"))?;
+        let peer = std::thread::spawn(move || {
+            for (request, reply) in [
+                ("json answer\n", "{\"ok\":true,\"result\":{\"call\":3}}\n"),
+                (
+                    "json sms-send 555 SGkgeW91\n",
+                    "{\"ok\":false,\"code\":\"sms_failed\"}\n",
+                ),
+                ("json hang-up\n", "error: Invalid command line\n"),
+            ] {
+                let (s, _) = sock.accept().unwrap();
+                let mut s = BufReader::new(s);
+                let mut line = String::new();
+                s.read_line(&mut line).unwrap();
+                assert_eq!(line, request);
+                s.get_mut().write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let command = |args: &[&str]| run(&strings(args), tmp.path());
+        assert_eq!(command(&["--json", "answer"])?, 0);
+        assert_eq!(command(&["--json", "sms-send", "555", "Hi", "you"])?, 1);
+        assert_eq!(command(&["--json", "hang-up"])?, 1);
+        for args in [
+            &["--json"][..],
+            &["--json", "status"],
+            &["--json", "sim", "events"],
+            &["--json", "sim", "pin"],
+        ] {
+            assert!(command(args).is_err());
+        }
+        peer.join().unwrap();
         Ok(())
     }
 

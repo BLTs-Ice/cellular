@@ -8,7 +8,7 @@ const PATIENCE: f64 = 60.;
 pub(super) struct Outgoing {
     message: Message,
     /// Gets the reply in the end, if it is still there by then.
-    pub(super) client: Option<UnixStream>,
+    pub(super) client: Option<events::Reply>,
     /// The part that the modem is working on, and until when to wait.
     waiting: Option<(u16, f64)>,
     failed: Option<anyhow::Error>,
@@ -80,15 +80,11 @@ impl Service {
 
     fn finish(&mut self, result: Result<String>) {
         let client = self.outbox.pop_front().and_then(|m| m.client);
-        let line = match &result {
-            Ok(text) => format!("ok {text}\n"),
-            Err(e) => {
-                self.error(e);
-                format!("error: {}\n", describe(e))
-            }
-        };
+        if let Err(e) = &result {
+            self.error(e);
+        }
         if let Some(mut client) = client {
-            let _ = client.write_all(line.as_bytes());
+            let _ = client.send(&result);
         }
     }
 }

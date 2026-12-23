@@ -18,7 +18,7 @@ pub(super) struct Kept {
     over: BTreeSet<u8>,
 }
 
-fn event(call: &Value) -> Value {
+pub(super) fn event(call: &Value) -> Value {
     json!({"event":"call","id":call["id"],"direction":call["direction"],
         "state":call["state"],"number":call["number"],"cause":call["cause"]})
 }
