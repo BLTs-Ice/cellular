@@ -220,6 +220,8 @@ began, in seconds since 1970.
 - The service opens the microphone and the speaker by itself when a call is
   connected. Volume, mute and the choice of the speaker are those of the sound
   server (PipeWire or PulseAudio).
+- If the sound server restarts during a call, the service opens both again. A
+  call whose sound cannot be opened goes on without it.
 - The service blocks suspend from the first sign of a call until it is over.
   It does not light the screen. On Omarchy A, `omarchy-powerctl wake` does,
   and the phone stays awake for ten seconds after an event has woken it.

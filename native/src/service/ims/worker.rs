@@ -148,7 +148,6 @@ pub(super) fn problem(s: &str) -> bool {
             | "ims-route"
             | "ims-media-socket"
             | "ims-media-user"
-            | "ims-worker"
             | "ims-connection"
             | "sip-client"
             | "sip-invalid"

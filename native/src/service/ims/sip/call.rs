@@ -557,7 +557,10 @@ impl Live<'_> {
                     continue;
                 }
             }
-            self.call.media.check()?;
+            if self.call.media.check()? {
+                let leg = self.call.leg.take().context("ims-state")?;
+                self.audio(leg)?;
+            }
             self.stay_registered()?;
             if self.call.dialog.refresh_due(now()) {
                 self.perform(Op::Refresh, b"")?;

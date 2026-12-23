@@ -1,6 +1,7 @@
 //! The user audio worker receives one pre-connected RTP socket, no SIM
 //! channel, home directory, direct network access or modem device.
 use super::*;
+use crate::service::voice::ATTEMPTS;
 use std::{collections::BTreeMap, net::UdpSocket, os::unix::process::ExitStatusExt};
 
 /// AMR mode sets a peer's SDP restricts each payload type to (RFC 4867, section 8.1).
@@ -198,6 +199,8 @@ fn counts(data: &[u8]) -> Option<[u32; 5]> {
 #[derive(Default)]
 pub(super) struct Media {
     worker: Option<(Child, Channel)>,
+    failures: u8,
+    again: Option<f64>,
     pub stats: [u32; 5],
     pub code: i32,
 }
@@ -256,17 +259,23 @@ impl Media {
             }
         }
     }
-    pub fn check(&mut self) -> Result<()> {
+    /// The helper ends when it loses the sound devices. That costs the sound,
+    /// not the call, as with the calls over 2G and 3G. True once it is time to
+    /// start it again: a sound server that restarts needs a moment.
+    pub fn check(&mut self) -> Result<bool> {
         self.collect();
         if let Some((p, _)) = &mut self.worker {
             if let Some(st) = p.try_wait()? {
                 self.code = st.code().unwrap_or_else(|| -st.signal().unwrap_or(1));
-                bail!("ims-worker");
+                self.worker = None;
+                self.failures += 1;
+                self.again = (self.failures < ATTEMPTS).then(|| now() + 1.);
             }
         }
-        Ok(())
+        Ok(self.again.take_if(|t| now() >= *t).is_some())
     }
     pub fn stop(&mut self) {
+        self.again = None;
         if let Some((p, pipe)) = &mut self.worker {
             let _ = pipe.send(b"Q");
             let end = now() + 0.65;
@@ -310,6 +319,34 @@ mod tests {
         assert_eq!(UNIT.last(), Some(&"--handoff"));
         assert_eq!(counts(b"1 2 3 4 5"), Some([1, 2, 3, 4, 5]));
         assert!(counts(b"1 2 3 4 5 6").is_none());
+    }
+    #[test]
+    fn lost_sound_is_opened_again_but_not_forever() {
+        pace::set(100.);
+        let mut media = Media::default();
+        let fail = |media: &mut Media| {
+            let (pipe, other) = Channel::pair().unwrap();
+            let child = ipc::child_process("/usr/bin/false")
+                .stdin(other.input())
+                .spawn();
+            media.worker = Some((child.unwrap(), pipe));
+            while media.active() {
+                assert!(!media.check().unwrap());
+            }
+            assert_eq!(media.code, 1);
+        };
+        for again in [true, true, false] {
+            fail(&mut media);
+            nap(1.1);
+            assert_eq!(media.check().unwrap(), again);
+            assert!(!media.check().unwrap());
+        }
+        // The call has ended in the meantime.
+        let mut media = Media::default();
+        fail(&mut media);
+        media.stop();
+        nap(1.1);
+        assert!(!media.check().unwrap());
     }
     #[test]
     fn reject_bad_media_destinations() {

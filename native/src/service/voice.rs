@@ -34,7 +34,7 @@ const UNIT: &[&str] = &[
 const SECONDS: u32 = 6 * 3600;
 // A worker that ends early has given up on the sound devices. Starting it
 // over on every tick would only repeat that.
-const ATTEMPTS: u8 = 3;
+pub(super) const ATTEMPTS: u8 = 3;
 
 pub(super) struct Voice {
     helper: &'static [&'static str],

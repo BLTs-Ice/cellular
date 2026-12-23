@@ -207,7 +207,12 @@ impl Service {
                 self.ims.stats = None;
             }
             Some("progress") => {
-                self.ims.media = progress(&v)?;
+                let media = progress(&v)?;
+                let code = &media["exit"];
+                if *code != 0 && *code != self.ims.media["exit"] {
+                    eprintln!("cellular: a call lost its sound, code {code}");
+                }
+                self.ims.media = media;
                 if v["result"] == "media"
                     && self.state["call"] == "active"
                     && self.ims.transfer["media"].is_null()
