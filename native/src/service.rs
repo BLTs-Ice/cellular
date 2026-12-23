@@ -238,6 +238,10 @@ impl Service {
         let busy = self.state["call"] != "idle" || self.start.awake() || self.changing_over();
         self.power.hold(busy);
     }
+    fn may_wake(&mut self, on: bool) {
+        let link = self.run.join("wakeup");
+        self.power.wake(&link, &self.board.wake_file(), on);
+    }
     /// The modem's messages up to now need nothing more from the phone.
     fn settled(&self) {
         if let Some(attention) = &self.attention {
@@ -288,7 +292,7 @@ impl Service {
     fn detach(&mut self) {
         self.resume_reports();
         // Nobody would handle the event the modem wakes the phone for.
-        self.power.wake(&self.board.wake_file(), false);
+        self.may_wake(false);
         // A reloaded driver has the next port ready within a moment. One
         // that never worked gets more time.
         self.retry = now() + if self.radio.complete { 0.3 } else { 3. };
@@ -327,7 +331,10 @@ impl Service {
             if self.data.generation != generation {
                 self.data = Session::new(generation, self.data.book.clone())?;
             }
-            self.attention = power::Attention::new(port.file.as_raw_fd());
+            self.attention = power::Attention::new();
+            if let Some(attention) = &self.attention {
+                attention.watch(port.file.as_raw_fd());
+            }
             self.port = Some(port);
             self.radio = RadioState {
                 opened: now(),
@@ -385,7 +392,7 @@ impl Service {
         self.state["data"] = json!(id.is_some());
         self.message("error", notice!(""));
         // Calls, messages and data must reach a sleeping phone.
-        self.power.wake(&self.board.wake_file(), true);
+        self.may_wake(true);
         if self.data.closing() {
             if let Some(n) = packet::cid(&self.data.book["pending"]["cid"]) {
                 self.data.seen.insert(n);

@@ -1,6 +1,12 @@
 //! Stay awake for the length of a call, or while the modem is being brought
 //! up, and let the modem wake the phone for the next call. Both end with
 //! the service.
+//!
+//! While the modem may wake the phone, everything it receives also stops a
+//! sleep that is about to begin. Going to sleep causes such traffic: Wi-Fi
+//! goes off, and programs look for the internet over the mobile network. So
+//! packaging/sleep gives the permission only once everything is ready for
+//! the sleep. Until then an `Attention` watches for messages about calls.
 use super::*;
 use std::{
     os::{
@@ -60,31 +66,34 @@ fn confirm(child: &mut Child) {
     }
 }
 
-/// Keeps the system awake from the moment a message of the modem arrives
-/// until it is dealt with, that is until the lock is held if it announces a
-/// call. A suspend that has already begun is given up.
-pub(super) struct Attention(OwnedFd);
+/// Keeps the system awake from the moment a message arrives until it is dealt
+/// with, that is until the lock is held if it announces a call. A suspend
+/// that has already begun is given up.
+pub(in crate::service) struct Attention(OwnedFd);
 impl Attention {
-    pub(super) fn new(port: RawFd) -> Option<Self> {
+    pub(in crate::service) fn new() -> Option<Self> {
+        // SAFETY: the new descriptor is owned here at once.
+        unsafe {
+            let raw = libc::epoll_create1(libc::EPOLL_CLOEXEC);
+            (raw >= 0).then(|| Self(OwnedFd::from_raw_fd(raw)))
+        }
+    }
+    /// Messages arrive here as well. Asking twice does no harm, and the
+    /// kernel drops the entry when the descriptor is closed.
+    pub(in crate::service) fn watch(&self, fd: RawFd) {
         let mut event = libc::epoll_event {
             events: (libc::EPOLLIN | libc::EPOLLWAKEUP) as u32,
             u64: 0,
         };
-        // SAFETY: the new descriptor is owned here at once, and the event is
-        // only read during the call. The kernel drops the entry when the
-        // port is closed.
-        unsafe {
-            let raw = libc::epoll_create1(libc::EPOLL_CLOEXEC);
-            let epoll = (raw >= 0).then(|| OwnedFd::from_raw_fd(raw))?;
-            let added = libc::epoll_ctl(raw, libc::EPOLL_CTL_ADD, port, &mut event);
-            (added == 0).then_some(Self(epoll))
-        }
+        // SAFETY: the event is only read during the call.
+        unsafe { libc::epoll_ctl(self.0.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) };
     }
     /// What has arrived so far is dealt with. Never waits.
-    pub(super) fn done(&self) {
-        let mut event = libc::epoll_event { events: 0, u64: 0 };
-        // SAFETY: event has room for the one entry that is asked for.
-        unsafe { libc::epoll_wait(self.0.as_raw_fd(), &mut event, 1, 0) };
+    pub(in crate::service) fn done(&self) {
+        const ROOM: usize = 8;
+        let mut events = [libc::epoll_event { events: 0, u64: 0 }; ROOM];
+        // SAFETY: there is room for as many entries as are asked for.
+        unsafe { libc::epoll_wait(self.0.as_raw_fd(), events.as_mut_ptr(), ROOM as i32, 0) };
     }
 }
 
@@ -118,18 +127,29 @@ impl Power {
         self.held.is_some()
     }
 
-    /// Allow or forbid the modem to end s2idle. A kernel without the wake
-    /// support has no such file or refuses the write. Both are harmless.
-    pub(super) fn wake(&mut self, file: &Path, on: bool) {
+    /// Let the modem end s2idle, or not. The link tells packaging/sleep which
+    /// file gives the permission. A kernel without the wake support has no
+    /// such file, which is harmless.
+    pub(super) fn wake(&mut self, link: &Path, file: &Path, on: bool) {
         if on == self.armed.is_some() {
             return;
         }
         if on {
-            if fs::write(file, "enabled\n").is_ok() {
-                self.armed = Some(file.to_path_buf());
+            // One that a crashed service has left behind may be out of date.
+            let _ = fs::remove_file(link);
+            if fs::write(file, "disabled\n").is_ok()
+                && std::os::unix::fs::symlink(file, link).is_ok()
+            {
+                self.armed = Some(link.to_path_buf());
             }
-        } else if let Some(file) = self.armed.take() {
-            let _ = fs::write(file, "disabled\n");
+        } else {
+            self.disarm();
+        }
+    }
+    fn disarm(&mut self) {
+        if let Some(link) = self.armed.take() {
+            let _ = fs::write(&link, "disabled\n");
+            let _ = fs::remove_file(link);
         }
     }
 }
@@ -151,9 +171,7 @@ impl Drop for Power {
         if let Some(child) = self.held.take() {
             stop(child);
         }
-        if let Some(file) = self.armed.take() {
-            let _ = fs::write(file, "disabled\n");
-        }
+        self.disarm();
     }
 }
 
@@ -162,25 +180,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wake_follows_the_service_and_is_withdrawn_on_drop() -> Result<()> {
+    fn the_modem_may_wake_a_sleeping_phone_while_the_service_runs() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let file = tmp.path().join("wakeup");
-        fs::write(&file, "disabled\n")?;
+        let (file, link) = (tmp.path().join("wakeup"), tmp.path().join("link"));
+        let hook = |when: &str| -> Result<String> {
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/sleep");
+            let done = std::process::Command::new("/bin/sh")
+                .args([script, when, "suspend"])
+                .env("CELLULAR_WAKE", &link)
+                .status()?;
+            assert!(done.success());
+            Ok(fs::read_to_string(&file)?)
+        };
+        fs::write(&file, "enabled\n")?;
         let mut power = Power::default();
-        power.wake(&file, false);
+        power.wake(&link, &file, false);
+        // Without the service nobody could handle the call.
+        assert_eq!(hook("post")?, "enabled\n");
+        power.wake(&link, &file, true);
+        // Awake: what the modem receives is no reason not to fall asleep.
         assert_eq!(fs::read_to_string(&file)?, "disabled\n");
-        power.wake(&file, true);
-        power.wake(&file, true);
+        assert_eq!(hook("pre")?, "enabled\n");
+        power.wake(&link, &file, true);
         assert_eq!(fs::read_to_string(&file)?, "enabled\n");
-        power.wake(&file, false);
+        assert_eq!(hook("post")?, "disabled\n");
+        hook("pre")?;
+        power.wake(&link, &file, false);
         assert_eq!(fs::read_to_string(&file)?, "disabled\n");
-        power.wake(&file, true);
+        assert_eq!(hook("pre")?, "disabled\n");
+        // A link that was left behind is replaced.
+        std::os::unix::fs::symlink(tmp.path().join("old"), &link)?;
+        power.wake(&link, &file, true);
+        assert_eq!(hook("pre")?, "enabled\n");
         drop(power);
-        assert_eq!(fs::read_to_string(&file)?, "disabled\n");
+        assert_eq!(hook("pre")?, "disabled\n");
         // A missing file never latches the armed state.
         let mut power = Power::default();
-        power.wake(&tmp.path().join("missing/wakeup"), true);
-        assert!(power.armed.is_none());
+        power.wake(&link, &tmp.path().join("missing/wakeup"), true);
+        assert!(power.armed.is_none() && !link.is_symlink());
         Ok(())
     }
 
@@ -220,7 +257,9 @@ mod tests {
     #[test]
     fn attention_never_waits_and_leaves_the_message_alone() -> Result<()> {
         let (mut modem, port) = UnixStream::pair()?;
-        let attention = Attention::new(port.as_raw_fd()).unwrap();
+        let attention = Attention::new().unwrap();
+        attention.watch(port.as_raw_fd());
+        attention.watch(port.as_raw_fd());
         attention.done();
         modem.write_all(b"ring")?;
         let started = now();

@@ -4,6 +4,7 @@
 //! does not end the registration (TS 33.203, 7.1), and calls still come in
 //! over a reverse connection. The next request opens it again.
 use super::*;
+use crate::service::power::Attention;
 use socket2::{Domain, Socket, TcpKeepalive, Type};
 use std::{
     io::{self, Read},
@@ -161,6 +162,8 @@ pub(super) struct Flow {
     pub source: Option<Source>,
     pub closures: u32,
     local: Ipv6Addr,
+    /// A call may come in while the phone gets ready to sleep.
+    attention: Option<Attention>,
 }
 impl Flow {
     pub fn new(c: &mut Client) -> Result<Self> {
@@ -203,6 +206,7 @@ impl Flow {
             source: None,
             closures: 0,
             local: c.local,
+            attention: Attention::new(),
         })
     }
     pub fn tcp(&self) -> bool {
@@ -231,6 +235,7 @@ impl Flow {
             source: None,
             closures: 0,
             local: Ipv6Addr::LOCALHOST,
+            attention: Attention::new(),
         })
     }
     pub fn listen(&mut self, c: &Client) -> Result<()> {
@@ -319,6 +324,12 @@ impl Flow {
                 fds.push(l.as_raw_fd());
             }
             fds.extend([self.send_udp.as_raw_fd(), self.recv_udp.as_raw_fd()]);
+            if let Some(attention) = &self.attention {
+                for &fd in fds.iter().filter(|&&fd| wake != Some(fd)) {
+                    attention.watch(fd);
+                }
+                attention.done();
+            }
             let Some(fd) = poll(&fds, (end - now()).max(0.))?.first().copied() else {
                 return Ok(None);
             };

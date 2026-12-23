@@ -600,6 +600,13 @@ stays registered, but calls reach the phone only while it is awake. The
 service takes the screen for dark when `bl_power` of every device in
 `/sys/class/backlight` is other than zero.
 
+Everything the modem receives ends the sleep. Falling asleep causes traffic of
+its own: Wi-Fi goes off, and programs turn to the mobile network. The modem
+may therefore wake the phone only from the moment everything is ready for the
+sleep, when systemd runs `system-sleep/cellular`. Another way to suspend the
+phone has to run that file as well, or calls do not wake it. Messages about
+calls and texts stop a sleep at any time.
+
 The network registers the phone for a limited time, `lifetime` seconds in
 `cellular ims status`. The service renews that after half of the time, at the
 latest after 30 minutes, also during a call. It cannot do so while the phone

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run by systemd right before the phone sleeps, and after it. From here on
+# the modem may stop or end the sleep. Allowed any earlier, every packet that
+# arrives while the phone gets ready for the sleep would call it off.
+# The service keeps the link while it can handle what the modem has to say.
+wake=${CELLULAR_WAKE:-/run/cellular/wakeup}
+[ -e "$wake" ] || exit 0
+case $1 in
+pre) echo enabled >"$wake" ;;
+post) echo disabled >"$wake" ;;
+esac

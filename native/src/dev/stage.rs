@@ -83,6 +83,7 @@ pub fn run(top: &Path, dest: &Path) -> Result<()> {
         "usr/bin",
         "usr/lib/systemd",
         "usr/lib/systemd/system",
+        "usr/lib/systemd/system-sleep",
         "usr/share",
         "usr/share/licenses",
         "usr/share/licenses/cellular",
@@ -125,6 +126,11 @@ pub fn run(top: &Path, dest: &Path) -> Result<()> {
         &top.join("packaging/cellular.service"),
         &dest.join("usr/lib/systemd/system/cellular.service"),
         0o644,
+    )?;
+    copy(
+        &top.join("packaging/sleep"),
+        &dest.join("usr/lib/systemd/system-sleep/cellular"),
+        0o755,
     )?;
     let mut staged = Vec::new();
     files(&lib, &mut staged)?;
