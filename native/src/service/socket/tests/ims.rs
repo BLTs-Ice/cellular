@@ -147,7 +147,7 @@ fn a_lost_answer_about_volte_is_not_the_end_of_it() -> Result<()> {
 
 #[test]
 fn a_registration_that_has_proven_itself_is_replaced_at_once() -> Result<()> {
-    let (mut rig, worker) = volte_at(24.)?;
+    let (mut rig, worker) = volte()?;
     rig.modem.phone().dark = true;
     for _ in 0..2 {
         rig.run(65.)?;
