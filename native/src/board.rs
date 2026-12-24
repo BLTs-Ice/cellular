@@ -1,4 +1,4 @@
-//! Keep the board/PCI match, port ownership checks and hardware diagnostics
+//! Kee"networks": profile.map_or(&[][..], |p| &p.networks) the board/PCI match, port ownership checks and hardware diagnostics
 //! together. A device with the same WWAN node names is not sufficient.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -6,50 +6,123 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-pub const PCI: &str = "/sys/bus/pci/devices/0000:01:00.0";
+const DEVICES: &str = "/sys/bus/pci/devices";
 pub const PCM: &str = "/proc/device-tree/sound/baseband";
 pub const ROM: &str = "/dev/wwan0xmmboot0";
 pub const RPC: &str = "/dev/wwan0xmmrpc0";
+const FIRMWARE: &str = "/usr/lib/firmware/apple";
+const INTEL: u16 = 0x8086;
 
+/// How the modem takes its first firmware image. The others follow through
+/// the boot port in both cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Boot {
+    /// Through the boot port, which is there from the start.
+    Port,
+}
+
+/// What the service has to know about the modem of one board. The files are
+/// in devices/, and docs/integration.md explains their fields.
 #[derive(Debug, Clone)]
 pub struct Profile {
     pub compatible: String,
+    pub boot: Boot,
+    /// The name of Apple's firmware for this modem, and of its folder.
+    firmware: String,
+    /// What the modem's boot loader may ask for.
+    pub files: Vec<String>,
     pub networks: Vec<String>,
     /// The kernel knows the modem's sound link. Without it no call has sound.
     pub voice: bool,
     pub pri: String,
+    address: String,
+    vendor: u16,
+    device: u16,
+}
+
+fn number(text: &str) -> Option<u16> {
+    u16::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok()
+}
+
+/// A PCI function as sysfs writes it, such as 0000:01:00.0.
+fn is_address(text: &str) -> bool {
+    text.len() == 12
+        && text.bytes().zip(*b"0000:00:00.0").all(|(c, like)| {
+            if like == b'0' {
+                c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+            } else {
+                c == like
+            }
+        })
+}
+
+fn is_file(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(stem, kind)| {
+        !stem.is_empty()
+            && stem.len() <= 32
+            && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && matches!(kind, "elf" | "nvm" | "der" | "bin")
+    })
 }
 
 impl Profile {
-    fn load(path: &Path, name: &str, pci: &Path, voice: bool) -> Option<Self> {
+    /// `name` is the board in the device tree that the file has to be for.
+    pub fn load(path: &Path, name: &str, voice: bool) -> Option<Self> {
         let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        let pri = v["pri"].as_str()?;
-        let networks = v["networks"].as_array()?;
-        if v["compatible"] != name
-            || v["provider"] != "xmm7480"
-            || v["vendor"] != "0x8086"
-            || v["device"] != "0x7480"
-            || v["vendor"] != fs::read_to_string(pci.join("vendor")).ok()?.trim()
-            || v["device"] != fs::read_to_string(pci.join("device")).ok()?.trim()
-            || !(1..=3).contains(&networks.len())
-            || networks[..] != ["2g", "3g", "4g"][..networks.len()]
-            || !pri
+        let text = |key: &str| v[key].as_str().map(str::to_owned);
+        let list = |key: &str| -> Option<Vec<String>> {
+            let list = v[key].as_array()?;
+            list.iter().map(|n| Some(n.as_str()?.to_owned())).collect()
+        };
+        let profile = Self {
+            compatible: text("compatible")?,
+            boot: match v["boot"].as_str()? {
+                "port" => Boot::Port,
+                _ => return None,
+            },
+            firmware: text("firmware")?,
+            files: list("files")?,
+            networks: list("networks")?,
+            voice,
+            pri: text("pri")?,
+            address: text("address")?,
+            vendor: number(v["vendor"].as_str()?)?,
+            device: number(v["device"].as_str()?)?,
+        };
+        let p = &profile;
+        (p.compatible == name
+            && v["provider"] == format!("xmm{:04x}", p.device)
+            && p.vendor == INTEL
+            && is_address(&p.address)
+            && p.firmware
+                .strip_prefix("ice")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            && !p.files.is_empty()
+            && p.files.iter().all(|f| is_file(f))
+            && (1..=3).contains(&p.networks.len())
+            && p.networks[..] == ["2g", "3g", "4g"][..p.networks.len()]
+            && p.pri
                 .strip_prefix("overrides_D")?
                 .split("_D")
-                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return None;
-        }
-        Some(Self {
-            compatible: name.to_owned(),
-            networks: networks
-                .iter()
-                .map(|n| n.as_str().unwrap().to_owned())
-                .collect(),
-            voice,
-            pri: pri.to_owned(),
-        })
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+        .then_some(profile)
+    }
+
+    /// Where an Orchard installation puts the phone's own modem files.
+    pub fn folder(&self) -> PathBuf {
+        Path::new(FIRMWARE).join(&self.firmware)
+    }
+    /// Where it puts Apple's settings for the board's modem.
+    pub fn settings_folder(&self) -> PathBuf {
+        Path::new(FIRMWARE).join(format!("{}-default", self.firmware))
+    }
+
+    /// The first bytes of the modem's PCI configuration space.
+    fn identity(&self) -> [u8; 4] {
+        let ([a, b], [c, d]) = (self.vendor.to_le_bytes(), self.device.to_le_bytes());
+        [a, b, c, d]
     }
 
     pub fn capabilities(&self, available: bool) -> Value {
@@ -62,13 +135,21 @@ impl Profile {
 pub struct Board {
     root: PathBuf,
     pub package: PathBuf,
+    /// The device tree and the installed profiles stay as they are.
+    profile: OnceLock<Option<Profile>>,
 }
 
 impl Board {
     pub fn system(package: PathBuf) -> Self {
+        Self::under("/".into(), package)
+    }
+
+    /// The tests build a phone in a folder of their own.
+    pub fn under(root: PathBuf, package: PathBuf) -> Self {
         Self {
-            root: "/".into(),
+            root,
             package,
+            profile: OnceLock::new(),
         }
     }
 
@@ -76,7 +157,12 @@ impl Board {
         self.root.join(name.trim_start_matches('/'))
     }
 
-    pub fn detect(&self) -> Option<Profile> {
+    /// The profile for this phone, whether or not its modem is there.
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.get_or_init(|| self.look_up()).as_ref()
+    }
+
+    fn look_up(&self) -> Option<Profile> {
         let compatible = fs::read(self.path("/proc/device-tree/compatible")).ok()?;
         for raw in compatible.split(|&b| b == 0) {
             let name = std::str::from_utf8(raw).ok()?;
@@ -92,25 +178,44 @@ impl Board {
             }
             let file = self.package.join("devices").join(board).join("modem.json");
             if file.is_file() {
-                let voice = self.path(PCM).is_dir();
-                return Profile::load(&file, name, &self.path(PCI), voice);
+                return Profile::load(&file, name, self.path(PCM).is_dir());
             }
         }
         None
     }
 
+    /// The modem's folder in sysfs. Any device may be in that place.
+    fn sysfs(&self) -> Option<PathBuf> {
+        Some(self.path(DEVICES).join(&self.profile()?.address))
+    }
+
+    /// The profile, once the modem it describes is in its place.
+    pub fn detect(&self) -> Option<&Profile> {
+        let (profile, sysfs) = (self.profile()?, self.sysfs()?);
+        let id = |name| number(&fs::read_to_string(sysfs.join(name)).ok()?);
+        (id("vendor") == Some(profile.vendor) && id("device") == Some(profile.device))
+            .then_some(profile)
+    }
+
+    /// The modem's folder in sysfs, if the modem is there.
+    pub fn modem(&self) -> Result<PathBuf> {
+        self.detect().context("no supported modem")?;
+        self.sysfs().context("no supported modem")
+    }
+
     /// The modem's wake permission for suspend, where the kernel has one.
-    pub fn wake_file(&self) -> PathBuf {
-        self.path(PCI).join("power/wakeup")
+    pub fn wake_file(&self) -> Option<PathBuf> {
+        Some(self.sysfs()?.join("power/wakeup"))
+    }
+
+    pub fn driven(&self) -> bool {
+        self.sysfs().is_some_and(|dir| dir.join("driver").exists())
     }
 
     pub fn bound(&self) -> bool {
-        self.path(PCI)
-            .join("driver/module")
-            .canonicalize()
-            .ok()
-            .as_ref()
-            == Some(&self.path("/sys/module/iosm"))
+        self.sysfs()
+            .and_then(|dir| dir.join("driver/module").canonicalize().ok())
+            == Some(self.path("/sys/module/iosm"))
     }
 
     /// Take the driver off the modem and put it back. Both run the same code
@@ -118,13 +223,14 @@ impl Board {
     /// update has removed the modules of the running kernel. `before` runs
     /// once it is certain to happen.
     pub fn rebind(&self, before: impl FnOnce()) -> Result<()> {
-        ensure!(self.detect().is_some() && self.bound(), "unexpected driver");
+        let profile = self.detect().filter(|_| self.bound());
+        let profile = profile.context("unexpected driver")?;
         // All ones: the link to the modem is down. Only a restart of the
         // phone brings it back, and touching the device could take the
         // phone down with it.
         let mut id = [0; 4];
-        File::open(self.path(PCI).join("config"))?.read_exact(&mut id)?;
-        ensure!(id == [0x86, 0x80, 0x80, 0x74], "the modem is not reachable");
+        File::open(self.modem()?.join("config"))?.read_exact(&mut id)?;
+        ensure!(id == profile.identity(), "the modem is not reachable");
         before();
         self.driver("unbind")?;
         self.bind()
@@ -133,9 +239,9 @@ impl Board {
         self.driver("bind")
     }
     fn driver(&self, action: &str) -> Result<()> {
-        let device = Path::new(PCI).file_name().context("no address")?;
+        let address = &self.profile().context("no address")?.address;
         let file = self.path("/sys/bus/pci/drivers/iosm").join(action);
-        Ok(fs::write(file, device.as_encoded_bytes())?)
+        Ok(fs::write(file, address)?)
     }
 
     fn port_number(&self, port: &str) -> Option<u64> {
@@ -148,7 +254,7 @@ impl Board {
             .join(name)
             .canonicalize()
             .ok()?;
-        if !node.starts_with(self.path(PCI).canonicalize().ok()?) {
+        if !node.starts_with(self.sysfs()?.canonicalize().ok()?) {
             return None;
         }
         let dev = fs::read_to_string(node.join("dev")).ok()?;
@@ -169,7 +275,7 @@ impl Board {
     pub fn open(&self, port: &str) -> Result<File> {
         ensure!(
             self.detect().is_some() && self.present(port),
-            "unrecognized XMM7480 endpoint"
+            "unrecognized modem port"
         );
         let flags = libc::O_NOFOLLOW | if port == RPC { libc::O_NONBLOCK } else { 0 };
         let f = OpenOptions::new()
@@ -177,10 +283,7 @@ impl Board {
             .write(true)
             .custom_flags(flags)
             .open(self.path(port))?;
-        ensure!(
-            self.matches(port, &f.metadata()?),
-            "XMM7480 endpoint changed"
-        );
+        ensure!(self.matches(port, &f.metadata()?), "modem port changed");
         Ok(f)
     }
 
@@ -206,8 +309,8 @@ impl Board {
                 .all(|w| line.contains(w))
         });
         json!({
-            "board": profile.as_ref().map_or("unsupported-or-undetected", |p| &p.compatible),
-            "networks": profile.map(|p| p.networks).unwrap_or_default(),
+            "board": profile.map_or("unsupported-or-undetected", |p| &p.compatible),
+            "networks": profile.map_or(&[][..], |p| &p.networks),
             "iosm": bound, "port": phase, "duplex_baseband_pcm": duplex,
             "xfrm": self.path("/proc/net/xfrm_stat").is_file(),
             "tun": self.path("/dev/net/tun").metadata().is_ok_and(|m| m.file_type().is_char_device()),
@@ -288,39 +391,77 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
+    use tempfile::TempDir;
 
-    #[test]
-    fn require_matching_endpoint_and_filter_status() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let b = Board {
-            root: tmp.path().to_owned(),
-            package: env!("CARGO_MANIFEST_DIR").into(),
-        };
-        for dir in [PCI, "/proc/device-tree", crate::RUN, "/sys/module/iosm"] {
-            fs::create_dir_all(b.path(dir))?;
-        }
-        let pci = b.path(PCI);
-        fs::write(pci.join("vendor"), "0x8086\n")?;
-        fs::write(pci.join("device"), "0x7480\n")?;
-        for name in ["d201", "d211", "d221"] {
+    /// A phone in a folder, with its modem in the given place.
+    struct Phone {
+        dir: TempDir,
+        package: PathBuf,
+        pci: PathBuf,
+    }
+    impl Phone {
+        fn new(package: &Path, name: &str, address: &str, device: &str) -> Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let phone = Self {
+                pci: dir.path().join("sys/bus/pci/devices").join(address),
+                package: package.into(),
+                dir,
+            };
+            let b = phone.board();
+            for dir in ["/proc/device-tree", crate::RUN, "/sys/module/iosm"] {
+                fs::create_dir_all(b.path(dir))?;
+            }
+            fs::create_dir_all(&phone.pci)?;
+            fs::write(phone.pci.join("vendor"), "0x8086\n")?;
+            fs::write(phone.pci.join("device"), format!("{device}\n"))?;
             fs::write(
                 b.path("/proc/device-tree/compatible"),
-                format!("apple,{name}\0apple,t8015\0"),
+                format!("apple,{name}\0apple,t0000\0"),
             )?;
+            Ok(phone)
+        }
+        fn a11(name: &str) -> Result<Self> {
+            let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+            Self::new(package, name, "0000:01:00.0", "0x7480")
+        }
+        /// As the service finds it when it starts.
+        fn board(&self) -> Board {
+            Board::under(self.dir.path().into(), self.package.clone())
+        }
+        fn bind(&self) -> Result<()> {
+            fs::create_dir(self.pci.join("driver"))?;
+            let module = self.board().path("/sys/module/iosm");
+            Ok(symlink(module, self.pci.join("driver/module"))?)
+        }
+    }
+
+    #[test]
+    fn every_installed_profile_is_valid() -> Result<()> {
+        for name in ["d201", "d211", "d221"] {
+            let phone = Phone::a11(name)?;
             // Every board makes calls once its device tree has the sound link.
             for link in [false, true] {
                 if link {
-                    fs::create_dir_all(b.path(PCM))?;
+                    fs::create_dir_all(phone.board().path(PCM))?;
                 }
+                let b = phone.board();
                 let p = b.detect().unwrap();
                 assert_eq!(p.compatible, format!("apple,{name}"));
+                assert_eq!(p.boot, Boot::Port);
+                assert_eq!(p.files.len(), 14);
                 for call in ["volte", "wifi_calling"] {
                     assert_eq!(p.capabilities(true)[call], link);
                     assert_eq!(p.capabilities(false)[call], false);
                 }
             }
-            fs::remove_dir_all(b.path("/proc/device-tree/sound"))?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn require_matching_endpoint_and_filter_status() -> Result<()> {
+        let phone = Phone::a11("d211")?;
+        let (b, pci) = (phone.board(), &phone.pci);
         let run = b.path(crate::RUN);
         let _sock = UnixListener::bind(run.join("control.sock"))?;
         fs::write(
@@ -328,32 +469,79 @@ mod tests {
             r#"{"data":true,"modem":"secret","imei":4,"rat":"3G","ims":"other","modem_state":"IMEI"}"#,
         )?;
         assert_eq!(b.report()["service"], json!({"data":true,"rat":"3G"}));
-        fs::create_dir(pci.join("driver"))?;
-        symlink(b.path("/sys/module/iosm"), pci.join("driver/module"))?;
-        assert!(b.bound());
+        assert!(!b.driven());
+        phone.bind()?;
+        assert!(b.driven() && b.bound());
         assert!(!b.present(ROM));
+        // Another device in the modem's place, or none at all.
+        fs::write(pci.join("vendor"), "0x14e4")?;
+        assert!(b.detect().is_none() && b.modem().is_err());
+        assert!(!b.report()["iosm"].as_bool().unwrap());
+        assert!(b.open(RPC).is_err());
+        fs::remove_dir_all(pci)?;
+        assert!(b.detect().is_none() && !b.driven() && !b.bound());
+        // The phone is still known.
+        assert!(b.profile().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_profile_tells_which_modem_and_where() -> Result<()> {
+        let package = tempfile::tempdir()?;
+        let folder = package.path().join("devices/x9");
+        fs::create_dir_all(&folder)?;
+        let good = json!({"provider":"xmm7abc", "compatible":"apple,x9", "vendor":"0x8086",
+            "device":"0x7abc", "address":"0000:0a:00.1", "boot":"port", "firmware":"ice99",
+            "files":["A_1.elf","b.nvm"], "networks":["2g"], "pri":"overrides_D1"});
+        fs::write(folder.join("modem.json"), good.to_string())?;
+        let phone = Phone::new(package.path(), "x9", "0000:0a:00.1", "0x7abc")?;
+        phone.bind()?;
+        let b = phone.board();
+        assert_eq!(b.modem()?, phone.pci);
+        assert_eq!(b.wake_file(), Some(phone.pci.join("power/wakeup")));
+        let settings = b.profile().unwrap().settings_folder();
+        assert_eq!(settings, Path::new("/usr/lib/firmware/apple/ice99-default"));
         // A new binding writes the modem's own address, and nothing at all
         // while the link is down or the device is another one.
         let driver = b.path("/sys/bus/pci/drivers/iosm");
         fs::create_dir_all(&driver)?;
         for (config, allowed) in [
             (&[0xff; 64][..], false),
-            (&[0xe4, 0x14, 0x80, 0x74][..], false),
+            (&[0xe4, 0x14, 0xbc, 0x7a][..], false),
+            (&[0x86, 0x80, 0x80, 0x74][..], false),
             (&[0x86][..], false),
-            (&[0x86, 0x80, 0x80, 0x74, 6, 0][..], true),
+            (&[0x86, 0x80, 0xbc, 0x7a, 6, 0][..], true),
         ] {
             fs::write(driver.join("unbind"), "")?;
             fs::write(driver.join("bind"), "")?;
-            fs::write(pci.join("config"), config)?;
+            fs::write(phone.pci.join("config"), config)?;
             assert_eq!(b.rebind(|| ()).is_ok(), allowed);
-            let expected = if allowed { "0000:01:00.0" } else { "" };
+            let expected = if allowed { "0000:0a:00.1" } else { "" };
             assert_eq!(fs::read_to_string(driver.join("unbind"))?, expected);
             assert_eq!(fs::read_to_string(driver.join("bind"))?, expected);
         }
-        fs::write(pci.join("vendor"), "0x14e4")?;
-        assert!(b.detect().is_none());
-        assert!(!b.report()["iosm"].as_bool().unwrap());
-        assert!(b.open(RPC).is_err());
+        for (key, wrong) in [
+            ("provider", json!("xmm7480")),
+            ("compatible", json!("apple,d211")),
+            ("vendor", json!("0x14e4")),
+            ("device", json!("7abc")),
+            ("address", json!("0a:00.1")),
+            ("address", json!("0000:0a:00.1/../x")),
+            ("address", Value::Null),
+            ("boot", json!("flash")),
+            ("firmware", json!("../ice99")),
+            ("files", json!([])),
+            ("files", json!(["A_1.elf", "../b.nvm"])),
+            ("files", json!(["A_1.elf", 7])),
+            ("files", json!(["A_1.elf.der"])),
+            ("networks", json!(["3g"])),
+            ("pri", json!("overrides_D1/")),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = wrong;
+            fs::write(folder.join("modem.json"), bad.to_string())?;
+            assert!(phone.board().profile().is_none(), "{key}");
+        }
         Ok(())
     }
 }

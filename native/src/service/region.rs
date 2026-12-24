@@ -2,8 +2,6 @@
 //! every filer chunk. The card's report, not a successful write, confirms it.
 use super::*;
 
-/// Where an Orchard installation puts Apple's settings for the board's modem.
-const INSTALLED: &str = "/usr/lib/firmware/apple/ice17-default";
 const REGIONS: &str = "global_setting_B.gri";
 
 /// The owner's copy in the state folder goes before the installed one.
@@ -14,9 +12,11 @@ fn settings_folder(storage: &Path, installed: &Path) -> Option<PathBuf> {
 }
 
 impl Service {
+    fn region_settings(&self) -> Option<PathBuf> {
+        settings_folder(&self.storage, &self.board.profile()?.settings_folder())
+    }
     fn bundle(&mut self, file: &str, signatures: &str) -> Result<u32> {
-        let dir = settings_folder(&self.storage, Path::new(INSTALLED))
-            .context("missing modem settings")?;
+        let dir = self.region_settings().context("missing modem settings")?;
         // Public files. The modem checks their signatures.
         let data = public_file(&dir.join(file), 8 * 1024 * 1024)?;
         let raw = public_file(&dir.join("signatures").join(signatures), 1024 * 1024)?;
@@ -87,7 +87,8 @@ impl Service {
     }
 
     fn load_region(&mut self) -> Result<()> {
-        let name = self.board.detect().context("missing board profile")?.pri;
+        let profile = self.board.detect().context("missing board profile")?;
+        let name = profile.pri.clone();
         let pri = self.bundle(&format!("{name}.der.pri"), &format!("{name}.plist"))?;
         ensure!(matches!(pri, 0 | 7 | 14..=16), "PRI unavailable");
         let gri = self.bundle(REGIONS, "common.plist")?;
@@ -124,7 +125,7 @@ impl Service {
         if self.radio.loaded == Some(false) {
             self.region_tries += 1;
             self.region_at = now() + 1800.;
-            if settings_folder(&self.storage, Path::new(INSTALLED)).is_some() {
+            if self.region_settings().is_some() {
                 self.busy("loading_region")?;
                 let result = self.load_region();
                 self.busy("")?;

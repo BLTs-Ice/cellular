@@ -1,6 +1,7 @@
 //! Network namespaces isolate the private WWAN link, IKE and SIP policy.
 //! Assign addresses through stdin so process listings never expose them.
 use super::*;
+use cellular::PACKAGE;
 use socket2::{Domain, Socket, Type};
 use std::{io, os::unix::fs::MetadataExt, process::Stdio};
 pub(super) const DEV: &str = "ims1";
@@ -51,13 +52,7 @@ pub(in crate::service) fn check_parent() -> Result<()> {
         !data.iter().any(|l| mux(l, 1) || l["ifname"] == DEV),
         "mux-in-use"
     );
-    ensure!(
-        Path::new(cellular::board::PCI)
-            .join("driver/module")
-            .canonicalize()?
-            == Path::new("/sys/module/iosm"),
-        "unexpected-modem"
-    );
+    ensure!(Board::system(PACKAGE.into()).bound(), "unexpected-modem");
     Ok(())
 }
 fn empty(data: &[Value], extra: Option<&str>) -> bool {

@@ -17,28 +17,15 @@ use std::{
 
 const MIB: usize = 1024 * 1024;
 const CHUNK: usize = MIB / 2;
-const IMAGES: &[&str] = &[
-    "SYS_SW.elf",
-    "2GFW.elf",
-    "3GFW.elf",
-    "TDSFW.elf",
-    "LTEFW.elf",
-    "RFFW.elf",
-    "Debug_info.elf",
-    "AudioFW.elf",
-];
-const BINARY: &[&str] = &[
-    "dynamic.nvm",
-    "static.nvm",
-    "prov.der",
-    "bbcfg.bin",
-    "calib.nvm",
-    "bbpac.der",
-];
-type Bundle = BTreeMap<&'static str, Vec<u8>>;
 
-/// Where an Orchard installation puts the phone's own modem files.
-const INSTALLED: &str = "/usr/lib/firmware/apple/ice17";
+/// The files for one start of the modem, checked and complete.
+struct Bundle {
+    psi: Vec<u8>,
+    ebl: Vec<u8>,
+    ticket: Vec<u8>,
+    /// What the boot loader may ask for, the way it expects them.
+    files: BTreeMap<String, Vec<u8>>,
+}
 
 /// The folders of the factory envelopes and of the files from iOS. A set that
 /// the owner put in the state folder goes before the installed one.
@@ -64,40 +51,41 @@ fn envelope(data: &[u8], tag: &str) -> Result<()> {
     Ok(())
 }
 
-fn bundle(folder: &Path, ios: &Path) -> Result<Bundle> {
+/// Read the files for one start. `files` is the profile's list.
+fn bundle(folder: &Path, ios: &Path, files: &[String]) -> Result<Bundle> {
     private_dir(folder)?;
     private_dir(ios)?;
-    let mut inputs = Bundle::new();
     let mut remaining = 160 * MIB;
-    for &name in IMAGES
-        .iter()
-        .chain(BINARY)
-        .chain(&["bbticket.der", "psi_ram.bin", "ebl.bin"])
-    {
-        let tag = match name {
+    let mut read = |path: PathBuf, limit: usize| -> Result<Vec<u8>> {
+        let data = private_file(&path, limit.min(remaining))?;
+        remaining -= data.len();
+        Ok(data)
+    };
+    let mut served = BTreeMap::new();
+    for name in files {
+        let tag = match name.as_str() {
             "calib.nvm" => Some("bbcl"),
             "bbpac.der" => Some("bbpc"),
             _ => None,
         };
         let path = tag.map_or_else(|| ios.join(name), |t| folder.join(t));
-        let limit = match name {
-            "bbticket.der" => 65535,
-            "psi_ram.bin" => MIB,
-            "ebl.bin" => 8 * MIB,
-            _ => 64 * MIB,
-        };
-        let mut data = private_file(&path, limit.min(remaining))?;
-        remaining -= data.len();
+        let mut data = read(path, 64 * MIB)?;
         if let Some(tag) = tag {
             envelope(&data, tag)?;
         }
-        if BINARY.contains(&name) {
+        // Only the firmware images go out as they are.
+        if !name.ends_with(".elf") {
             let n = data.len() as u32;
             data.splice(0..0, 1u32.to_le_bytes().into_iter().chain(n.to_le_bytes()));
         }
-        inputs.insert(name, data);
+        served.insert(name.clone(), data);
     }
-    Ok(inputs)
+    Ok(Bundle {
+        psi: read(ios.join("psi_ram.bin"), MIB)?,
+        ebl: read(ios.join("ebl.bin"), 8 * MIB)?,
+        ticket: read(ios.join("bbticket.der"), 65535)?,
+        files: served,
+    })
 }
 
 struct Channel {
@@ -139,7 +127,11 @@ impl Channel {
 
 type Layout = [usize; 3];
 // The first read has a zero offset. Derive the field order once and pin it.
-fn request<'a>(packet: &'a [u8], layout: &mut Option<Layout>) -> Result<(&'a str, usize, usize)> {
+fn request<'a>(
+    packet: &'a [u8],
+    layout: &mut Option<Layout>,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(&'a str, usize, usize)> {
     ensure!((13..=140).contains(&packet.len()), "invalid image request");
     let fields = [
         word(packet, 0)? as usize,
@@ -166,7 +158,7 @@ fn request<'a>(packet: &'a [u8], layout: &mut Option<Layout>) -> Result<(&'a str
     };
     ensure!(
         len == size
-            && (IMAGES.contains(&name) || BINARY.contains(&name))
+            && files.contains_key(name)
             && (1..=limit).contains(&count)
             && off <= 64 * MIB - count,
         "unexpected firmware read"
@@ -175,12 +167,12 @@ fn request<'a>(packet: &'a [u8], layout: &mut Option<Layout>) -> Result<(&'a str
 }
 
 fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
-    ch.write(&inputs["psi_ram.bin"])?;
+    ch.write(&inputs.psi)?;
     match ch.next()? {
         0x01ce => {
             ch.command(0xee)?;
             ch.read(0x4c)?; // the personalization challenge never leaves memory
-            let ticket = &inputs["bbticket.der"];
+            let ticket = &inputs.ticket;
             let mut d = (ticket.len() as u16).to_le_bytes().to_vec();
             d.extend_from_slice(ticket);
             ch.write(&d)?;
@@ -192,7 +184,7 @@ fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
         0xdd01 => {}
         _ => bail!("unknown loader mode"),
     }
-    let loader = &inputs["ebl.bin"];
+    let loader = &inputs.ebl;
     ch.command(2)?;
     ensure!(ch.next()? == 0xaa00, "loader request rejected");
     ch.write(&(loader.len() as u32).to_le_bytes())?;
@@ -217,10 +209,10 @@ fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
                 started = true;
             }
             3 if started => {
-                let (name, off, count) = request(&data, &mut layout)?;
+                let (name, off, count) = request(&data, &mut layout, &inputs.files)?;
                 ensure!(count <= remaining, "image transfer limit");
                 remaining -= count;
-                let image = &inputs[name];
+                let image = &inputs.files[name];
                 for pos in (off..off + count).step_by(CHUNK) {
                     let end = (pos + CHUNK).min(off + count);
                     if end <= image.len() {
@@ -244,8 +236,9 @@ fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
 }
 
 pub fn boot(board: &Board) -> Result<()> {
-    let (folder, ios) = folders(Path::new(STATE), Path::new(INSTALLED));
-    let inputs = bundle(&folder, &ios)?;
+    let profile = board.detect().context("unknown device")?;
+    let (folder, ios) = folders(Path::new(STATE), &profile.folder());
+    let inputs = bundle(&folder, &ios, &profile.files)?;
     let file = board.open(ROM)?;
     file.try_lock()?;
     send(
@@ -261,6 +254,7 @@ pub fn boot(board: &Board) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cellular::board::Profile;
     fn payload(name: &str, off: u32, n: u32) -> Vec<u8> {
         let mut data = [off, n, name.len() as u32]
             .into_iter()
@@ -271,10 +265,12 @@ mod tests {
     }
     #[test]
     fn bound_firmware_reads() -> Result<()> {
+        let files = ["SYS_SW.elf", "3GFW.elf", "AudioFW.elf", "calib.nvm"];
+        let files = files.map(|name| (name.to_owned(), vec![])).into();
         let mut layout = None;
-        assert!(request(&payload("SYS_SW.elf", 4, 500), &mut layout).is_err());
+        assert!(request(&payload("SYS_SW.elf", 4, 500), &mut layout, &files).is_err());
         assert_eq!(
-            request(&payload("SYS_SW.elf", 0, 31 << 20), &mut layout)?.2,
+            request(&payload("SYS_SW.elf", 0, 31 << 20), &mut layout, &files)?.2,
             31 << 20
         );
         for name in [
@@ -284,9 +280,12 @@ mod tests {
             "calib.nvm",
             "3GFW.elf",
         ] {
-            assert!(request(&payload(name, 0, 31 << 20), &mut layout).is_err());
+            assert!(request(&payload(name, 0, 31 << 20), &mut layout, &files).is_err());
         }
-        assert!(request(&payload("AudioFW.elf", u32::MAX, 3), &mut layout).is_err());
+        // Only what the profile lists, however small the read is.
+        assert!(request(&payload("AudioFW.elf", 0, 3), &mut layout, &files).is_ok());
+        assert!(request(&payload("RFFW.elf", 0, 3), &mut layout, &files).is_err());
+        assert!(request(&payload("AudioFW.elf", u32::MAX, 3), &mut layout, &files).is_err());
         assert!(envelope(b"combfdrdIMG4IM4Pbbpc", "bbcl").is_err());
         Ok(())
     }
@@ -316,6 +315,9 @@ mod tests {
         let mode = |path: &Path, mode| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         };
+        let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("devices/d211/modem.json");
+        let profile = Profile::load(&profile, "apple,d211", true).unwrap();
+        assert_eq!(profile.folder(), Path::new("/usr/lib/firmware/apple/ice17"));
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         mode(dir, 0o700)?;
@@ -327,12 +329,19 @@ mod tests {
             std::fs::write(dir.join(name), data)?;
             mode(&dir.join(name), 0o600)?;
         }
-        let set = bundle(dir, dir)?;
-        assert_eq!(set.len(), NAMES.split_whitespace().count());
-        assert_eq!(&set["calib.nvm"][8..], b"combfdrdIMG4IM4Pbbcl");
+        let set = bundle(dir, dir, &profile.files)?;
+        assert_eq!(set.files.len() + 3, NAMES.split_whitespace().count());
+        assert_eq!(
+            (&*set.psi, &*set.ebl),
+            (&b"psi_ram.bin"[..], &b"ebl.bin"[..])
+        );
+        assert_eq!(set.ticket, b"bbticket.der");
+        assert_eq!(&set.files["calib.nvm"][8..], b"combfdrdIMG4IM4Pbbcl");
+        assert_eq!(set.files["bbcfg.bin"], b"\x01\0\0\0\x09\0\0\0bbcfg.bin");
+        assert_eq!(set.files["SYS_SW.elf"], b"SYS_SW.elf");
         // The phone's own files stay private.
         mode(&dir.join("static.nvm"), 0o644)?;
-        assert!(bundle(dir, dir).is_err());
+        assert!(bundle(dir, dir, &profile.files).is_err());
         Ok(())
     }
     #[test]
@@ -344,11 +353,12 @@ mod tests {
             buffer: vec![],
             deadline: now() + 2.0,
         };
-        let inputs = Bundle::from([
-            ("psi_ram.bin", vec![1]),
-            ("ebl.bin", vec![2, 3]),
-            ("SYS_SW.elf", vec![5, 6]),
-        ]);
+        let inputs = Bundle {
+            psi: vec![1],
+            ebl: vec![2, 3],
+            ticket: vec![4],
+            files: [("SYS_SW.elf".to_owned(), vec![5, 6])].into(),
+        };
         b.write_all(&[1, 0xdd, 0, 0xaa, 0xcc, 0xcc, 0, 0xa5])?;
         for (kind, d) in [
             (1u32, vec![]),

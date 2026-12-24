@@ -68,7 +68,7 @@ Files provisioned by hand go before the installed ones. Under
 | Path | Purpose |
 | --- | --- |
 | `firmware/bbcl` and `firmware/bbpc` | Original sealed factory envelopes |
-| `firmware/ios/` | Signed modem ticket, images, provisioning and configuration files listed by the [loader](../native/src/firmware.rs) |
+| `firmware/ios/` | Signed modem ticket, images, provisioning and configuration files. The [device profile](#adding-another-board) lists them |
 | `default-bundle/` | If available, board-specific signed PRI and global settings with their corresponding property lists |
 
 Keep firmware directories private to root (0700) and private files at 0600.
@@ -700,8 +700,30 @@ Each new call clears the previous transfer result.
 
 ## Adding another board
 
-Use the [device profiles](../devices) and the [board resolver](../native/src/board.rs)
-only for matching Intel hardware. A different modem needs its own service,
+Each board with an Intel modem has a [device profile](../devices),
+`devices/BOARD/modem.json`. `BOARD` is the name in the device tree's
+`compatible`, without `apple,`. The [board resolver](../native/src/board.rs)
+refuses a profile with a missing or malformed field, and it uses the modem
+only if the device at that PCI address has the profile's vendor and device ID.
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | `xmm` and the digits of the PCI device ID |
+| `compatible` | The board in the device tree, such as `apple,d211` |
+| `vendor`, `device` | PCI IDs as sysfs shows them. The vendor is always Intel |
+| `address` | PCI address of the modem, such as `0000:01:00.0` |
+| `boot` | How the modem takes its first image, `psi_ram.bin`. `port`: through `/dev/wwan0xmmboot0`, which is there from the start |
+| `firmware` | Apple's name for the modem, such as `ice17`. An Orchard installation keeps the phone's own files in `/usr/lib/firmware/apple/NAME` and the public settings in `NAME-default` next to it |
+| `files` | What the boot loader may ask for. The service refuses to start the modem if one is missing, and to send any other file. `bbticket.der`, `psi_ram.bin` and `ebl.bin` are always needed and not listed |
+| `networks` | `2g`, `3g` and `4g`, or the first of them |
+| `pri` | Name of the board's signed settings in the public bundle |
+| `validation` | `untested` until someone has tried the board. For readers only |
+
+`calib.nvm` and `bbpac.der` come from the factory envelopes `bbcl` and `bbpc`.
+All other names are file names. Files other than `.elf` go to the modem with a
+header of eight bytes, which the service adds.
+
+A modem from another maker needs its own service,
 driver and endpoints. Keep the status and control contracts documented in
 [Phone's modem guide](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md).
 Add the appropriate device and provider records in [Mobile Data](https://github.com/BLTs-Ice/mobile-data).

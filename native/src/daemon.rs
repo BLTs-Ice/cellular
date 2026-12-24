@@ -17,7 +17,7 @@ mod sys;
 mod telephony;
 
 use anyhow::{bail, ensure, Context, Result};
-use cellular::board::Board;
+use cellular::{board::Board, PACKAGE};
 use std::{env, path::Path, process::ExitCode};
 
 fn run() -> Result<u8> {
@@ -45,7 +45,7 @@ fn run() -> Result<u8> {
     let exe = env::current_exe()?;
     let pkg = exe.parent().context("invalid provider directory")?;
     ensure!(
-        mode == "--check" || (uid == 0 && pkg == Path::new("/usr/lib/cellular")),
+        mode == "--check" || (uid == 0 && pkg == Path::new(PACKAGE)),
         "privileged installed command required"
     );
     integrity::check(pkg, uid)?;

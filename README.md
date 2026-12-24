@@ -130,7 +130,7 @@ The target still needs a compatible kernel, matching userspace libraries and its
 
 ## Architecture
 
-- [Board identification](native/src/board.rs) matches the device-tree compatible string and PCI vendor and device IDs. Each [board profile](devices) declares capabilities and the carrier bundle family.
+- [Board identification](native/src/board.rs) matches the device-tree compatible string and the PCI address, vendor and device ID. Each [board profile](docs/integration.md#adding-another-board) declares these, the first boot step, the firmware files, the capabilities and the carrier bundle family.
 - The [client](native/src/client.rs) and [owner](native/src/daemon.rs) use the existing local control protocol. The owner handles WWAN boot, ARI, registration, packet service, SMS and circuit-switched calls.
 - The [IMS service](native/src/service/ims) manages LTE and Wi-Fi registration, renewal, SIP dialogs and call transfer. It talks to the private strongSwan process over VICI and uses the native SIP and audio engines. Only the owner opens the modem control endpoint.
 - A board with another modem needs a provider for its own endpoints. Reuse the [Phone protocol](https://github.com/BLTs-Ice/phone/blob/main/docs/modems.md) and publish only the features that provider supports.

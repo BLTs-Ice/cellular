@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use cellular::{
-    board::{Board, PCI, ROM, RPC},
+    board::{Board, ROM, RPC},
     RUN, STATE,
 };
 use std::{
@@ -106,8 +106,7 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
         Path::new(RUN).is_dir() && board.detect().is_some(),
         "unknown device"
     );
-    let driver = Path::new(PCI).join("driver");
-    let bound = |seconds| until(now() + seconds, || Ok(driver.exists()));
+    let bound = |seconds| until(now() + seconds, || Ok(board.driven()));
     let port = || {
         until(
             now() + 10.0,
@@ -115,7 +114,7 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
         )
     };
     let mut fresh = false;
-    if !driver.exists() {
+    if !board.driven() {
         run(&["/usr/bin/modprobe", "iosm"], 15)?;
         if bound(2.0).is_err() {
             // Loaded already. A restart did not get past taking it off.

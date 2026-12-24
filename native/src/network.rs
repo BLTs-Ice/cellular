@@ -7,7 +7,7 @@ use crate::{
     sys::*,
 };
 use anyhow::{ensure, Context, Result};
-use cellular::board::PCI;
+use cellular::{board::Board, PACKAGE};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -189,7 +189,7 @@ fn list(args: &[&str]) -> Result<Vec<Value>> {
     Ok(serde_json::from_str(&query(args, 15)?)?)
 }
 pub fn interface() -> Result<String> {
-    let pci = Path::new(PCI).canonicalize()?;
+    let pci = Board::system(PACKAGE.into()).modem()?.canonicalize()?;
     for link in list(&["ip", "-j", "-d", "link", "show", "type", "wwan"])? {
         if link["linkinfo"]["info_data"]["linkid"] != 0 {
             continue;
@@ -199,14 +199,11 @@ pub fn interface() -> Result<String> {
             continue;
         }
         let sys = Path::new("/sys/class/net").join(name).canonicalize()?;
-        if sys.starts_with(&pci)
-            && fs::read_to_string(pci.join("vendor"))?.trim() == "0x8086"
-            && fs::read_to_string(pci.join("device"))?.trim() == "0x7480"
-        {
+        if sys.starts_with(&pci) {
             return Ok(name.to_owned());
         }
     }
-    anyhow::bail!("XMM7480 MUX 0 missing")
+    anyhow::bail!("MUX 0 missing")
 }
 
 fn metric(routes: &[Value]) -> String {

@@ -240,7 +240,8 @@ impl Service {
     }
     fn may_wake(&mut self, on: bool) {
         let link = self.run.join("wakeup");
-        self.power.wake(&link, &self.board.wake_file(), on);
+        let file = self.board.wake_file().unwrap_or_default();
+        self.power.wake(&link, &file, on);
     }
     /// The modem's messages up to now need nothing more from the phone.
     fn settled(&self) {
