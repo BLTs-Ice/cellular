@@ -166,25 +166,42 @@ fn request<'a>(
     Ok((name, off, count))
 }
 
-fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
-    ch.write(&inputs.psi)?;
-    match ch.next()? {
-        0x01ce => {
-            ch.command(0xee)?;
-            ch.read(0x4c)?; // the personalization challenge never leaves memory
-            let ticket = &inputs.ticket;
-            let mut d = (ticket.len() as u16).to_le_bytes().to_vec();
-            d.extend_from_slice(ticket);
-            ch.write(&d)?;
-            let n = word(&ch.read(8)?, 4)? as usize;
-            ensure!(n <= 1024, "invalid ticket response");
-            ch.read(n * 0x60)?;
-            ch.write(&0xec1u16.to_le_bytes())?;
-        }
-        0xdd01 => {}
+/// The modes in which the first image reports to the host.
+const SECURE: u16 = 0x01ce;
+const ENHANCED: u16 = 0xdd01;
+
+/// Start the first image from the modem's ROM. It answers with its mode.
+fn first_stage(ch: &mut Channel, psi: &[u8]) -> Result<u16> {
+    ch.write(psi)?;
+    ch.next()
+}
+
+/// All that comes after the first image, whichever way that one went in.
+fn second_stage(ch: &mut Channel, inputs: &Bundle, mode: u16) -> Result<()> {
+    match mode {
+        SECURE => personalize(ch, &inputs.ticket)?,
+        ENHANCED => {}
         _ => bail!("unknown loader mode"),
     }
-    let loader = &inputs.ebl;
+    load(ch, &inputs.ebl)?;
+    serve(ch, &inputs.files)
+}
+
+/// Prove with the phone's ticket that the images are signed for this modem.
+fn personalize(ch: &mut Channel, ticket: &[u8]) -> Result<()> {
+    ch.command(0xee)?;
+    ch.read(0x4c)?; // the personalization challenge never leaves memory
+    let mut d = (ticket.len() as u16).to_le_bytes().to_vec();
+    d.extend_from_slice(ticket);
+    ch.write(&d)?;
+    let n = word(&ch.read(8)?, 4)? as usize;
+    ensure!(n <= 1024, "invalid ticket response");
+    ch.read(n * 0x60)?;
+    ch.write(&0xec1u16.to_le_bytes())
+}
+
+/// The second image, which then asks for the firmware.
+fn load(ch: &mut Channel, loader: &[u8]) -> Result<()> {
     ch.command(2)?;
     ensure!(ch.next()? == 0xaa00, "loader request rejected");
     ch.write(&(loader.len() as u32).to_le_bytes())?;
@@ -192,6 +209,11 @@ fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
     ch.write(loader)?;
     ch.write(&[loader.iter().fold(0, |a, b| a ^ b)])?;
     ensure!(ch.read(2)?[1] == 0xa5, "loader rejected");
+    Ok(())
+}
+
+/// Answer the second image until it has all the files it wants.
+fn serve(ch: &mut Channel, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     let mut started = false;
     let mut layout = None;
     let mut remaining = 256 * MIB;
@@ -209,10 +231,10 @@ fn send(ch: &mut Channel, inputs: &Bundle) -> Result<()> {
                 started = true;
             }
             3 if started => {
-                let (name, off, count) = request(&data, &mut layout, &inputs.files)?;
+                let (name, off, count) = request(&data, &mut layout, files)?;
                 ensure!(count <= remaining, "image transfer limit");
                 remaining -= count;
-                let image = &inputs.files[name];
+                let image = &files[name];
                 for pos in (off..off + count).step_by(CHUNK) {
                     let end = (pos + CHUNK).min(off + count);
                     if end <= image.len() {
@@ -241,14 +263,13 @@ pub fn boot(board: &Board) -> Result<()> {
     let inputs = bundle(&folder, &ios, &profile.files)?;
     let file = board.open(ROM)?;
     file.try_lock()?;
-    send(
-        &mut Channel {
-            file,
-            buffer: vec![],
-            deadline: now() + 100.0,
-        },
-        &inputs,
-    )
+    let mut ch = Channel {
+        file,
+        buffer: vec![],
+        deadline: now() + 100.0,
+    };
+    let mode = first_stage(&mut ch, &inputs.psi)?;
+    second_stage(&mut ch, &inputs, mode)
 }
 
 #[cfg(test)]
@@ -344,37 +365,75 @@ mod tests {
         assert!(bundle(dir, dir, &profile.files).is_err());
         Ok(())
     }
-    #[test]
-    fn synthetic_rom_session() -> Result<()> {
+    /// The modem's side of a loader: what it says, and what it was told.
+    fn session(says: &[u8], run: impl FnOnce(&mut Channel) -> Result<()>) -> Result<Vec<u8>> {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
-        let (a, mut b) = UnixStream::pair()?;
+        let (a, mut modem) = UnixStream::pair()?;
         let mut ch = Channel {
             file: File::from(OwnedFd::from(a)),
             buffer: vec![],
             deadline: now() + 2.0,
         };
-        let inputs = Bundle {
+        modem.write_all(says)?;
+        run(&mut ch)?;
+        ensure!(ch.buffer.is_empty(), "not everything was read");
+        drop(ch);
+        let mut told = Vec::new();
+        modem.read_to_end(&mut told)?;
+        Ok(told)
+    }
+    fn inputs() -> Bundle {
+        Bundle {
             psi: vec![1],
             ebl: vec![2, 3],
-            ticket: vec![4],
+            ticket: vec![4, 4, 4],
             files: [("SYS_SW.elf".to_owned(), vec![5, 6])].into(),
-        };
-        b.write_all(&[1, 0xdd, 0, 0xaa, 0xcc, 0xcc, 0, 0xa5])?;
-        for (kind, d) in [
-            (1u32, vec![]),
+        }
+    }
+    /// Start, one read past the end of a file, and the end.
+    fn wants_files() -> Vec<u8> {
+        [
+            (1u32, vec![0; 12]),
             (3, payload("SYS_SW.elf", 0, 4)),
             (4, 256u32.to_le_bytes().to_vec()),
+        ]
+        .into_iter()
+        .flat_map(|(kind, d)| {
+            let head = [kind, d.len() as u32].map(u32::to_le_bytes).concat();
+            [head, d].concat()
+        })
+        .collect()
+    }
+    const GETS_FILES: &[u8] = b"\x02\0\0\0\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\
+        \x05\x06\xff\xff\x05\0\0\0\0\0\0\0";
+
+    #[test]
+    fn a_whole_start_through_the_boot_port() -> Result<()> {
+        let start = |ch: &mut Channel| {
+            let mode = first_stage(ch, &inputs().psi)?;
+            second_stage(ch, &inputs(), mode)
+        };
+        // The second image goes with its checksum.
+        let load = b"\0\0\0\0\x02\0\x02\0\x02\0\0\0\x02\x03\x01";
+        let accepted = b"\0\xaa\xcc\xcc\0\xa5";
+        let says = [&b"\x01\xdd"[..], accepted, &wants_files()].concat();
+        let told = [&b"\x01"[..], load, GETS_FILES].concat();
+        assert_eq!(session(&says, start)?, told);
+
+        // A modem that wants the ticket first answers with a list of hashes.
+        let list = [&b"\xc1\x0e\0\0\x02\0\0\0"[..], &[7; 2 * 0x60]].concat();
+        let says = [b"\xce\x01", &[9; 0x4c][..], &list, accepted, &wants_files()].concat();
+        let ticket = b"\0\0\0\0\xee\0\xee\0\x03\0\x04\x04\x04\xc1\x0e";
+        let told = [&b"\x01"[..], ticket, load, GETS_FILES].concat();
+        assert_eq!(session(&says, start)?, told);
+
+        for wrong in [
+            &b"\x00\xcd"[..],
+            b"\x01\xdd\0\0",
+            b"\x01\xdd\0\xaa\xcc\xcc\0\x5a",
         ] {
-            b.write_all(&kind.to_le_bytes())?;
-            b.write_all(&(d.len() as u32).to_le_bytes())?;
-            b.write_all(&d)?;
+            assert!(session(wrong, start).is_err());
         }
-        send(&mut ch, &inputs)?;
-        drop(ch);
-        let mut got = Vec::new();
-        b.read_to_end(&mut got)?;
-        assert_eq!(&got[40..44], &[5, 6, 255, 255]);
-        assert_eq!(&got[44..], &5u64.to_le_bytes());
         Ok(())
     }
 }
