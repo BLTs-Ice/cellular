@@ -58,6 +58,70 @@ fn envelope(data: &[u8], tag: &str) -> Result<()> {
     Ok(())
 }
 
+/// Read one ASN.1 DER element with a definite length.
+fn der_elem(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&first, mut rest) = rest.split_first()?;
+    let len = if first < 0x80 {
+        first as usize
+    } else {
+        let count = (first & 0x7f) as usize;
+        if count == 0 || count > std::mem::size_of::<usize>() || rest.len() < count {
+            return None;
+        }
+        let mut val = 0usize;
+        for &b in &rest[..count] {
+            val = val.checked_shl(8)?.checked_add(b as usize)?;
+        }
+        // Reject non-minimal definite long-form encodings.
+        if val < 0x80 || rest[0] == 0 {
+            return None;
+        }
+        rest = &rest[count..];
+        val
+    };
+    if rest.len() < len {
+        return None;
+    }
+    Some((tag, &rest[..len], &rest[len..]))
+}
+
+/// ICE16's stored prov_buf is not unwrapped during (63, 264) activation.
+/// If prov.der is wrapped in IMG4/IM4P ("bbpv"), extract its inner OCTET STRING;
+/// otherwise return the raw DER unchanged.
+fn unwrap_prov(data: Vec<u8>) -> Result<Vec<u8>> {
+    let Some((0x30, body, trail)) = der_elem(&data) else {
+        return Ok(data);
+    };
+    if !trail.is_empty() {
+        return Ok(data);
+    }
+    let Some((0x16, magic, rest)) = der_elem(body) else {
+        return Ok(data);
+    };
+    let im4p = match magic {
+        b"IMG4" => {
+            let (tag, inner, _) = der_elem(rest).context("invalid prov.der IMG4 payload")?;
+            ensure!(tag == 0x30, "invalid prov.der IMG4 payload");
+            let (mtag, mmagic, mrest) = der_elem(inner).context("invalid prov.der IM4P")?;
+            ensure!(mtag == 0x16 && mmagic == b"IM4P", "invalid prov.der IM4P");
+            mrest
+        }
+        b"IM4P" => rest,
+        _ => return Ok(data),
+    };
+    let (ttag, kind, rest) = der_elem(im4p).context("invalid prov.der IM4P type")?;
+    ensure!(ttag == 0x16 && kind == b"bbpv", "unexpected prov.der IM4P type");
+    let (dtag, _desc, rest) = der_elem(rest).context("invalid prov.der IM4P description")?;
+    ensure!(dtag == 0x16, "invalid prov.der IM4P description");
+    let (ptag, payload, _) = der_elem(rest).context("invalid prov.der IM4P payload")?;
+    ensure!(
+        ptag == 0x04 && !payload.is_empty(),
+        "invalid prov.der IM4P payload"
+    );
+    Ok(payload.to_vec())
+}
+
 fn empty(path: &Path) -> bool {
     path.metadata().map_or(true, |m| m.len() == 0)
 }
@@ -85,6 +149,9 @@ fn bundle(folder: &Path, ios: &Path, profile: &Profile) -> Result<Bundle> {
         let mut data = if none { vec![] } else { read(path, 64 * MIB)? };
         if let Some(tag) = tag.filter(|_| !none) {
             envelope(&data, tag)?;
+        }
+        if name == "prov.der" && !none {
+            data = unwrap_prov(data)?;
         }
         // Only the firmware images go out as they are.
         if !name.ends_with(".elf") {
@@ -664,6 +731,102 @@ mod tests {
             assert!(try_it(wrong, &own).is_err());
             assert!(!kept.exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prov_der_unwraps_img4_and_im4p_bbpv_only() -> Result<()> {
+        let der = |tag: u8, val: &[u8]| -> Vec<u8> {
+            let mut out = vec![tag];
+            if val.len() < 0x80 {
+                out.push(val.len() as u8);
+            } else {
+                let len = val.len();
+                let mut len_bytes = Vec::new();
+                let mut v = len;
+                while v > 0 {
+                    len_bytes.push((v & 0xff) as u8);
+                    v >>= 8;
+                }
+                len_bytes.reverse();
+                out.push(0x80 | len_bytes.len() as u8);
+                out.extend_from_slice(&len_bytes);
+            }
+            out.extend_from_slice(val);
+            out
+        };
+        // Raw DER (already unwrapped) passes straight through.
+        let raw = der(0x30, &der(0x04, b"plain-prov"));
+        assert_eq!(unwrap_prov(raw.clone())?, raw);
+
+        // Bare IM4P ("bbpv") unwraps to its inner OCTET STRING.
+        let payload = vec![0xab; 140];
+        let mut im4p_body = Vec::new();
+        im4p_body.extend_from_slice(&der(0x16, b"IM4P"));
+        im4p_body.extend_from_slice(&der(0x16, b"bbpv"));
+        im4p_body.extend_from_slice(&der(0x16, b""));
+        im4p_body.extend_from_slice(&der(0x04, &payload));
+        let im4p = der(0x30, &im4p_body);
+        assert_eq!(unwrap_prov(im4p.clone())?, payload);
+
+        // Full IMG4 container wrapping IM4P ("bbpv") unwraps cleanly too.
+        let mut img4_body = Vec::new();
+        img4_body.extend_from_slice(&der(0x16, b"IMG4"));
+        img4_body.extend_from_slice(&im4p);
+        let img4 = der(0x30, &img4_body);
+        assert_eq!(unwrap_prov(img4)?, payload);
+
+        // Wrong IM4P type fails.
+        let mut wrong_body = Vec::new();
+        wrong_body.extend_from_slice(&der(0x16, b"IM4P"));
+        wrong_body.extend_from_slice(&der(0x16, b"bbcl"));
+        wrong_body.extend_from_slice(&der(0x16, b""));
+        wrong_body.extend_from_slice(&der(0x04, &payload));
+        assert!(unwrap_prov(der(0x30, &wrong_body)).is_err());
+
+        // Truncated IMG4 fails.
+        let bad_img4 = der(0x30, &der(0x16, b"IMG4"));
+        assert!(unwrap_prov(bad_img4).is_err());
+
+        // Verify bundle() unwraps before prepending the 8-byte header.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, m| std::fs::set_permissions(path, std::fs::Permissions::from_mode(m));
+        let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("devices/d101/modem.json");
+        let profile = Profile::load(&profile, "apple,d101", false).unwrap();
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        mode(dir, 0o700)?;
+        for name in [
+            "bbticket.der",
+            "psi_ram.bin",
+            "ebl.bin",
+            "SYS_SW.elf",
+            "TDSFW.elf",
+            "LTEFW.elf",
+            "dynamic.nvm",
+            "static.nvm",
+            "bbcfg.bin",
+            "bbcl",
+            "bbpc",
+            "prov.der",
+        ] {
+            let data = match name {
+                "bbcl" | "bbpc" => format!("combfdrdIMG4IM4P{name}").into_bytes(),
+                "prov.der" => {
+                    let mut b = der(0x16, b"IMG4");
+                    b.extend_from_slice(&im4p);
+                    der(0x30, &b)
+                }
+                _ => name.as_bytes().to_vec(),
+            };
+            std::fs::write(dir.join(name), data)?;
+            mode(&dir.join(name), 0o600)?;
+        }
+        let set = bundle(dir, dir, &profile)?;
+        let expected_len = (payload.len() as u32).to_le_bytes();
+        assert_eq!(&set.files["prov.der"][..4], &1u32.to_le_bytes());
+        assert_eq!(&set.files["prov.der"][4..8], &expected_len);
+        assert_eq!(&set.files["prov.der"][8..], &payload[..]);
         Ok(())
     }
 
