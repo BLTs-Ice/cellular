@@ -2,7 +2,7 @@
 pkgname=cellular-intel
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Experimental Intel cellular service for iPhones with an XMM7480 modem'
+pkgdesc='Experimental Intel cellular service for iPhones'
 arch=('aarch64')
 url='https://github.com/BLTs-Ice/cellular'
 license=('GPL-3.0-only' 'GPL-2.0-or-later' 'Apache-2.0' 'MIT')

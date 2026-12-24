@@ -390,6 +390,7 @@ mod tests {
     mod ims;
     mod messages;
     mod modem;
+    mod other;
     mod pin;
     mod rat;
     mod recovery;

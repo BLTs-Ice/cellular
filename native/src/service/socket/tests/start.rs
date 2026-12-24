@@ -34,7 +34,12 @@ fn preparing_does_not_wait_for_a_network() -> Result<()> {
     rig.modem.cell().registered = false;
     let mut port = Port::new(rig.s.host.open(&rig.s.board)?)?;
     let start = now();
-    prepare::ready(&mut port, || Ok(vec![0; 2050]))?;
+    prepare::ready(
+        &mut port,
+        &[],
+        || Ok(vec![0; 2050]),
+        crate::apn::Apn::for_home,
+    )?;
     let took = now() - start;
     eprintln!("prepared without a network in {took:.1} s");
     assert!(took < 5., "{took:.1} s");

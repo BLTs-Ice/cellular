@@ -13,7 +13,8 @@ fn settings_folder(storage: &Path, installed: &Path) -> Option<PathBuf> {
 
 impl Service {
     fn region_settings(&self) -> Option<PathBuf> {
-        settings_folder(&self.storage, &self.board.profile()?.settings_folder())
+        let profile = self.board.profile().filter(|p| p.pri.is_some())?;
+        settings_folder(&self.storage, &profile.settings_folder())
     }
     fn bundle(&mut self, file: &str, signatures: &str) -> Result<u32> {
         let dir = self.region_settings().context("missing modem settings")?;
@@ -88,7 +89,7 @@ impl Service {
 
     fn load_region(&mut self) -> Result<()> {
         let profile = self.board.detect().context("missing board profile")?;
-        let name = profile.pri.clone();
+        let name = profile.pri.clone().context("no settings for this board")?;
         let pri = self.bundle(&format!("{name}.der.pri"), &format!("{name}.plist"))?;
         ensure!(matches!(pri, 0 | 7 | 14..=16), "PRI unavailable");
         let gri = self.bundle(REGIONS, "common.plist")?;
@@ -119,8 +120,9 @@ impl Service {
         }
         if self.radio.loaded.is_none() && !self.radio.probed {
             self.radio.probed = true;
-            self.ask((63, 263), vec![tv(1, [1], 0)])?;
-            self.until(3., |s| matches!(s.radio.activation, Some(0 | 1)))?;
+            if prepare::known(self.ask((63, 263), vec![tv(1, [1], 0)]))? {
+                self.until(3., |s| matches!(s.radio.activation, Some(0 | 1)))?;
+            }
         }
         if self.radio.loaded == Some(false) {
             self.region_tries += 1;

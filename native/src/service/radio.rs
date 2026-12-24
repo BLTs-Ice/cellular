@@ -251,12 +251,20 @@ impl Service {
             Err(e) if e.is::<std::io::Error>() => return Ok("no-ticket"),
             Err(_) => return Ok("invalid-ticket"),
         };
-        self.ask((63, 263), vec![tv(1, [1], 0)])?.require(1)?;
-        self.until(3., |s| matches!(s.radio.activation, Some(0 | 1)))?;
+        if self.wants(Extra::Clock) {
+            prepare::clock(self)?;
+        }
+        if prepare::known(self.ask((63, 263), vec![tv(1, [1], 0)]))? {
+            self.until(3., |s| matches!(s.radio.activation, Some(0 | 1)))?;
+        }
         if self.radio.activation != Some(0) {
-            self.request((63, 264), vec![tv(1, ticket, 0)], 10.)?
-                .require(1)?;
+            let reply = self.request((63, 264), vec![tv(1, ticket, 0)], 10.)?;
+            let accepted = reply.require(1)? == 0;
             self.until(5., |s| s.radio.activation == Some(0))?;
+            if accepted && self.radio.activation.is_none() {
+                // This modem does not report its state. Its answer counts.
+                self.radio.activation = Some(0);
+            }
         }
         Ok(activation(self.radio.activation))
     }

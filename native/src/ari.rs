@@ -43,6 +43,13 @@ pub const INDICATIONS: &[Key] = &[
     (60, 784),
 ];
 
+/// The reports that every modem of this family has, as far as we know. One
+/// that refuses the whole list gets these.
+pub fn basic_indications() -> Vec<Key> {
+    let known = |key: &Key| matches!(key.0, 3 | 4 | 7 | 8 | 9) || *key == (11, 776);
+    INDICATIONS.iter().copied().filter(known).collect()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Field {
     pub tag: u16,
@@ -203,10 +210,10 @@ pub struct Port {
 }
 
 #[derive(Debug)]
-pub struct Rejected;
+pub struct Rejected(pub Key);
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("modem rejected request")
+        write!(f, "modem rejected request {}-{}", self.0 .0, self.0 .1)
     }
 }
 impl std::error::Error for Rejected {}
@@ -286,7 +293,7 @@ pub fn matches_reply(f: &Frame, key: Key, trx: u16) -> Result<bool> {
         return Ok(false);
     }
     if f.key == (1, 15) {
-        bail!(Rejected);
+        bail!(Rejected(key));
     }
     let response = if key == (1, 18) { 10 } else { key.1 + 256 };
     if f.key != (key.0, response) {

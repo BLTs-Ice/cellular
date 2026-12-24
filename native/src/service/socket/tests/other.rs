@@ -1,0 +1,207 @@
+//! A synthetic XMM7560, the modem of the iPhone XR. It knows the requests
+//! that a working start-up on that phone used, as written down for
+//! OrchardLinux/packages#97, and refuses all others. Nobody has tried this
+//! service on such a phone.
+use super::{modem::*, *};
+use std::collections::BTreeSet;
+
+/// The reports that the start-up on the phone asked for.
+const REPORTS: &[(u8, &[u16])] = &[
+    (1, &[781, 783, 784]),
+    (
+        3,
+        &[
+            769, 770, 771, 772, 773, 774, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788,
+        ],
+    ),
+    (4, &[769, 770, 771, 772, 773]),
+    (7, &[769, 770, 772, 773, 774, 776, 778, 779, 780, 781, 801]),
+    (8, &[769, 770]),
+    (9, &[769, 770, 772, 775, 776, 777, 784]),
+    (10, &[770]),
+    (11, &[771, 774, 776]),
+    (15, &[769, 770, 771]),
+    (61, &[775, 779, 780]),
+    (62, &[791, 792, 793]),
+];
+/// Not in those notes, but the service cannot do without them. Someone with
+/// the phone has to confirm these first.
+const ASSUMED: &[Key] = &[
+    (1, 269),  // the state of the firmware
+    (1, 271),  // its mode
+    (4, 260),  // a message has been stored
+    (4, 266),  // the card's service centre
+    (8, 259),  // the network types in use
+    (11, 274), // a file of the card
+];
+
+/// What this modem has been told since it started.
+#[derive(Default)]
+pub(super) struct Known {
+    clock: bool,
+    apn: bool,
+    ticket: bool,
+    pub refused: BTreeSet<Key>,
+}
+
+impl Cell {
+    pub fn knows(&mut self, f: &Frame) -> bool {
+        let Some(mut other) = self.other.take() else {
+            return true;
+        };
+        let good = other.takes(f);
+        if !good {
+            other.refused.insert(f.key);
+        }
+        // It looks for a network only when told to.
+        if f.key == (7, 280) && good {
+            self.registered = true;
+        }
+        self.other = Some(other);
+        good
+    }
+}
+
+impl Known {
+    fn takes(&mut self, f: &Frame) -> bool {
+        let zero = |tag| f.num(tag) == Some(0);
+        match f.key {
+            (1, 18) => {
+                let list = f.get(1);
+                let count = u16::from_le_bytes([list[2008], list[2009]]) as usize;
+                (0..count).all(|i| {
+                    let id = word(list, 8 + 4 * i).unwrap();
+                    let (group, message) = ((id >> 26) as u8, (id >> 15 & 0x3ff) as u16);
+                    let known = REPORTS.iter().find(|r| r.0 == group);
+                    known.is_some_and(|r| r.1.contains(&message))
+                })
+            }
+            (7, 279) => {
+                let time = <[u8; 8]>::try_from(f.get(1)).map(u64::from_le_bytes);
+                self.clock = time.is_ok_and(|t| t.abs_diff((wall_time() * 1000.) as u64) < 60_000);
+                self.clock
+            }
+            (3, 257) => {
+                let name = f.get(4);
+                self.apn = zero(1)
+                    && f.get(3) == [1]
+                    && name.len() == 101
+                    && name.starts_with(format!("{INTERNET}\0").as_bytes())
+                    && (f.get(5).len(), f.num(23)) == (24, Some(1));
+                self.apn
+            }
+            (63, 264) => {
+                self.ticket = self.clock && f.get(1).len() == 2050;
+                self.ticket
+            }
+            (7, 280) => self.apn && zero(1) && zero(3),
+            // Every field has to be there.
+            (3, 258) => {
+                [1, 10, 19, 31, 36].into_iter().all(zero)
+                    && [8, 12, 20, 23].into_iter().all(|tag| f.num(tag) == Some(1))
+                    && [29, 30].into_iter().all(|tag| f.get(tag) == [0])
+                    && f.num(5) == Some(3)
+            }
+            // Messages need the ticket, and the number of the service centre.
+            (4, 262) => self.ticket && f.get(3).get(5).is_some_and(|&length| length > 1),
+            (3, 259 | 264) | (7, 278 | 283) | (8, 258) | (9, 258) | (10, 260) | (11, 258) => true,
+            key => ASSUMED.contains(&key),
+        }
+    }
+}
+
+/// An iPhone XR whose modem has just started.
+fn phone() -> Result<Rig> {
+    let mut rig = Rig::new()?;
+    let root = rig.dir.path().join("root");
+    for (file, text) in [
+        ("proc/device-tree/compatible", "apple,n841\0apple,t8020\0"),
+        ("sys/bus/pci/devices/0000:02:00.0/vendor", "0x8086\n"),
+        ("sys/bus/pci/devices/0000:02:00.0/device", "0x7560\n"),
+    ] {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, text)?;
+    }
+    rig.modem.cell().registered = false;
+    rig.modem.cell().other = Some(Known::default());
+    rig.restart()?;
+    let profile = rig.s.board.detect().context("no profile")?;
+    assert_eq!(profile.compatible, "apple,n841");
+    Ok(rig)
+}
+/// The start of the modem ends with the search for a network.
+fn prepare(rig: &Rig) -> Result<()> {
+    let mut port = Port::new(rig.s.host.open(&rig.s.board)?)?;
+    let extras = &rig.s.board.profile().unwrap().extras;
+    let host = &rig.s.host;
+    crate::prepare::ready(&mut port, extras, || host.ticket(), |home| host.apn(home))
+}
+fn message(rig: &mut Rig) -> Result<String> {
+    let line = format!("sms-send +15550100000 {}\n", STANDARD.encode("test"));
+    let sent = rig.client(0., line.as_bytes());
+    rig.until(20., |_| sent.is_finished())?;
+    Ok(sent.join().unwrap().0)
+}
+
+#[test]
+fn it_registers_and_carries_data_and_messages() -> Result<()> {
+    let mut rig = phone()?;
+    prepare(&rig)?;
+    rig.attached()?;
+    // It has no report about its activation. Its answer to the ticket counts.
+    assert_eq!(rig.s.state["activation"], "active");
+    assert_eq!(message(&mut rig)?, "ok reference=1\n");
+    assert!(request(&mut rig.s, b"data on\n")?.starts_with("ok"));
+    rig.until(60., |s| s.state["data"] == true)?;
+    let cell = rig.modem.cell();
+    let first = |key| cell.asked.iter().position(|&k| k == key);
+    // The clock, the ticket, the access point, and only then the network.
+    let order = [(7, 279), (63, 264), (3, 257), (7, 280), (4, 262), (3, 258)].map(first);
+    assert!(order.is_sorted() && order[0].is_some(), "{order:?}");
+    // None of these may keep the phone from working.
+    let refused = &cell.other.as_ref().unwrap().refused;
+    let settings = [3, 7, 10, 15, 18, 61];
+    let expected = |key: &Key| matches!(key, (1, 18) | (63, 263)) || settings.contains(&key.0);
+    assert!(refused.iter().all(expected), "{refused:?}");
+    assert!(!refused.contains(&(3, 258)) && !refused.contains(&(3, 257)));
+    Ok(())
+}
+
+#[test]
+fn without_a_ticket_it_sends_no_message() -> Result<()> {
+    let mut rig = phone()?;
+    rig.modem.phone().no_ticket = true;
+    rig.until(10., |s| s.state["activation"] == "no-ticket")?;
+    assert!(message(&mut rig)?.starts_with("error: "));
+    Ok(())
+}
+
+#[test]
+fn it_is_told_to_look_for_a_network_again() -> Result<()> {
+    // The card was locked during the start, or the network is gone.
+    let mut rig = phone()?;
+    rig.until(10., |s| s.state["activation"] == "active")?;
+    assert_eq!(rig.modem.cell().count((7, 280)), 0);
+    assert!(request(&mut rig.s, b"data on\n")?.starts_with("ok"));
+    rig.until(60., |s| s.state["data"] == true)?;
+    assert_eq!(rig.modem.cell().count((3, 257)), 1);
+    // It stays registered, so nothing is repeated.
+    prepare(&rig)?;
+    assert_eq!(rig.modem.cell().count((7, 280)), 1);
+    Ok(())
+}
+
+#[test]
+fn an_unknown_access_point_is_left_to_the_modem() -> Result<()> {
+    let rig = phone()?;
+    let mut port = Port::new(rig.s.host.open(&rig.s.board)?)?;
+    let extras = &rig.s.board.profile().unwrap().extras;
+    let unknown = |_| anyhow::bail!("unknown");
+    // The synthetic modem has none of its own.
+    let result = crate::prepare::ready(&mut port, extras, || Ok(vec![0; 2050]), unknown);
+    assert!(result.unwrap_err().is::<Rejected>());
+    assert_eq!(rig.modem.cell().count((3, 257)), 0);
+    assert_eq!(rig.modem.cell().count((7, 280)), 1);
+    Ok(())
+}

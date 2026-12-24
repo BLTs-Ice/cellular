@@ -1,0 +1,43 @@
+{
+  "provider": "xmm7560",
+  "compatible": "apple,n841",
+  "vendor": "0x8086",
+  "device": "0x7560",
+  "address": "0000:02:00.0",
+  "boot": "devlink",
+  "firmware": "ice18",
+  "files": [
+    "RPCU.elf",
+    "DPC.elf",
+    "SYS_SW.elf",
+    "2GFW.elf",
+    "3GFW.elf",
+    "LTEFW.elf",
+    "TDSFW.elf",
+    "CDMA2KFW.elf",
+    "RFFW.elf",
+    "AudioFW.elf",
+    "Debug_info.elf",
+    "custpack.elf",
+    "dynamic.nvm",
+    "static.nvm",
+    "calib.nvm",
+    "prov.der",
+    "bbpac.der",
+    "bbcfg.bin"
+  ],
+  "optional": [
+    "bbpac.der"
+  ],
+  "networks": [
+    "2g",
+    "3g",
+    "4g"
+  ],
+  "extras": [
+    "clock",
+    "attach-apn",
+    "session-defaults"
+  ],
+  "validation": "untested"
+}

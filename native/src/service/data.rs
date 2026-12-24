@@ -199,12 +199,18 @@ impl Service {
     }
 
     fn request_context(&mut self) -> Result<u32> {
-        let fields = self.data.start_fields()?;
+        let mut fields = self.data.start_fields()?;
+        if self.wants(Extra::SessionDefaults) {
+            // No IMS session, no name, no password, no tethering.
+            fields.extend(ints(&[(10, 0), (19, 0), (36, 0)]));
+            fields.extend([field(29, [0]), field(30, [0])]);
+            fields.sort_by_key(|f| f.tag);
+        }
         // The modem answers at once. Its answer may get lost, and then the
         // report about the session settles the question.
         let reply = self.request((3, 258), fields, 10.)?;
         if reply.require(3)? != 0 {
-            bail!(Rejected);
+            bail!(Rejected((3, 258)));
         }
         let id = reply.require(5)?;
         ensure!(id != u32::MAX, "invalid context");
@@ -225,15 +231,11 @@ impl Service {
         ensure!(sim.require(3)? == 5, "SIM not ready");
         let card = telephony::subscription(self, &sim).context(notice!("sim_network"))?;
         self.bind_card(&card)?;
-        self.ask((1, 18), subscription(INDICATIONS))?;
+        self.follow_reports()?;
         self.ensure_active()?;
         let mut reg = self.ask((7, 283), vec![int(1, 0)])?;
-        if reg.require(6)? == 3 {
-            ensure!(
-                self.ask((7, 280), ints(&[(1, 0), (3, 0)]))?.require(3)? == 0,
-                "attach refused"
-            );
-        }
+        let state = Some(reg.require(6)?);
+        ensure!(self.look_for_network(state)?, "attach refused");
         let end = now() + 55.;
         while reg.require(6)? != 0 {
             ensure!(

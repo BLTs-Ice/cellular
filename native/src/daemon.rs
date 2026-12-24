@@ -88,7 +88,7 @@ fn main() -> ExitCode {
                 Some("--check") => eprintln!("Provider verification failed: {e}"),
                 // Only fixed texts and system errors. No modem data.
                 Some("--prepare" | "--restart") => {
-                    eprintln!("cellular: modem not prepared: {e}");
+                    eprintln!("cellular: modem not prepared: {e:#}");
                 }
                 _ => eprintln!("Cellular service unavailable"),
             }

@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use cellular::{
-    board::{Board, RPC},
+    board::{Board, Extra, RPC},
     RUN, STATE,
 };
 use serde_json::{json, Value};
@@ -343,7 +343,7 @@ impl Service {
                 self.request((1, 269), vec![], 3.)?.require(1)? == 4,
                 notice!("modem_not_ready")
             );
-            self.ask((1, 18), subscription(INDICATIONS))?;
+            self.follow_reports()?;
             self.state["modem"] = json!(true);
             self.radio.sim.dirty = true;
             self.take_over_calls();
@@ -357,6 +357,34 @@ impl Service {
             }
         }
         self.finish_attach()
+    }
+
+    fn wants(&self, extra: Extra) -> bool {
+        self.board
+            .profile()
+            .is_some_and(|p| p.extras.contains(&extra))
+    }
+
+    /// Ask for the reports that the service follows.
+    fn follow_reports(&mut self) -> Result<()> {
+        let all = self.ask((1, 18), subscription(INDICATIONS));
+        if !prepare::known(all)? {
+            eprintln!("cellular: the modem refused the full list of reports");
+            self.ask((1, 18), subscription(&basic_indications()))?;
+        }
+        Ok(())
+    }
+
+    /// Let the modem look for a network, with what this one has to be told.
+    fn look_for_network(&mut self, state: Option<u32>) -> Result<bool> {
+        let told = self.wants(Extra::AttachApn);
+        let home = if told && state != Some(0) {
+            prepare::home(self)?
+        } else {
+            None
+        };
+        let apn = home.and_then(|home| self.host.apn(home).ok());
+        prepare::attach(self, state, told, apn)
     }
 
     fn finish_attach(&mut self) -> Result<()> {
@@ -401,12 +429,7 @@ impl Service {
             // Cold preparation yielded the port before network attachment.
             // Register using the existing preferences. Do not enable data.
             let reg = self.ask((7, 283), vec![int(1, 0)])?;
-            if reg.num(6) == Some(3) {
-                ensure!(
-                    self.ask((7, 280), ints(&[(1, 0), (3, 0)]))?.num(3) == Some(0),
-                    notice!("sim_not_ready")
-                );
-            }
+            ensure!(self.look_for_network(reg.num(6))?, notice!("sim_not_ready"));
         }
         // The polls repeat what is left to do.
         self.radio.complete = true;

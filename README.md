@@ -29,9 +29,11 @@ the service on the active SIM. Run `cellular ims status` to check the
 actual registration. Saved choices, including either feature being
 off, survive an upgrade.
 
-The current provider supports the XMM7480. The iPhone XR (N841, XMM7560)
-has a [different firmware boot sequence](https://github.com/OrchardLinux/orchard/blob/main/docs/bring-up/n841.md#cellular).
-XR userspace support is pending.
+The current provider supports the XMM7480. There is also a profile for the
+iPhone XR (N841, XMM7560), which has a
+[different firmware boot sequence](https://github.com/OrchardLinux/orchard/blob/main/docs/bring-up/n841.md#cellular).
+Nobody has tried it on a phone yet. It follows notes from a working start-up
+on an XR, and has run only against synthetic modems. It has no calls.
 
 ## Getting started
 
@@ -56,6 +58,7 @@ for each test. The 3G voice results below predate the Rust port.
 | [D211](devices/d211/modem.json) | iPhone 8 Plus, Intel | 2G, 3G, LTE, baseband PCM and IMS | Signed boot, XMMRPC, LTE data, 3G voice, modem-level SMS and outgoing VoLTE. A local build also switched an active call to Wi-Fi and back. |
 | [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G, LTE, baseband PCM and IMS | Unverified |
 | [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE. No calls until the kernel supports its sound | Unverified |
+| [N841](devices/n841/modem.json) | iPhone XR, Intel | 2G, 3G and LTE. No calls | Unverified. Data only, from notes of another start-up. See above |
 
 The D211 prototype used a different kernel transport. It carried mobile data on 2G, 3G and LTE, sent and received SMS, and handled circuit-switched calls. Incoming and outgoing VoLTE and Wi-Fi calls carried AMR-WB audio in both directions. The dialer provides mute, speaker routing and speaker echo cancellation.
 

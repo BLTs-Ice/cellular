@@ -9,6 +9,7 @@ const REQUIRED: &[&str] = &[
     "devices/d201/modem.json",
     "devices/d211/modem.json",
     "devices/d221/modem.json",
+    "devices/n841/modem.json",
     "out/voice/cellular-ims-media",
     "out/voice/cellular-voice",
     "out/voice/libcellular-ims.so",

@@ -1,4 +1,4 @@
-# Integrating the XMM7480 provider
+# Integrating the Intel modem provider
 
 ## Image layout
 
@@ -721,7 +721,8 @@ only if the device at that PCI address has the profile's vendor and device ID.
 | `files` | What the boot loader may ask for. The service refuses to start the modem if one is missing, and to send any other file. `bbticket.der`, `psi_ram.bin` and `ebl.bin` are always needed and not listed |
 | `optional` | Those of `files` that a phone may not have. The modem gets them empty. May be left out |
 | `networks` | `2g`, `3g` and `4g`, or the first of them |
-| `pri` | Name of the board's signed settings in the public bundle |
+| `pri` | Name of the board's signed settings in the public bundle. Without it the service does not load any |
+| `extras` | What the modem wants beyond the requests of the XMM7480. May be left out. `clock`: the time, before it checks the activation ticket. `attach-apn`: the access point for its first connection to LTE, and a request to look for a network whenever it has none. `session-defaults`: all fields of the request for a data session, also those with the usual value |
 | `validation` | `untested` until someone has tried the board. For readers only |
 
 `calib.nvm` and `bbpac.der` come from the factory envelopes `bbcl` and `bbpc`.

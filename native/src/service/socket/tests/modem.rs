@@ -57,6 +57,8 @@ pub(super) struct Cell {
     pub reuse: bool,
     pub calls: BTreeSet<u8>,
     pub asked: Vec<Key>,
+    /// Another modem, which refuses what it does not know.
+    pub other: Option<other::Known>,
 }
 
 impl Cell {
@@ -119,6 +121,7 @@ impl Cell {
                 ]
             }
             (7, 283) => vec![(answer, self.registration())],
+            (7, 280) => vec![(answer, vec![ok(), int(3, 0)])],
             (8, 259) => {
                 let modes = self.modes.map(u32::to_le_bytes).concat();
                 vec![(answer, vec![ok(), field(3, modes)])]
@@ -278,6 +281,8 @@ pub(super) struct Phone {
     pub wifi: bool,
     /// The screen is off.
     pub dark: bool,
+    /// The phone has no activation ticket.
+    pub no_ticket: bool,
     /// The far ends of the channels to the IMS workers, one after another.
     pub workers: Vec<Arc<Worker>>,
 }
@@ -349,6 +354,7 @@ impl Modem {
                 reuse: false,
                 calls: BTreeSet::new(),
                 asked: Vec::new(),
+                other: None,
             })),
             phone: Arc::default(),
         };
@@ -431,7 +437,7 @@ fn serve(cell: &Arc<Mutex<Cell>>, far: UnixStream) {
         if state.silent {
             continue;
         }
-        if state.reject.contains(&f.key) {
+        if state.reject.contains(&f.key) || !state.knows(&f) {
             let _ = port.send((1, 15), vec![], Some(f.trx));
             continue;
         }
@@ -510,6 +516,9 @@ impl Host for Modem {
         self.phone().busy
     }
     fn ticket(&self) -> Result<Vec<u8>> {
+        if self.phone().no_ticket {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOENT).into());
+        }
         Ok(vec![0; 2050])
     }
     fn apn(&self, _: Plmn) -> Result<Apn> {
@@ -581,7 +590,7 @@ pub(super) struct Rig {
     pub s: Service,
     pub modem: Modem,
     pub server: UnixListener,
-    dir: TempDir,
+    pub dir: TempDir,
     /// This phone can use VoLTE and Wi-Fi Calling.
     ims: bool,
 }
@@ -685,7 +694,14 @@ impl Rig {
 fn service(dir: &Path, modem: &Modem, ims: bool) -> Result<Service> {
     let state = dir.join("state");
     let gid = state.metadata()?.gid();
-    let mut s = Service::new(Board::system(dir.into()), dir.join("run"), state, gid, ims)?;
+    // The folder of a phone whose modem has a profile. See other.rs.
+    let root = dir.join("root");
+    let board = if root.exists() {
+        Board::under(root, env!("CARGO_MANIFEST_DIR").into())
+    } else {
+        Board::system(dir.into())
+    };
+    let mut s = Service::new(board, dir.join("run"), state, gid, ims)?;
     s.host = Box::new(modem.clone());
     s.power.helper = &["/usr/bin/cat"];
     Ok(s)

@@ -26,6 +26,17 @@ pub enum Boot {
     Devlink,
 }
 
+/// What a modem wants beyond the requests that all of them get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extra {
+    /// The time, before it checks the ticket.
+    Clock,
+    /// The access point for its first connection to an LTE network.
+    AttachApn,
+    /// Every field of the request for a data session, also the usual ones.
+    SessionDefaults,
+}
+
 /// What the service has to know about the modem of one board. The files are
 /// in devices/, and docs/integration.md explains their fields.
 #[derive(Debug, Clone)]
@@ -41,7 +52,9 @@ pub struct Profile {
     pub networks: Vec<String>,
     /// The kernel knows the modem's sound link. Without it no call has sound.
     pub voice: bool,
-    pub pri: String,
+    /// The board's signed settings, if they are known.
+    pub pri: Option<String>,
+    pub extras: Vec<Extra>,
     address: String,
     vendor: u16,
     device: u16,
@@ -96,7 +109,22 @@ impl Profile {
             },
             networks: list("networks")?,
             voice,
-            pri: text("pri")?,
+            pri: match v["pri"] {
+                Value::Null => None,
+                _ => Some(text("pri")?),
+            },
+            extras: match v["extras"] {
+                Value::Null => vec![],
+                _ => list("extras")?
+                    .iter()
+                    .map(|name| match name.as_str() {
+                        "clock" => Some(Extra::Clock),
+                        "attach-apn" => Some(Extra::AttachApn),
+                        "session-defaults" => Some(Extra::SessionDefaults),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+            },
             address: text("address")?,
             vendor: number(v["vendor"].as_str()?)?,
             device: number(v["device"].as_str()?)?,
@@ -116,10 +144,12 @@ impl Profile {
                 .all(|f| p.files.contains(f) && !f.ends_with(".elf"))
             && (1..=3).contains(&p.networks.len())
             && p.networks[..] == ["2g", "3g", "4g"][..p.networks.len()]
-            && p.pri
-                .strip_prefix("overrides_D")?
-                .split("_D")
-                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+            && p.pri.as_ref().is_none_or(|name| {
+                name.strip_prefix("overrides_D").is_some_and(|ids| {
+                    ids.split("_D")
+                        .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                })
+            }))
         .then_some(profile)
     }
 
@@ -477,6 +507,22 @@ mod tests {
     }
 
     #[test]
+    fn the_modem_of_the_iphone_xr_is_described() -> Result<()> {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let phone = Phone::new(package, "n841", "0000:02:00.0", "0x7560")?;
+        let b = phone.board();
+        let p = b.detect().unwrap();
+        assert_eq!((p.boot, p.files.len()), (Boot::Devlink, 18));
+        assert_eq!(p.optional, ["bbpac.der"]);
+        assert_eq!(p.extras.len(), 3);
+        assert!(p.pri.is_none() && !p.voice);
+        // Another modem in that place does not count.
+        fs::write(phone.pci.join("device"), "0x7480\n")?;
+        assert!(phone.board().detect().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn require_matching_endpoint_and_filter_status() -> Result<()> {
         let phone = Phone::a11("d211")?;
         let (b, pci) = (phone.board(), &phone.pci);
@@ -565,6 +611,9 @@ mod tests {
             ("optional", json!("b.nvm")),
             ("networks", json!(["3g"])),
             ("pri", json!("overrides_D1/")),
+            ("pri", json!(1)),
+            ("extras", json!(["clock", "tea"])),
+            ("extras", json!("clock")),
         ] {
             let mut bad = good.clone();
             bad[key] = wrong;
