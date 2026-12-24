@@ -1,10 +1,11 @@
 //! Transfer only a locally provisioned, signed bundle over the temporary
 //! WWAN ROM port. The modem validates it. No flash or ticket creation path.
 use crate::ari::word;
-use crate::sys::{now, private_dir, private_file, wait};
+use crate::prepare::until;
+use crate::sys::{atomic, now, private_dir, private_file, unlink, wait};
 use anyhow::{bail, ensure, Context, Result};
 use cellular::{
-    board::{Board, ROM},
+    board::{Board, Boot, Profile, ROM},
     STATE,
 };
 use std::{
@@ -15,14 +16,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod flash;
+
 const MIB: usize = 1024 * 1024;
 const CHUNK: usize = MIB / 2;
+/// The largest result of a memory training.
+const TRAINING: usize = 0x800;
 
 /// The files for one start of the modem, checked and complete.
 struct Bundle {
     psi: Vec<u8>,
     ebl: Vec<u8>,
     ticket: Vec<u8>,
+    /// The phone's own result of a memory training. Not every modem has one.
+    training: Vec<u8>,
     /// What the boot loader may ask for, the way it expects them.
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -51,8 +58,12 @@ fn envelope(data: &[u8], tag: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read the files for one start. `files` is the profile's list.
-fn bundle(folder: &Path, ios: &Path, files: &[String]) -> Result<Bundle> {
+fn empty(path: &Path) -> bool {
+    path.metadata().map_or(true, |m| m.len() == 0)
+}
+
+/// Read the files for one start.
+fn bundle(folder: &Path, ios: &Path, profile: &Profile) -> Result<Bundle> {
     private_dir(folder)?;
     private_dir(ios)?;
     let mut remaining = 160 * MIB;
@@ -62,15 +73,17 @@ fn bundle(folder: &Path, ios: &Path, files: &[String]) -> Result<Bundle> {
         Ok(data)
     };
     let mut served = BTreeMap::new();
-    for name in files {
+    for name in &profile.files {
         let tag = match name.as_str() {
             "calib.nvm" => Some("bbcl"),
             "bbpac.der" => Some("bbpc"),
             _ => None,
         };
         let path = tag.map_or_else(|| ios.join(name), |t| folder.join(t));
-        let mut data = read(path, 64 * MIB)?;
-        if let Some(tag) = tag {
+        // Some phones have no such record. The modem gets an empty one.
+        let none = profile.optional.contains(name) && empty(&path);
+        let mut data = if none { vec![] } else { read(path, 64 * MIB)? };
+        if let Some(tag) = tag.filter(|_| !none) {
             envelope(&data, tag)?;
         }
         // Only the firmware images go out as they are.
@@ -80,10 +93,17 @@ fn bundle(folder: &Path, ios: &Path, files: &[String]) -> Result<Bundle> {
         }
         served.insert(name.clone(), data);
     }
+    let training = ios.join("mrc.dat");
+    let trained = profile.boot == Boot::Devlink && !empty(&training);
     Ok(Bundle {
         psi: read(ios.join("psi_ram.bin"), MIB)?,
         ebl: read(ios.join("ebl.bin"), 8 * MIB)?,
         ticket: read(ios.join("bbticket.der"), 65535)?,
+        training: if trained {
+            read(training, TRAINING)?
+        } else {
+            vec![]
+        },
         files: served,
     })
 }
@@ -92,6 +112,8 @@ struct Channel {
     file: File,
     buffer: Vec<u8>,
     deadline: f64,
+    /// How long one answer may take, in seconds.
+    patience: f64,
 }
 impl Channel {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
@@ -104,23 +126,42 @@ impl Channel {
         }
         Ok(())
     }
+    fn fill(&mut self) -> Result<()> {
+        wait(
+            self.file.as_raw_fd(),
+            self.deadline.min(now() + self.patience),
+        )?;
+        let mut data = [0u8; 65536];
+        let n = self.file.read(&mut data)?;
+        ensure!(n > 0, "loader disconnected");
+        self.buffer.extend_from_slice(&data[..n]);
+        Ok(())
+    }
     fn read(&mut self, count: usize) -> Result<Vec<u8>> {
         while self.buffer.len() < count {
-            wait(self.file.as_raw_fd(), self.deadline.min(now() + 12.0))?;
-            let mut data = [0u8; 65536];
-            let n = self.file.read(&mut data)?;
-            ensure!(n > 0, "loader disconnected");
-            self.buffer.extend_from_slice(&data[..n]);
+            self.fill()?;
         }
         Ok(self.buffer.drain(..count).collect())
+    }
+    /// One transfer of the modem, however long it is.
+    fn message(&mut self) -> Result<Vec<u8>> {
+        if self.buffer.is_empty() {
+            self.fill()?;
+        }
+        Ok(std::mem::take(&mut self.buffer))
     }
     fn next(&mut self) -> Result<u16> {
         let d = self.read(2)?;
         Ok(u16::from_le_bytes([d[0], d[1]]))
     }
-    fn command(&mut self, code: u16) -> Result<()> {
-        let mut buf = vec![0; 4];
-        buf.extend_from_slice(&code.to_le_bytes().repeat(2));
+    /// An order with the length of what comes along, and a checksum.
+    fn command(&mut self, code: u16, data: &[u8]) -> Result<()> {
+        let size = data.len() as u32;
+        let check = size as u16 ^ (size >> 16) as u16 ^ code;
+        let mut buf = size.to_le_bytes().to_vec();
+        buf.extend_from_slice(&code.to_le_bytes());
+        buf.extend_from_slice(&check.to_le_bytes());
+        buf.extend_from_slice(data);
         self.write(&buf)
     }
 }
@@ -151,16 +192,11 @@ fn request<'a>(
     }
     let [off, count, len] = layout.unwrap().map(|i| fields[i]);
     let name = std::str::from_utf8(&packet[12..])?.trim_end_matches('\0');
-    let limit = if name == "SYS_SW.elf" {
-        32 * MIB
-    } else {
-        8 * MIB
-    };
+    let image = files.get(name).context("unexpected firmware read")?;
+    let usual = if name == "SYS_SW.elf" { 32 } else { 8 };
+    let limit = image.len().clamp(usual * MIB, 64 * MIB);
     ensure!(
-        len == size
-            && files.contains_key(name)
-            && (1..=limit).contains(&count)
-            && off <= 64 * MIB - count,
+        len == size && (1..=limit).contains(&count) && off <= 64 * MIB - count,
         "unexpected firmware read"
     );
     Ok((name, off, count))
@@ -177,37 +213,71 @@ fn first_stage(ch: &mut Channel, psi: &[u8]) -> Result<u16> {
 }
 
 /// All that comes after the first image, whichever way that one went in.
-fn second_stage(ch: &mut Channel, inputs: &Bundle, mode: u16) -> Result<()> {
+fn second_stage(ch: &mut Channel, inputs: &Bundle, boot: Boot, mode: u16) -> Result<()> {
     match mode {
-        SECURE => personalize(ch, &inputs.ticket)?,
+        SECURE => personalize(ch, &inputs.ticket, boot)?,
         ENHANCED => {}
         _ => bail!("unknown loader mode"),
     }
-    load(ch, &inputs.ebl)?;
+    load(ch, &inputs.ebl, boot)?;
     serve(ch, &inputs.files)
 }
 
+/// The modem tunes its memory, best from an earlier result. A new result comes
+/// back if that one no longer fits, or if there was none.
+fn train(ch: &mut Channel, known: &[u8]) -> Result<Option<Vec<u8>>> {
+    ch.command(0x20, known)?;
+    let mut reply = ch.message()?;
+    let (size, code) = (word(&reply, 0)? as usize, word(&reply, 4)? as u16);
+    ensure!(code == 5, "memory training refused");
+    match word(&reply, 8)? {
+        1 if !known.is_empty() => Ok(None),
+        0 => {
+            ensure!(
+                (0x400..=TRAINING).contains(&size),
+                "invalid memory training"
+            );
+            while reply.len() < 12 + size {
+                reply.extend(ch.message()?);
+            }
+            Ok(Some(reply[12..12 + size].to_vec()))
+        }
+        _ => bail!("memory training failed"),
+    }
+}
+
 /// Prove with the phone's ticket that the images are signed for this modem.
-fn personalize(ch: &mut Channel, ticket: &[u8]) -> Result<()> {
-    ch.command(0xee)?;
+fn personalize(ch: &mut Channel, ticket: &[u8], boot: Boot) -> Result<()> {
+    ch.command(0xee, &[])?;
     ch.read(0x4c)?; // the personalization challenge never leaves memory
     let mut d = (ticket.len() as u16).to_le_bytes().to_vec();
     d.extend_from_slice(ticket);
     ch.write(&d)?;
-    let n = word(&ch.read(8)?, 4)? as usize;
-    ensure!(n <= 1024, "invalid ticket response");
-    ch.read(n * 0x60)?;
+    // The hashes of the images. The modem compares them by itself.
+    match boot {
+        Boot::Port => {
+            let n = word(&ch.read(8)?, 4)? as usize;
+            ensure!(n <= 1024, "invalid ticket response");
+            ch.read(n * 0x60)?;
+        }
+        Boot::Devlink => {
+            let list = ch.message()?;
+            ensure!(list.starts_with(b"\xc1\x0e"), "invalid ticket response");
+        }
+    }
     ch.write(&0xec1u16.to_le_bytes())
 }
 
 /// The second image, which then asks for the firmware.
-fn load(ch: &mut Channel, loader: &[u8]) -> Result<()> {
-    ch.command(2)?;
+fn load(ch: &mut Channel, loader: &[u8], boot: Boot) -> Result<()> {
+    ch.command(2, &[])?;
     ensure!(ch.next()? == 0xaa00, "loader request rejected");
     ch.write(&(loader.len() as u32).to_le_bytes())?;
     ensure!(ch.next()? == 0xcccc, "loader length rejected");
     ch.write(loader)?;
-    ch.write(&[loader.iter().fold(0, |a, b| a ^ b)])?;
+    if boot == Boot::Port {
+        ch.write(&[loader.iter().fold(0, |a, b| a ^ b)])?;
+    }
     ensure!(ch.read(2)?[1] == 0xa5, "loader rejected");
     Ok(())
 }
@@ -257,19 +327,66 @@ fn serve(ch: &mut Channel, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     bail!("too many firmware requests")
 }
 
+/// The modem is in its ROM and waits for the first image.
+pub fn waits(board: &Board) -> bool {
+    match board.detect() {
+        Some(p) if p.boot == Boot::Port => board.present(ROM),
+        // The boot port comes with the first image. A modem that has it
+        // already must start from its ROM again.
+        Some(p) => !board.present(ROM) && flash::offered(p),
+        None => false,
+    }
+}
+
+/// Train the memory and keep a new result. The phone's own file stays as it
+/// is: iOS may still use it.
+fn tune(ch: &mut Channel, own: &[u8], kept: &Path) -> Result<()> {
+    let last = private_file(kept, TRAINING).unwrap_or_default();
+    let known = if last.is_empty() { own } else { &last };
+    match train(ch, known) {
+        Ok(Some(new)) => atomic(kept, &new, 0o600, None, true),
+        Ok(None) => Ok(()),
+        Err(e) => {
+            // The next start goes back to the phone's own file.
+            unlink(kept)?;
+            Err(e)
+        }
+    }
+}
+
 pub fn boot(board: &Board) -> Result<()> {
     let profile = board.detect().context("unknown device")?;
     let (folder, ios) = folders(Path::new(STATE), &profile.folder());
-    let inputs = bundle(&folder, &ios, &profile.files)?;
-    let file = board.open(ROM)?;
-    file.try_lock()?;
-    let mut ch = Channel {
-        file,
-        buffer: vec![],
-        deadline: now() + 100.0,
+    let inputs = bundle(&folder, &ios, profile)?;
+    let deadline = now() + 100.0;
+    let open = |patience| -> Result<Channel> {
+        let file = board.open(ROM)?;
+        file.try_lock()?;
+        Ok(Channel {
+            file,
+            buffer: vec![],
+            deadline,
+            patience,
+        })
     };
-    let mode = first_stage(&mut ch, &inputs.psi)?;
-    second_stage(&mut ch, &inputs, mode)
+    match profile.boot {
+        Boot::Port => {
+            let mut ch = open(12.0)?;
+            let mode = first_stage(&mut ch, &inputs.psi)?;
+            second_stage(&mut ch, &inputs, profile.boot, mode)
+        }
+        Boot::Devlink => {
+            ensure!(waits(board), "the modem does not wait for its first image");
+            flash::send(profile, &inputs.psi)?;
+            until(now() + 10.0, || Ok(board.present(ROM)))?;
+            let mut ch = open(30.0)?;
+            let kept = Path::new(STATE).join("memory-training.dat");
+            tune(&mut ch, &inputs.training, &kept)?;
+            // The driver has read the mode and keeps it to itself. The modem
+            // of a phone that is sold wants a ticket.
+            second_stage(&mut ch, &inputs, profile.boot, SECURE)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +424,10 @@ mod tests {
         assert!(request(&payload("AudioFW.elf", 0, 3), &mut layout, &files).is_ok());
         assert!(request(&payload("RFFW.elf", 0, 3), &mut layout, &files).is_err());
         assert!(request(&payload("AudioFW.elf", u32::MAX, 3), &mut layout, &files).is_err());
+        // A large file may be read at once.
+        let files = [("SYS_SW.elf".to_owned(), vec![0; 50 << 20])].into();
+        assert!(request(&payload("SYS_SW.elf", 0, 50 << 20), &mut layout, &files).is_ok());
+        assert!(request(&payload("SYS_SW.elf", 0, 51 << 20), &mut layout, &files).is_err());
         assert!(envelope(b"combfdrdIMG4IM4Pbbpc", "bbcl").is_err());
         Ok(())
     }
@@ -350,7 +471,7 @@ mod tests {
             std::fs::write(dir.join(name), data)?;
             mode(&dir.join(name), 0o600)?;
         }
-        let set = bundle(dir, dir, &profile.files)?;
+        let set = bundle(dir, dir, &profile)?;
         assert_eq!(set.files.len() + 3, NAMES.split_whitespace().count());
         assert_eq!(
             (&*set.psi, &*set.ebl),
@@ -360,9 +481,20 @@ mod tests {
         assert_eq!(&set.files["calib.nvm"][8..], b"combfdrdIMG4IM4Pbbcl");
         assert_eq!(set.files["bbcfg.bin"], b"\x01\0\0\0\x09\0\0\0bbcfg.bin");
         assert_eq!(set.files["SYS_SW.elf"], b"SYS_SW.elf");
+        // A file may be missing only if the profile says so.
+        std::fs::remove_file(dir.join("bbpc"))?;
+        std::fs::write(dir.join("mrc.dat"), [8; 0x400])?;
+        mode(&dir.join("mrc.dat"), 0o600)?;
+        assert!(bundle(dir, dir, &profile).is_err());
+        let mut other = profile.clone();
+        other.boot = Boot::Devlink;
+        other.optional = vec!["bbpac.der".to_owned()];
+        let set = bundle(dir, dir, &other)?;
+        assert_eq!(set.files["bbpac.der"], b"\x01\0\0\0\0\0\0\0");
+        assert_eq!((set.training.len(), set.files.len()), (0x400, 14));
         // The phone's own files stay private.
         mode(&dir.join("static.nvm"), 0o644)?;
-        assert!(bundle(dir, dir, &profile.files).is_err());
+        assert!(bundle(dir, dir, &other).is_err());
         Ok(())
     }
     /// The modem's side of a loader: what it says, and what it was told.
@@ -373,6 +505,7 @@ mod tests {
             file: File::from(OwnedFd::from(a)),
             buffer: vec![],
             deadline: now() + 2.0,
+            patience: 2.0,
         };
         modem.write_all(says)?;
         run(&mut ch)?;
@@ -387,6 +520,7 @@ mod tests {
             psi: vec![1],
             ebl: vec![2, 3],
             ticket: vec![4, 4, 4],
+            training: vec![],
             files: [("SYS_SW.elf".to_owned(), vec![5, 6])].into(),
         }
     }
@@ -411,7 +545,7 @@ mod tests {
     fn a_whole_start_through_the_boot_port() -> Result<()> {
         let start = |ch: &mut Channel| {
             let mode = first_stage(ch, &inputs().psi)?;
-            second_stage(ch, &inputs(), mode)
+            second_stage(ch, &inputs(), Boot::Port, mode)
         };
         // The second image goes with its checksum.
         let load = b"\0\0\0\0\x02\0\x02\0\x02\0\0\0\x02\x03\x01";
@@ -434,6 +568,117 @@ mod tests {
         ] {
             assert!(session(wrong, start).is_err());
         }
+        Ok(())
+    }
+
+    /// A synthetic XMM7560 after its first image, from the notes in
+    /// OrchardLinux/packages#97. Every transfer has to be exactly right.
+    struct Loader {
+        /// How the memory training ends, and the new result.
+        training: (u32, usize),
+        known: Vec<u8>,
+    }
+    impl Loader {
+        fn run(self, start: impl FnOnce(&mut Channel) -> Result<()>) -> Result<()> {
+            use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+            let (host, modem) = UnixDatagram::pair()?;
+            modem.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
+            let mut ch = Channel {
+                file: File::from(OwnedFd::from(host)),
+                buffer: vec![],
+                deadline: now() + 2.0,
+                patience: 2.0,
+            };
+            let modem = std::thread::spawn(move || self.talk(&modem));
+            let result = start(&mut ch);
+            drop(ch);
+            let modem = modem.join().unwrap();
+            result.and(modem)
+        }
+        fn talk(&self, modem: &std::os::unix::net::UnixDatagram) -> Result<()> {
+            let expect = |what: &str, wanted: &[u8]| -> Result<()> {
+                let mut data = vec![0; 8192];
+                let n = modem.recv(&mut data)?;
+                ensure!(data[..n] == *wanted, "unexpected {what}: {:?}", &data[..n]);
+                Ok(())
+            };
+            let head = [self.known.len() as u32, 0x20]
+                .map(u32::to_le_bytes)
+                .concat();
+            let mut order = [&head[..], &self.known].concat();
+            order[6] = order[0] ^ 0x20;
+            order[7] = order[1];
+            expect("training", &order)?;
+            let (result, size) = self.training;
+            let mut reply = [size as u32, 5, result].map(u32::to_le_bytes).concat();
+            if result == 0 {
+                reply.resize(12 + size, 0x77);
+            }
+            modem.send(&reply)?;
+            if result > 1 || (result == 0 && !(0x400..=0x800).contains(&size)) {
+                return Ok(());
+            }
+            expect("ticket request", b"\0\0\0\0\xee\0\xee\0")?;
+            modem.send(&[9; 0x4c])?;
+            expect("ticket", b"\x03\0\x04\x04\x04")?;
+            // Longer entries than on the XMM7480.
+            modem.send(&[&b"\xc1\x0e\0\0\x02\0\0\0"[..], &[7; 2 * 0x70]].concat())?;
+            expect("end of the ticket", b"\xc1\x0e")?;
+            expect("second image", b"\0\0\0\0\x02\0\x02\0")?;
+            modem.send(b"\0\xaa")?;
+            expect("length", b"\x02\0\0\0")?;
+            modem.send(b"\xcc\xcc")?;
+            expect("second image without a checksum", b"\x02\x03")?;
+            modem.send(b"\0\xa5")?;
+            modem.send(&wants_files())?;
+            expect("start", &GETS_FILES[..24])?;
+            expect("file", &GETS_FILES[24..28])?;
+            expect("end", &GETS_FILES[28..])
+        }
+    }
+
+    #[test]
+    fn a_modem_that_trains_its_memory_first() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let kept = tmp.path().join("memory-training.dat");
+        let own = vec![6; 0x400];
+        let start = |ch: &mut Channel| {
+            tune(ch, &own, &kept)?;
+            second_stage(ch, &inputs(), Boot::Devlink, SECURE)
+        };
+        let try_it = |training, known: &[u8]| {
+            let known = known.to_vec();
+            Loader { training, known }.run(start)
+        };
+        // The phone's own result fits.
+        try_it((1, 0), &own)?;
+        assert!(!kept.exists());
+        // It does not, and the modem sends a new one, to be used from then on.
+        try_it((0, 0x800), &own)?;
+        assert_eq!(private_file(&kept, TRAINING)?, [0x77; 0x800]);
+        try_it((1, 0), &[0x77; 0x800])?;
+        // A failure takes the service back to the phone's own.
+        assert!(try_it((3, 0), &[0x77; 0x800]).is_err());
+        assert!(!kept.exists());
+        for wrong in [(0, 0x3ff), (0, 0x801), (2, 0), (9, 0)] {
+            assert!(try_it(wrong, &own).is_err());
+            assert!(!kept.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_first_training_starts_from_nothing() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let kept = tmp.path().join("memory-training.dat");
+        let start = |ch: &mut Channel| {
+            tune(ch, &[], &kept)?;
+            second_stage(ch, &inputs(), Boot::Devlink, SECURE)
+        };
+        let training = (0, 0x400);
+        let known = vec![];
+        Loader { training, known }.run(start)?;
+        assert_eq!(private_file(&kept, TRAINING)?.len(), 0x400);
         Ok(())
     }
 }

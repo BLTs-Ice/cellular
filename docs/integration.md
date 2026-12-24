@@ -71,6 +71,8 @@ Files provisioned by hand go before the installed ones. Under
 | --- | --- |
 | `firmware/bbcl` and `firmware/bbpc` | Original sealed factory envelopes |
 | `firmware/ios/` | Signed modem ticket, images, provisioning and configuration files. The [device profile](#adding-another-board) lists them |
+| `firmware/ios/mrc.dat` | Result of the memory training under iOS, for a modem with the boot method `devlink`. Without it the modem trains from the start |
+| `memory-training.dat` | Written by the service if the modem sends a new result. It goes before `mrc.dat`, which stays as it is |
 | `default-bundle/` | If available, board-specific signed PRI and global settings with their corresponding property lists |
 
 Keep firmware directories private to root (0700) and private files at 0600.
@@ -714,9 +716,10 @@ only if the device at that PCI address has the profile's vendor and device ID.
 | `compatible` | The board in the device tree, such as `apple,d211` |
 | `vendor`, `device` | PCI IDs as sysfs shows them. The vendor is always Intel |
 | `address` | PCI address of the modem, such as `0000:01:00.0` |
-| `boot` | How the modem takes its first image, `psi_ram.bin`. `port`: through `/dev/wwan0xmmboot0`, which is there from the start |
+| `boot` | How the modem takes its first image, `psi_ram.bin`. `port`: through `/dev/wwan0xmmboot0`, which is there from the start. `devlink`: the driver takes it with `devlink dev flash` and opens the port afterwards. Such a modem trains its memory before the second image, `ebl.bin`, and takes that one without a checksum |
 | `firmware` | Apple's name for the modem, such as `ice17`. An Orchard installation keeps the phone's own files in `/usr/lib/firmware/apple/NAME` and the public settings in `NAME-default` next to it |
 | `files` | What the boot loader may ask for. The service refuses to start the modem if one is missing, and to send any other file. `bbticket.der`, `psi_ram.bin` and `ebl.bin` are always needed and not listed |
+| `optional` | Those of `files` that a phone may not have. The modem gets them empty. May be left out |
 | `networks` | `2g`, `3g` and `4g`, or the first of them |
 | `pri` | Name of the board's signed settings in the public bundle |
 | `validation` | `untested` until someone has tried the board. For readers only |

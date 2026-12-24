@@ -21,6 +21,9 @@ const INTEL: u16 = 0x8086;
 pub enum Boot {
     /// Through the boot port, which is there from the start.
     Port,
+    /// The driver takes it from devlink and opens the boot port afterwards.
+    /// The memory has to be trained before the others follow.
+    Devlink,
 }
 
 /// What the service has to know about the modem of one board. The files are
@@ -33,6 +36,8 @@ pub struct Profile {
     firmware: String,
     /// What the modem's boot loader may ask for.
     pub files: Vec<String>,
+    /// Those of them that a phone may not have. They go out empty.
+    pub optional: Vec<String>,
     pub networks: Vec<String>,
     /// The kernel knows the modem's sound link. Without it no call has sound.
     pub voice: bool,
@@ -80,10 +85,15 @@ impl Profile {
             compatible: text("compatible")?,
             boot: match v["boot"].as_str()? {
                 "port" => Boot::Port,
+                "devlink" => Boot::Devlink,
                 _ => return None,
             },
             firmware: text("firmware")?,
             files: list("files")?,
+            optional: match v["optional"] {
+                Value::Null => vec![],
+                _ => list("optional")?,
+            },
             networks: list("networks")?,
             voice,
             pri: text("pri")?,
@@ -101,6 +111,9 @@ impl Profile {
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             && !p.files.is_empty()
             && p.files.iter().all(|f| is_file(f))
+            && p.optional
+                .iter()
+                .all(|f| p.files.contains(f) && !f.ends_with(".elf"))
             && (1..=3).contains(&p.networks.len())
             && p.networks[..] == ["2g", "3g", "4g"][..p.networks.len()]
             && p.pri
@@ -117,6 +130,11 @@ impl Profile {
     /// Where it puts Apple's settings for the board's modem.
     pub fn settings_folder(&self) -> PathBuf {
         Path::new(FIRMWARE).join(format!("{}-default", self.firmware))
+    }
+
+    /// What devlink calls the modem.
+    pub fn handle(&self) -> String {
+        format!("pci/{}", self.address)
     }
 
     /// The first bytes of the modem's PCI configuration space.
@@ -520,6 +538,14 @@ mod tests {
             assert_eq!(fs::read_to_string(driver.join("unbind"))?, expected);
             assert_eq!(fs::read_to_string(driver.join("bind"))?, expected);
         }
+        let mut other = good.clone();
+        other["boot"] = json!("devlink");
+        other["optional"] = json!(["b.nvm"]);
+        fs::write(folder.join("modem.json"), other.to_string())?;
+        let b = phone.board();
+        let p = b.detect().unwrap();
+        assert_eq!((p.boot, &p.optional[..]), (Boot::Devlink, &p.files[1..]));
+        assert_eq!(p.handle(), "pci/0000:0a:00.1");
         for (key, wrong) in [
             ("provider", json!("xmm7480")),
             ("compatible", json!("apple,d211")),
@@ -534,6 +560,9 @@ mod tests {
             ("files", json!(["A_1.elf", "../b.nvm"])),
             ("files", json!(["A_1.elf", 7])),
             ("files", json!(["A_1.elf.der"])),
+            ("optional", json!(["c.nvm"])),
+            ("optional", json!(["A_1.elf"])),
+            ("optional", json!("b.nvm")),
             ("networks", json!(["3g"])),
             ("pri", json!("overrides_D1/")),
         ] {

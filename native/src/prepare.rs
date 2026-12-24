@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use cellular::{
-    board::{Board, ROM, RPC},
+    board::{Board, RPC},
     RUN, STATE,
 };
 use std::{
@@ -45,7 +45,7 @@ fn step(began: f64, what: &str) {
     eprintln!("cellular: {what} after {:.1} s", now() - began);
 }
 
-fn until(end: f64, mut condition: impl FnMut() -> Result<bool>) -> Result<()> {
+pub fn until(end: f64, mut condition: impl FnMut() -> Result<bool>) -> Result<()> {
     while !condition()? {
         ensure!(now() < end, "modem readiness timeout");
         nap(0.25);
@@ -108,10 +108,9 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
     );
     let bound = |seconds| until(now() + seconds, || Ok(board.driven()));
     let port = || {
-        until(
-            now() + 10.0,
-            || Ok(board.present(ROM) || board.present(RPC)),
-        )
+        until(now() + 10.0, || {
+            Ok(firmware::waits(board) || board.present(RPC))
+        })
     };
     let mut fresh = false;
     if !board.driven() {

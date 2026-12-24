@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, Permissions},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -81,6 +81,8 @@ pub fn run(top: &Path, dest: &Path) -> Result<()> {
         "usr",
         "usr/lib",
         "usr/bin",
+        "usr/lib/firmware",
+        "usr/lib/firmware/cellular",
         "usr/lib/systemd",
         "usr/lib/systemd/system",
         "usr/lib/systemd/system-sleep",
@@ -132,6 +134,11 @@ pub fn run(top: &Path, dest: &Path) -> Result<()> {
         &dest.join("usr/lib/systemd/system-sleep/cellular"),
         0o755,
     )?;
+    // The kernel reads some modems' first image here. The service writes the
+    // file for that moment only. See firmware/flash.rs.
+    let link = dest.join("usr/lib/firmware/cellular/first-image.bin");
+    directories(link.parent().unwrap())?;
+    symlink("/run/cellular/first-image.bin", link)?;
     let mut staged = Vec::new();
     files(&lib, &mut staged)?;
     staged.sort();
