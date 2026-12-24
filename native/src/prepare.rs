@@ -147,7 +147,7 @@ pub fn ready(
     } else {
         None
     };
-    let apn = home.and_then(|home| apn(home).ok());
+    let apn = home.and_then(|home| apn(home).inspect_err(|e| Apn::missing(home, e)).ok());
     ensure!(
         attach(port, Some(state), told, apn)?,
         "automatic attach refused"

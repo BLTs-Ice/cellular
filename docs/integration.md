@@ -499,10 +499,10 @@ For mobile data the service reads
 [system database](https://gitlab.gnome.org/GNOME/mobile-broadband-provider-info).
 It considers enabled, general-purpose data entries for the exact MCC and
 MNC. It prefers `internet` only when the database lists it for that network.
-Otherwise a single eligible APN is required. The service never cycles through
-alternatives or supplies database passwords. APNs requiring credentials and
-automatic MVNO matching are unsupported. Plan-specific settings can differ
-even within a single network.
+Otherwise a single eligible APN is required. Without one, the log of the
+service says why. The service never cycles through alternatives or supplies
+database passwords. APNs requiring credentials and automatic MVNO matching are
+unsupported. Plan-specific settings can differ even within a single network.
 
 If your provider confirms a different Internet APN without credentials, use
 an optional root-owned regular file `/etc/cellular/apns.json` with mode

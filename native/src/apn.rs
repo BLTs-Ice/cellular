@@ -100,14 +100,28 @@ impl Apn {
         let (name, auth) = if let Some(pair) = candidates.get_key_value("internet") {
             pair
         } else {
-            ensure!(candidates.len() == 1, "select a data APN");
-            candidates.first_key_value().context("missing APN")?
+            ensure!(
+                candidates.len() < 2,
+                "{} in the provider list, none of them \"internet\"",
+                candidates.len()
+            );
+            candidates
+                .first_key_value()
+                .context("none in the provider list")?
         };
-        ensure!(!auth, "APN credentials required");
+        ensure!(!auth, "the one in the provider list needs a password");
         Ok(Self {
             name: name.clone(),
             home: Some(home),
         })
+    }
+
+    /// Say in the log why this SIM has no APN. The reasons above name none.
+    pub fn missing(home: Plmn, why: &anyhow::Error) {
+        eprintln!(
+            "cellular: no data APN for {}: {why}. Set it in {OVERRIDES}",
+            home.key()
+        );
     }
 
     pub fn field(&self) -> Vec<u8> {
@@ -179,6 +193,15 @@ mod tests {
                 r#"<apns><apn mcc="001" mnc="01" apn="legacy" type="default"/><apn mcc="001" mnc="01" {extra} type="default"/></apns>"#
             )
         };
+        let why = |db: &str| {
+            let e = Apn::from_database(home, db.as_bytes()).err().unwrap();
+            e.to_string()
+        };
+        assert_eq!(
+            why(&db(r#"apn="alternative""#)),
+            r#"2 in the provider list, none of them "internet""#
+        );
+        assert_eq!(why("<apns></apns>"), "none in the provider list");
         for attrs in [
             r#"apn="alternative""#,
             r#"apn="internet" user="test""#,

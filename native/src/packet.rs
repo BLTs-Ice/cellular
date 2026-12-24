@@ -1,6 +1,6 @@
 //! Ownership of the internet context survives RPC reconnects. A late STOP
 //! response must not retire a different session, even after a CID is reused.
-use crate::{apn::Apn, ari::*, network, sys::*};
+use crate::{apn::Apn, ari::*, carrier::Plmn, network, sys::*};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -69,6 +69,8 @@ pub struct Session {
     pub v4_only: bool,
     pub swept: bool,
     pub apn: Option<Apn>,
+    /// The home network whose missing APN is in the log already.
+    pub no_apn: Option<Plmn>,
     pub timed_out: bool,
     pub dual: bool,
     pub rejected: bool,

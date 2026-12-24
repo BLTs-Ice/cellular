@@ -1,4 +1,5 @@
 use super::*;
+use crate::apn::Apn;
 
 /// A report about an earlier session with the same number comes within this
 /// time, if at all.
@@ -251,7 +252,12 @@ impl Service {
             self.radio.ps_home && !self.radio.roaming,
             "home network required"
         );
-        let apn = self.host.apn(card.home).map_err(|_| notice!("data_apn"))?;
+        let apn = self.host.apn(card.home).map_err(|e| {
+            if self.data.no_apn.replace(card.home) != Some(card.home) {
+                Apn::missing(card.home, &e);
+            }
+            notice!("data_apn")
+        })?;
         if self.data.uncertain || self.data.starting.is_some() {
             ensure!(
                 self.data.apn.as_ref() == Some(&apn),
