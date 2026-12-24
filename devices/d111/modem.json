@@ -1,0 +1,28 @@
+{
+  "provider": "xmm7360",
+  "compatible": "apple,d111",
+  "vendor": "0x8086",
+  "device": "0x7360",
+  "address": "0000:03:00.0",
+  "slot": "0000:00:03",
+  "boot": "port",
+  "firmware": "ice16",
+  "files": [
+    "SYS_SW.elf",
+    "TDSFW.elf",
+    "LTEFW.elf",
+    "dynamic.nvm",
+    "static.nvm",
+    "calib.nvm",
+    "prov.der",
+    "bbpac.der",
+    "bbcfg.bin"
+  ],
+  "networks": [
+    "2g",
+    "3g",
+    "4g"
+  ],
+  "pri": "overrides_D101_D111",
+  "validation": "untested"
+}

@@ -50,6 +50,12 @@ fn run() -> Result<u8> {
     );
     integrity::check(pkg, uid)?;
     let board = Board::system(pkg.to_owned());
+    if mode.is_empty() && board.detect().is_none() && board.power_slot(true).unwrap_or(false) {
+        let end = sys::now() + 5.0;
+        while board.detect().is_none() && sys::now() < end {
+            sys::nap(0.1);
+        }
+    }
     if mode.is_empty() && board.detect().is_none() {
         // Not a failure. systemd would start the service again and again.
         eprintln!("cellular: no supported modem on this device");

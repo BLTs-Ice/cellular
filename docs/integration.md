@@ -716,6 +716,7 @@ only if the device at that PCI address has the profile's vendor and device ID.
 | `compatible` | The board in the device tree, such as `apple,d211` |
 | `vendor`, `device` | PCI IDs as sysfs shows them. The vendor is always Intel |
 | `address` | PCI address of the modem, such as `0000:01:00.0` |
+| `slot` | Optional PCI hotplug slot address matching `/sys/bus/pci/slots/*/address`, such as `0000:00:03`, for a modem left powered off at boot |
 | `boot` | How the modem takes its first image, `psi_ram.bin`. `port`: through `/dev/wwan0xmmboot0`, which is there from the start. `devlink`: the driver takes it with `devlink dev flash` and opens the port afterwards. Such a modem trains its memory before the second image, `ebl.bin`, and takes that one without a checksum |
 | `firmware` | Apple's name for the modem, such as `ice17`. An Orchard installation keeps the phone's own files in `/usr/lib/firmware/apple/NAME` and the public settings in `NAME-default` next to it |
 | `files` | What the boot loader may ask for. The service refuses to start the modem if one is missing, and to send any other file. `bbticket.der`, `psi_ram.bin` and `ebl.bin` are always needed and not listed |
