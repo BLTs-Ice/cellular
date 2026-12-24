@@ -52,6 +52,8 @@ pub(super) struct Cell {
     pub rat: u32,
     pub sessions: BTreeMap<u32, String>,
     closing: BTreeSet<u32>,
+    /// After a call on 2G it takes this much longer to close them.
+    pub slow_end: f64,
     pub next: u32,
     /// Numbers of closed sessions are used again.
     pub reuse: bool,
@@ -350,6 +352,7 @@ impl Modem {
                 rat: 3,
                 sessions: BTreeMap::new(),
                 closing: BTreeSet::new(),
+                slow_end: 0.,
                 next: 0,
                 reuse: false,
                 calls: BTreeSet::new(),
@@ -457,8 +460,12 @@ fn serve(cell: &Arc<Mutex<Cell>>, far: UnixStream) {
                 pace::set(PACE);
                 nap(CLOSING);
                 // The network learns of the end only after the call.
-                while cell.lock().unwrap().suspended() {
-                    nap(0.1);
+                if cell.lock().unwrap().suspended() {
+                    while cell.lock().unwrap().suspended() {
+                        nap(0.1);
+                    }
+                    let more = cell.lock().unwrap().slow_end;
+                    nap(more);
                 }
                 let mut state = cell.lock().unwrap();
                 state.sessions.remove(&id);

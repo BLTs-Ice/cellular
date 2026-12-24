@@ -201,6 +201,39 @@ fn the_network_may_close_both_sessions() -> Result<()> {
     volte_returns(&mut rig, 60.)
 }
 
+/// The network takes a call to 2G, and the modem keeps the old session
+/// through it. Back on 4G it closes that at once or after some seconds. Until
+/// then it refuses a new one.
+#[test]
+fn volte_waits_for_the_modem_after_a_call_on_2g() -> Result<()> {
+    for slow in [0., 7.] {
+        let (mut rig, _worker) = volte()?;
+        let mut cell = rig.modem.cell();
+        let started = cell.count((3, 258));
+        (cell.rat, cell.slow_end) = (1, slow);
+        drop(cell);
+        rig.modem.ring(3)?;
+        rig.s.radio.poll = 0.;
+        rig.until(5., |s| {
+            s.state["call"] == "incoming" && s.state["ims"] == ""
+        })?;
+        assert_eq!(request(&mut rig.s, b"answer\n")?, "ok call=3\n");
+        rig.run(15.)?;
+        assert_eq!(request(&mut rig.s, b"hang-up\n")?, "ok call=3\n");
+        rig.until(2., |s| s.state["call"] == "idle")?;
+        rig.modem.cell().rat = 3;
+        rig.s.radio.poll = 0.;
+        if slow > 0. {
+            rig.run(3.)?;
+            // The phone stays awake until VoLTE is back.
+            assert!(rig.s.power.holding());
+        }
+        volte_returns(&mut rig, slow + 5.)?;
+        assert_eq!(rig.modem.cell().count((3, 258)), started + 1);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_number_that_the_modem_uses_again_is_no_conflict() -> Result<()> {
     let (mut rig, _worker) = volte()?;

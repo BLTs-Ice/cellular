@@ -85,8 +85,15 @@ pub struct Leftover {
     lost: f64,
     next: f64,
     tries: u8,
+    /// The modem has agreed to close these, but has not reported the end.
+    closing: BTreeSet<u32>,
+    /// From when on it can do so.
+    closing_from: Option<f64>,
 }
 const LOST: f64 = 30.;
+/// The modem keeps the sessions through a call over 2G. Back on 4G it closes
+/// them at once or, on some networks every third time, after 6 to 7 s.
+const CLOSING: f64 = 10.;
 const AGAIN: f64 = 30.;
 const TRIES: u8 = 3;
 impl Leftover {
@@ -102,6 +109,7 @@ impl Leftover {
         if f.key == (3, 770) && f.instance() {
             if let Some(id) = f.num(2) {
                 self.open.remove(&id);
+                self.closing.remove(&id);
             }
         } else if let Some(id) = activated(f) {
             self.open.insert(id);
@@ -114,6 +122,14 @@ impl Leftover {
     pub fn adopt(&mut self, p: &Pdn) {
         self.open.extend(p.open());
         (self.next, self.tries) = (0., 0);
+    }
+    /// Whether to wait with the next session, now that there is 4G for it.
+    /// The modem would refuse it as long as an old one is still closing.
+    pub fn closing(&mut self, t: f64) -> bool {
+        if !self.closing.is_empty() && t - *self.closing_from.get_or_insert(t) >= CLOSING {
+            self.closing.clear();
+        }
+        !self.closing.is_empty()
     }
     /// The next session has to wait.
     pub fn blocks(&self) -> bool {
@@ -351,14 +367,23 @@ impl Service {
             let data = self.saved_cid() == Some(id)
                 || self.data.active.contains_key(&id)
                 || [self.data.accepted, self.data.starting].contains(&Some(id));
+            let mut agreed = false;
             let answered = data
                 || match self.request((3, 259), ints(&[(1, 0), (3, id), (5, 0), (6, 255)]), 8.) {
-                    Ok(_) => true,
+                    Ok(f) => {
+                        agreed = f.num(3) == Some(0);
+                        true
+                    }
                     Err(e) if e.is::<Lost>() => return,
                     Err(e) => e.is::<Rejected>(),
                 };
             if answered {
-                self.ims.leftover.open.remove(&id);
+                let left = &mut self.ims.leftover;
+                // It may have reported the end before it answered.
+                if left.open.remove(&id) && agreed {
+                    left.closing.insert(id);
+                    left.closing_from = None;
+                }
                 self.data.other.remove(&id);
             }
         }

@@ -410,6 +410,10 @@ impl Service {
         if path == Access::Lte && policy.wifi.enabled && wait && !policy.wifi.hold {
             return Ok(());
         }
+        if path == Access::Lte && self.ims.leftover.closing(t) {
+            self.ims.change_until = t + CHANGE;
+            return Ok(());
+        }
         self.ims.access = Some(path);
         if path == Access::Wifi {
             self.ims.bound = self.ims.link.clone();
