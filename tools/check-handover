@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Route and rollback test in a fresh Linux network namespace. No physical
-# link is moved in. The test itself requires another empty namespace.
+# Route tests in a fresh Linux network namespace: the handover of a call with
+# its rollback, and the data link. No physical link is moved in. The tests
+# themselves require another empty namespace.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ulimit -c 0
 exe=$(timeout -k 5 180 cargo test --frozen --target-dir out/target --bin cellulard --no-run --message-format=json |
   sed -n '/"test":true},/s/.*"executable":"\([^"]*\)".*/\1/p')
 test -x "$exe"
-t=service::ims::wifi::relay::roundtrip::continuity
-"$exe" --ignored --list --exact "$t" | grep -Fx "$t: test"
+tests=(service::ims::wifi::relay::roundtrip::continuity network::bearer::)
+for t in "${tests[@]}"; do
+  "$exe" --ignored --list "$t" | grep ": test$"
+done
 # Give the namespace guard a readable PID 1 of its own. The test opens a
 # second network namespace and must see a different inode there.
 timeout -k 3 35 unshare --user --map-root-user --net --pid --fork --mount-proc -- \
   bash -c 'test "$$" = 1 || exit 2; "$@"; exit $?' fixture \
-  "$exe" --ignored --test-threads=1 --exact "$t" --nocapture
+  "$exe" --ignored --nocapture "${tests[@]}"

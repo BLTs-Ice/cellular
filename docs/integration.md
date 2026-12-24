@@ -513,6 +513,13 @@ The override applies to the next Internet connection. Keep credentials and
 subscriber identifiers out of this file. MMS, IMS and emergency APNs cannot
 be used as Internet overrides.
 
+The service asks for IPv4 and IPv6 in one session. If the network assigns
+both, only IPv4 is used, and IPv6 stays off on the cellular link. IPv6 is
+set up if the network assigns nothing else. Such a session has no IPv4 of
+its own: programs reach IPv4-only servers only through the DNS64 of the
+network. The network may report the APN with the operator part of the home
+network appended, as in `data.example.mnc007.mcc001.gprs`.
+
 The voice service derives the standard IMS domain, EAP identity and ePDG
 name from the SIM using [3GPP TS 23.003](https://www.etsi.org/deliver/etsi_ts/123000_123099/123003/18.06.00_60/ts_123003v180600p.pdf).
 The APN database supplies no entitlement or operator-specific IMS settings.

@@ -73,8 +73,8 @@ fn servers(f: &Frame) -> Option<Vec<Ipv4Addr>> {
         return None;
     }
     let mut out = Vec::new();
-    for i in 0..n {
-        let ip = ipv4(&pco[360 + i * 24..384 + i * 24])?;
+    // A dual-stack network may name an IPv6 server next to the IPv4 one.
+    for ip in (0..n).filter_map(|i| ipv4(&pco[360 + i * 24..384 + i * 24])) {
         push_unique(&mut out, ip);
     }
     Some(out)
@@ -354,6 +354,14 @@ fn configure_link_v6(dev: &str, ip: &str) -> Result<()> {
     verify_route_v6(dev, "2606:4700:4700::1111")
 }
 fn configure_link(dev: &str, ip: &str) -> Result<()> {
+    // A dual-stack network announces an IPv6 prefix here as well. The kernel
+    // would take it and send IPv6 traffic this way even while Wi-Fi is on.
+    let v6 = Path::new("/proc/sys/net/ipv6/conf")
+        .join(dev)
+        .join("disable_ipv6");
+    if v6.exists() {
+        fs::write(v6, "1")?;
+    }
     run(&["ip", "link", "set", "dev", dev, "mtu", "1450", "up"], 15)?;
     let links = list(&["ip", "-j", "-4", "addr", "show", "dev", dev])?;
     let info = links
@@ -556,29 +564,32 @@ pub fn clear() {
         }
     }
     if let Ok(dev) = interface() {
-        let _ = dns_routes(&dev, &[], false);
-        let _ = dns_routes(&dev, &[], true);
-        for link in list(&["ip", "-j", "-4", "addr", "show", "dev", &dev]).unwrap_or_default() {
-            for item in link["addr_info"].as_array().into_iter().flatten() {
-                if item["label"] == format!("{dev}:pdp") && item["prefixlen"] == 32 {
-                    if let Ok(ip) = addr(&item["local"]) {
-                        let _ = run(
-                            &[
-                                "ip", "-4", "route", "del", "default", "dev", &dev, "src", &ip,
-                            ],
-                            15,
-                        );
-                        let _ = run(
-                            &["ip", "-4", "addr", "del", &format!("{ip}/32"), "dev", &dev],
-                            15,
-                        );
-                    }
+        clear_link(&dev);
+    }
+}
+fn clear_link(dev: &str) {
+    let _ = dns_routes(dev, &[], false);
+    let _ = dns_routes(dev, &[], true);
+    for link in list(&["ip", "-j", "-4", "addr", "show", "dev", dev]).unwrap_or_default() {
+        for item in link["addr_info"].as_array().into_iter().flatten() {
+            if item["label"] == format!("{dev}:pdp") && item["prefixlen"] == 32 {
+                if let Ok(ip) = addr(&item["local"]) {
+                    let _ = run(
+                        &[
+                            "ip", "-4", "route", "del", "default", "dev", dev, "src", &ip,
+                        ],
+                        15,
+                    );
+                    let _ = run(
+                        &["ip", "-4", "addr", "del", &format!("{ip}/32"), "dev", dev],
+                        15,
+                    );
                 }
             }
         }
-        let _ = run(&["ip", "-6", "addr", "flush", "dev", &dev], 15);
-        let _ = run(&["ip", "-6", "route", "flush", "dev", &dev], 15);
     }
+    let _ = run(&["ip", "-6", "addr", "flush", "dev", dev], 15);
+    let _ = run(&["ip", "-6", "route", "flush", "dev", dev], 15);
 }
 
 /// Before the driver goes away.
@@ -671,6 +682,8 @@ pub fn probe() -> Result<u8> {
 }
 
 #[cfg(test)]
+mod bearer;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ari::{field, int};
@@ -727,7 +740,7 @@ mod tests {
         pco[356] = 2;
         pco[360..384].copy_from_slice(&dns);
         pco[384..408].copy_from_slice(&dns);
-        let f = Frame {
+        let mut f = Frame {
             key: (3, 769),
             seq: 0,
             trx: 0,
@@ -751,6 +764,12 @@ mod tests {
                 vec!["192.168.10.110".to_owned()],
             )
         );
+        // An IPv6 server in the first place does not hide the IPv4 one.
+        let pco = &mut f.fields.last_mut().unwrap().data;
+        pco[360..384].fill(0);
+        pco[360] = 2;
+        pco[364..380].copy_from_slice(&"2001:db8::53".parse::<Ipv6Addr>()?.octets());
+        assert_eq!(activation(&f, &apn).unwrap(), record);
         Ok(())
     }
 

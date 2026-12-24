@@ -213,6 +213,11 @@ replaces the WWAN device and an isolated peer replaces the outside
 network. This checks Linux routing and socket continuity. It does not
 exercise a SIM, a carrier gateway, IPsec, SIP negotiation or speech.
 
+The same command checks the data link. Another TUN stands in for the modem,
+and a small router behind it announces IPv6 prefixes. The tests connect,
+reconnect and change between IPv4 and IPv6, with forwarding turned on and
+with a network that announces no prefix. They do not touch NetworkManager.
+
 For a field test, start an answered VoLTE call with Wi-Fi disconnected,
 then join a known network. Confirm the same dialog, a switch in
 [`cellular ims status`](integration.md#returning-an-answered-lte-call-to-wi-fi),
