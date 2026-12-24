@@ -96,6 +96,14 @@ impl Service {
             self.emit(&json!({"event":"sim","kind":"state",
                 "state":status.lock.label(),"enabled":status.enabled}));
         }
+        if status.lock == Lock::Absent && self.board.slot_power().is_some() {
+            self.clear_link(true)?;
+            self.detach();
+            self.radio.sim.status = status;
+            self.radio.sim.waiting = true;
+            self.start.powered_off();
+            let _ = self.host.power_slot(&self.board, false);
+        }
         Ok(())
     }
 

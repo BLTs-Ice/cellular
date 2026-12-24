@@ -172,6 +172,9 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
     let began = now();
     let lock = OpenOptions::new().append(true).create(true).open(LOCK)?;
     lock.try_lock()?;
+    if board.detect().is_none() && board.power_slot(true).unwrap_or(false) {
+        until(now() + 5.0, || Ok(board.detect().is_some()))?;
+    }
     ensure!(
         Path::new(RUN).is_dir() && board.detect().is_some(),
         "unknown device"
