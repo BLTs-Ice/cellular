@@ -21,9 +21,11 @@ its older PCM helper is running, the provider leaves the audio to that helper.
 Install `cellular-intel` for the Intel XMM7480. It provides one client,
 `/usr/bin/cellular`, and the disabled system unit
 [`cellular.service`](../packaging/cellular.service). The unit requires an
-explicit `/etc/cellular/enabled` marker, PCI endpoint `0000:01:00.0`, the
-device's activation ticket and a signed modem boot ticket. The staging tool
-does not create the marker or provision the modem.
+explicit `/etc/cellular/enabled` marker, the device's activation ticket and a
+signed modem boot ticket. The service ends at once, without an error, if the
+phone has no [device profile](#adding-another-board) or its modem is not in
+the place that the profile gives. The staging tool does not create the marker
+or provision the modem.
 [Local device inputs](#local-device-inputs) tells where they come from.
 
 ## Moving from a pre-release installation
@@ -547,7 +549,7 @@ serial numbers, carrier names, addresses and free-form errors.
 | Result | Interpretation |
 | --- | --- |
 | `unsupported-or-undetected` | No matching device tree and Intel PCI ID. Expected on a development computer. |
-| `iosm` is false | The XMM transport has not bound to the expected PCI endpoint. |
+| `iosm` is false | The XMM transport has not bound to the modem at the PCI address in the device profile. |
 | `port` is `rom` | The temporary signed boot interface exists. Registration has not been established. |
 | `port` is `runtime` | The RPC port belongs to that PCI endpoint. Check service registration separately. |
 | `port` is `unavailable` | No matching character device is present, or its ownership could not be verified. |

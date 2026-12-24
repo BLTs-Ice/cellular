@@ -50,6 +50,11 @@ fn run() -> Result<u8> {
     );
     integrity::check(pkg, uid)?;
     let board = Board::system(pkg.to_owned());
+    if mode.is_empty() && board.detect().is_none() {
+        // Not a failure. systemd would start the service again and again.
+        eprintln!("cellular: no supported modem on this device");
+        return Ok(0);
+    }
     match mode {
         "--probe-link" => return network::probe(),
         "--prepare" | "--restart" => prepare::prepare(&board, mode == "--restart")?,

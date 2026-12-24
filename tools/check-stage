@@ -27,11 +27,13 @@ test ! -e ../systemd/system/d211-cellular.service
 test -x ../systemd/system-sleep/cellular
 test -s ../../share/licenses/cellular/LICENSE
 test -s ../../share/licenses/cellular/packaging/voice.sha256
-for condition in /etc/cellular/enabled /var/lib/cellular/activation-ticket.der \
-    '|/var/lib/cellular/firmware/ios/bbticket.der' \
-    '|/usr/lib/firmware/apple/ice17/bbticket.der'; do
-  grep -Fxq "ConditionPathExists=$condition" "$unit"
+for condition in '=/etc/cellular/enabled' '=/var/lib/cellular/activation-ticket.der' \
+    '=|/var/lib/cellular/firmware/ios/bbticket.der' \
+    'Glob=|/usr/lib/firmware/apple/ice[0-9]*/bbticket.der'; do
+  grep -Fxq "ConditionPathExists$condition" "$unit"
 done
+# The unit is the same for every phone. The service looks for the modem.
+if grep -q '/sys/bus/pci' "$unit"; then exit 1; fi
 timeout -k 2 5 ../../bin/cellular --help | grep -q 'cellular doctor'
 test -z "$(find . \( -name '*.py' -o -name '*.pyc' -o -name '*.pyo' \) -print -quit)"
 report=$(timeout -k 2 5 ../../bin/cellular doctor)
