@@ -74,7 +74,7 @@ pub fn clock(port: &mut impl Radio) -> Result<()> {
 
 /// The home network of a card that can be read.
 pub fn home(port: &mut impl Radio) -> Result<Option<Plmn>> {
-    let sim = port.request((11, 258), vec![int(1, 0)], 12.0)?;
+    let sim = telephony::card(port, 12.)?;
     Ok(telephony::subscription(port, &sim).ok().map(|c| c.home))
 }
 

@@ -1,7 +1,7 @@
 //! A synthetic XMM7560, the modem of the iPhone XR. It knows the requests
 //! that a working start-up on that phone used, as written down for
-//! OrchardLinux/packages#97, and refuses all others. Nobody has tried this
-//! service on such a phone.
+//! OrchardLinux/packages#97, and refuses all others. It does not say who the
+//! subscriber is, which the first run of this service on such a phone showed.
 use super::{modem::*, *};
 use std::collections::BTreeSet;
 
@@ -24,9 +24,9 @@ const REPORTS: &[(u8, &[u16])] = &[
     (61, &[775, 779, 780]),
     (62, &[791, 792, 793]),
 ];
-/// Not in those notes, but the service cannot do without them. Someone with
-/// the phone has to confirm these first.
-const ASSUMED: &[Key] = &[
+/// Not in those notes, but the service cannot do without them. The phone has
+/// answered all of them since.
+const CONFIRMED: &[Key] = &[
     (1, 269),  // the state of the firmware
     (1, 271),  // its mode
     (4, 260),  // a message has been stored
@@ -105,7 +105,7 @@ impl Known {
             // Messages need the ticket, and the number of the service centre.
             (4, 262) => self.ticket && f.get(3).get(5).is_some_and(|&length| length > 1),
             (3, 259 | 264) | (7, 278 | 283) | (8, 258) | (9, 258) | (10, 260) | (11, 258) => true,
-            key => ASSUMED.contains(&key),
+            key => CONFIRMED.contains(&key),
         }
     }
 }
@@ -165,6 +165,34 @@ fn it_registers_and_carries_data_and_messages() -> Result<()> {
     let expected = |key: &Key| matches!(key, (1, 18) | (63, 263)) || settings.contains(&key.0);
     assert!(refused.iter().all(expected), "{refused:?}");
     assert!(!refused.contains(&(3, 258)) && !refused.contains(&(3, 257)));
+    Ok(())
+}
+
+/// With mobile data on.
+fn online() -> Result<Rig> {
+    let mut rig = phone()?;
+    prepare(&rig)?;
+    rig.attached()?;
+    assert!(request(&mut rig.s, b"data on\n")?.starts_with("ok"));
+    rig.until(60., |s| s.state["data"] == true)?;
+    Ok(rig)
+}
+
+#[test]
+fn another_card_ends_the_session_of_the_first() -> Result<()> {
+    let mut rig = online()?;
+    rig.modem.cell().identity[8] = 0x10;
+    rig.until(60., |s| s.state["data"] == false).map(drop)
+}
+
+#[test]
+fn a_card_that_cannot_be_read_for_a_while_is_not_another_one() -> Result<()> {
+    let mut rig = online()?;
+    let before = rig.modem.cell().count((11, 274));
+    rig.modem.cell().reject.insert((11, 274));
+    rig.run(60.)?;
+    assert!(rig.modem.cell().count((11, 274)) > before + 2);
+    assert_eq!(rig.s.state["data"], true);
     Ok(())
 }
 

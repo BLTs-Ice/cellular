@@ -59,6 +59,8 @@ pub(super) struct Cell {
     pub reuse: bool,
     pub calls: BTreeSet<u8>,
     pub asked: Vec<Key>,
+    /// The identity on the card, as in EF_IMSI.
+    pub identity: [u8; 9],
     /// Another modem, which refuses what it does not know.
     pub other: Option<other::Known>,
 }
@@ -88,19 +90,32 @@ impl Cell {
                 mode[8] = 1;
                 vec![(answer, vec![field(1, mode)])]
             }
-            (11, 258) => vec![(
-                answer,
-                vec![
+            (11, 258) => {
+                let mut card = vec![
                     ok(),
                     int(3, 5),
                     int(4, 2),
                     int(17, 3),
                     int(19, 2),
                     field(21, [3, 3, 10, 10]),
-                    field(15, [8, 0x09, 0x10, 0x70, 0, 0, 0, 0, 0]),
-                ],
-            )],
-            (11, 274) => vec![(answer, vec![int(3, 0), field(4, [4, 0, 0, 0, 0, 0, 0, 2])])],
+                ];
+                // The XMM7560 does not say who the subscriber is.
+                if self.other.is_none() {
+                    card.push(field(15, self.identity));
+                }
+                vec![(answer, card)]
+            }
+            (11, 274) => {
+                let file = match u16::from_le_bytes(f.get(5).try_into().unwrap()) {
+                    0x6f07 => self.identity.to_vec(),
+                    _ => vec![0, 0, 0, 2],
+                };
+                let head = [file.len() as u8, 0, 0, 0];
+                vec![(
+                    answer,
+                    vec![int(3, 0), field(4, [&head[..], &file].concat())],
+                )]
+            }
             (63, 263) => {
                 let mut table = vec![0; 8];
                 table[4] = 1;
@@ -357,6 +372,7 @@ impl Modem {
                 reuse: false,
                 calls: BTreeSet::new(),
                 asked: Vec::new(),
+                identity: [8, 0x09, 0x10, 0x70, 0, 0, 0, 0, 0],
                 other: None,
             })),
             phone: Arc::default(),

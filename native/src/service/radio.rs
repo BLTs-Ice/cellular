@@ -332,7 +332,7 @@ impl Service {
     }
 
     pub(super) fn bind_card_after_attach(&mut self) -> Result<()> {
-        let frame = self.request((11, 258), vec![int(1, 0)], 8.)?;
+        let frame = telephony::card(self, 8.)?;
         let current = telephony::subscription(self, &frame).context(notice!("sim_network"))?;
         self.bind_card(&current)
     }
@@ -367,7 +367,7 @@ impl Service {
         // registration poll even with data off, without reading extra EFs.
         let serial = self.radio.sim.serial;
         // A timed out SIM read alone is not evidence of a replacement.
-        let Ok(frame) = self.request((11, 258), vec![int(1, 0)], 8.) else {
+        let Ok(frame) = telephony::card(self, 8.) else {
             return Ok(());
         };
         if frame.instance() && self.radio.sim.serial == serial {

@@ -486,7 +486,8 @@ and [TS 51.011 §10.5.1](https://www.etsi.org/deliver/etsi_ts/151000_151099/1510
 ## SIM and network selection
 
 The signed files belong to the phone. The service obtains the home MCC and
-MNC from the active SIM's IMSI and the MNC length reported by EF_AD. It keeps
+MNC from the active SIM's IMSI and the MNC length reported by EF_AD. If the
+modem does not report the IMSI, the service reads it from the card. It keeps
 leading zeroes when looking up the network. A missing or invalid length
 blocks new Internet and IMS sessions. The service never guesses the length
 from a country, phone number or serving network. A change of subscriber

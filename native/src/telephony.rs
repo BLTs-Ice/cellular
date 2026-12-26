@@ -259,6 +259,19 @@ fn read_sim(port: &mut impl Radio, id: u16) -> Option<Vec<u8>> {
     Some(data.get(4..4 + len)?.to_vec())
 }
 
+/// What the modem says about the SIM, with the identity of the subscriber. The
+/// XMM7560 leaves that out, so it comes from the card then. The file (EF_IMSI,
+/// TS 31.102) and the field have the same layout.
+pub fn card(port: &mut impl Radio, seconds: f64) -> Result<Frame> {
+    let mut f = port.request((11, 258), vec![int(1, 0)], seconds)?;
+    if f.num(3) == Some(5) && !f.fields.iter().any(|v| v.tag == 15) {
+        if let Some(id) = read_sim(port, 0x6f07) {
+            f.fields.push(field(15, id));
+        }
+    }
+    Ok(f)
+}
+
 pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {
     ensure!(f.distinct() && f.num(3) == Some(5), "usim-unavailable");
     let admin = read_sim(port, 0x6fad).context("sip-identity")?;
@@ -266,7 +279,7 @@ pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {
 }
 
 pub fn sim(port: &mut impl Radio) -> Result<String> {
-    let f = port.request((11, 258), vec![int(1, 0)], 12.0)?;
+    let f = card(port, 12.)?;
     let ready = f.distinct() && f.num(3) == Some(5);
     let home = subscription(port, &f).ok().map(|s| s.home.key());
     let spn = if ready {
@@ -466,6 +479,34 @@ mod service_tests {
         );
         assert!(fake.asked[1].1.iter().all(|v| v.version == 0));
         assert_eq!(fake.asked[2].1[2].data.len(), 82);
+        Ok(())
+    }
+    #[test]
+    fn the_card_names_the_subscriber_if_the_modem_does_not() -> Result<()> {
+        let state = |n| vec![int(3, n), int(4, 2)];
+        let id = [8, 0x09, 0x10, 0x70, 0x11, 0x11, 0x11, 0x11, 0x11];
+        let file = [&[9, 0, 0, 0][..], &id].concat();
+        let mut fake = Fake {
+            asked: vec![],
+            responses: [
+                state(5),
+                vec![int(3, 0), field(4, file)],
+                vec![int(3, 0), field(4, [4, 0, 0, 0, 0, 0, 0, 2])],
+                // The card refuses.
+                state(5),
+                vec![int(3, 1)],
+                // It waits for its PIN.
+                state(2),
+            ]
+            .into(),
+        };
+        let f = card(&mut fake, 1.)?;
+        assert_eq!(fake.asked[1].1[2].data, 0x6f07u16.to_le_bytes());
+        assert_eq!(subscription(&mut fake, &f)?.home.key(), "001-07");
+        for _ in 0..2 {
+            assert!(card(&mut fake, 1.)?.get(15).is_empty());
+        }
+        assert_eq!(fake.asked.len(), 6);
         Ok(())
     }
     #[test]

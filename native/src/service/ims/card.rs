@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn subscription(port: &mut impl Radio) -> Result<Subscription> {
-    let f = port.request((11, 258), vec![int(1, 0)], 8.)?;
+    let f = telephony::card(port, 8.)?;
     // No IMS attempt was made. A locked or temporarily unreadable SIM
     // should not latch a permanent rejection for a later valid card.
     telephony::subscription(port, &f).context("usim-unavailable")

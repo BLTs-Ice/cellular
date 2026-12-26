@@ -150,8 +150,7 @@ impl Status {
 }
 
 pub fn read(port: &mut impl Radio) -> Result<Status> {
-    let frame = port.request((11, 258), vec![int(1, 0)], 12.)?;
-    Ok(Status::decode(&frame))
+    Ok(Status::decode(&crate::telephony::card(port, 12.)?))
 }
 
 /// Exactly one IBISimGenPinReq. The old PIN (or PUK) occupies the first

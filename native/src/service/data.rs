@@ -228,7 +228,7 @@ impl Service {
             mode.get(1).len() == 24 && word(mode.get(1), 8)? == 1,
             "not in normal mode"
         );
-        let sim = self.request((11, 258), vec![int(1, 0)], 12.)?;
+        let sim = telephony::card(self, 12.)?;
         ensure!(sim.require(3)? == 5, "SIM not ready");
         let card = telephony::subscription(self, &sim).context(notice!("sim_network"))?;
         self.bind_card(&card)?;
@@ -460,7 +460,11 @@ impl Service {
         match self.data_on() {
             Err(e) if !e.is::<radio::Interrupted>() => {
                 self.data.retry();
+                let before = self.state["error_code"].take();
                 self.error(&e);
+                if self.state["error_code"] != before {
+                    eprintln!("cellular: no mobile data: {}", describe(&e));
+                }
             }
             _ => {}
         }
