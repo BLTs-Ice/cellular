@@ -121,13 +121,6 @@ impl Start {
     pub(super) fn silent(&self) -> bool {
         self.silent
     }
-    /// The slot was switched off intentionally (for example, no SIM).
-    pub(super) fn powered_off(&mut self) {
-        self.seen = false;
-        self.misses = 0;
-        self.asked = 0.;
-        self.silent = false;
-    }
     pub(super) fn doubtful(&self) -> bool {
         self.misses > 0
     }
