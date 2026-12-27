@@ -50,7 +50,7 @@ fn run() -> Result<u8> {
     );
     integrity::check(pkg, uid)?;
     let board = Board::system(pkg.to_owned());
-    if mode.is_empty() && board.detect().is_none() && board.power_slot(true).unwrap_or(false) {
+    if mode.is_empty() && board.detect().is_none() && board.power_slot(true)? {
         let end = sys::now() + 5.0;
         while board.detect().is_none() && sys::now() < end {
             sys::nap(0.1);

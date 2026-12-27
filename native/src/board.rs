@@ -277,7 +277,10 @@ impl Board {
     /// The PCI hotplug slot power file for a modem powered on demand.
     pub fn slot_power(&self) -> Option<PathBuf> {
         let slot = self.profile()?.slot.as_deref()?;
-        for entry in fs::read_dir(self.path("/sys/bus/pci/slots")).ok()?.flatten() {
+        for entry in fs::read_dir(self.path("/sys/bus/pci/slots"))
+            .ok()?
+            .flatten()
+        {
             let dir = entry.path();
             if fs::read_to_string(dir.join("address"))
                 .ok()
