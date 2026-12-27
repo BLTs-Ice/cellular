@@ -322,7 +322,9 @@ impl Service {
             notice!("sim_busy")
         );
         if !self.host.known(&self.board) {
-            let _ = self.host.power_slot(&self.board, true);
+            self.host
+                .power_slot(&self.board, true)
+                .map_err(|_| notice!("start_failed"))?;
             self.radio.sim.waiting = false;
             self.start.silent = false;
             self.start.next = 0.;
