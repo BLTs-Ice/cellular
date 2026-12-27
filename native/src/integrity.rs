@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, fs, os::unix::fs::MetadataExt, path::Path};
 
 const REQUIRED: &[&str] = &[
     "cellulard",
+    "devices/d101/modem.json",
+    "devices/d111/modem.json",
     "devices/d201/modem.json",
     "devices/d211/modem.json",
     "devices/d221/modem.json",

@@ -9,6 +9,9 @@ pub(super) trait Host {
     fn known(&self, board: &Board) -> bool {
         board.detect().is_some()
     }
+    fn power_slot(&self, board: &Board, on: bool) -> Result<bool> {
+        board.power_slot(on)
+    }
     fn present(&self, board: &Board, port: &str) -> bool {
         board.present(port)
     }

@@ -56,6 +56,7 @@ pub struct Profile {
     pub pri: Option<String>,
     pub extras: Vec<Extra>,
     address: String,
+    slot: Option<String>,
     vendor: u16,
     device: u16,
 }
@@ -68,6 +69,18 @@ fn number(text: &str) -> Option<u16> {
 fn is_address(text: &str) -> bool {
     text.len() == 12
         && text.bytes().zip(*b"0000:00:00.0").all(|(c, like)| {
+            if like == b'0' {
+                c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+            } else {
+                c == like
+            }
+        })
+}
+
+/// A PCI hotplug slot address as sysfs writes it, such as 0000:00:03.
+fn is_slot(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().zip(*b"0000:00:00").all(|(c, like)| {
             if like == b'0' {
                 c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
             } else {
@@ -126,6 +139,10 @@ impl Profile {
                     .collect::<Option<_>>()?,
             },
             address: text("address")?,
+            slot: match v["slot"] {
+                Value::Null => None,
+                _ => Some(text("slot")?),
+            },
             vendor: number(v["vendor"].as_str()?)?,
             device: number(v["device"].as_str()?)?,
         };
@@ -134,6 +151,7 @@ impl Profile {
             && v["provider"] == format!("xmm{:04x}", p.device)
             && p.vendor == INTEL
             && is_address(&p.address)
+            && p.slot.as_deref().is_none_or(is_slot)
             && p.firmware
                 .strip_prefix("ice")
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -254,6 +272,38 @@ impl Board {
     /// The modem's wake permission for suspend, where the kernel has one.
     pub fn wake_file(&self) -> Option<PathBuf> {
         Some(self.sysfs()?.join("power/wakeup"))
+    }
+
+    /// The PCI hotplug slot power file for a modem powered on demand.
+    pub fn slot_power(&self) -> Option<PathBuf> {
+        let slot = self.profile()?.slot.as_deref()?;
+        for entry in fs::read_dir(self.path("/sys/bus/pci/slots")).ok()?.flatten() {
+            let dir = entry.path();
+            if fs::read_to_string(dir.join("address"))
+                .ok()
+                .is_some_and(|a| a.trim() == slot)
+            {
+                let power = dir.join("power");
+                if power.is_file() {
+                    return Some(power);
+                }
+            }
+        }
+        None
+    }
+
+    /// Switch the modem's PCI hotplug slot on or off. Returns Ok(true) if it
+    /// changed the state, Ok(false) if already there or no slot is configured.
+    pub fn power_slot(&self, on: bool) -> Result<bool> {
+        let Some(power) = self.slot_power() else {
+            return Ok(false);
+        };
+        let want = if on { "1" } else { "0" };
+        if fs::read_to_string(&power)?.trim() == want {
+            return Ok(false);
+        }
+        fs::write(&power, want)?;
+        Ok(true)
     }
 
     pub fn driven(&self) -> bool {
@@ -550,6 +600,50 @@ mod tests {
     }
 
     #[test]
+    fn the_modems_of_the_iphone_7_and_7_plus_are_described() -> Result<()> {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in ["d101", "d111"] {
+            let phone = Phone::new(package, name, "0000:03:00.0", "0x7360")?;
+            let b = phone.board();
+            let p = b.detect().unwrap();
+            assert_eq!(p.compatible, format!("apple,{name}"));
+            assert_eq!(p.boot, Boot::Port);
+            assert_eq!(p.files.len(), 9);
+            assert_eq!(p.slot.as_deref(), Some("0000:00:03"));
+            assert_eq!(p.pri.as_deref(), Some("overrides_D101_D111"));
+            assert!(!p.voice);
+            assert_eq!(p.capabilities(true)["volte"], false);
+            assert_eq!(p.capabilities(true)["wifi_calling"], false);
+            assert_eq!(p.folder(), Path::new("/usr/lib/firmware/apple/ice16"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hotplug_slot_power_matches_address_and_is_idempotent() -> Result<()> {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let phone = Phone::new(package, "d101", "0000:03:00.0", "0x7360")?;
+        let b = phone.board();
+        let other = b.path("/sys/bus/pci/slots/2");
+        let slot = b.path("/sys/bus/pci/slots/3");
+        fs::create_dir_all(&other)?;
+        fs::create_dir_all(&slot)?;
+        fs::write(other.join("address"), "0000:00:02\n")?;
+        fs::write(other.join("power"), "1\n")?;
+        fs::write(slot.join("address"), "0000:00:03\n")?;
+        fs::write(slot.join("power"), "0\n")?;
+        assert_eq!(b.slot_power(), Some(slot.join("power")));
+        assert!(!b.power_slot(false)?);
+        assert!(b.power_slot(true)?);
+        assert_eq!(fs::read_to_string(slot.join("power"))?, "1");
+        assert!(!b.power_slot(true)?);
+        assert!(b.power_slot(false)?);
+        assert_eq!(fs::read_to_string(slot.join("power"))?, "0");
+        assert_eq!(fs::read_to_string(other.join("power"))?, "1\n");
+        Ok(())
+    }
+
+    #[test]
     fn the_profile_tells_which_modem_and_where() -> Result<()> {
         let package = tempfile::tempdir()?;
         let folder = package.path().join("devices/x9");
@@ -600,6 +694,9 @@ mod tests {
             ("address", json!("0a:00.1")),
             ("address", json!("0000:0a:00.1/../x")),
             ("address", Value::Null),
+            ("slot", json!("0000:00:03.0")),
+            ("slot", json!("../3")),
+            ("slot", json!(1)),
             ("boot", json!("flash")),
             ("firmware", json!("../ice99")),
             ("files", json!([])),

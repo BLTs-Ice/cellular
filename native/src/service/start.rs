@@ -313,11 +313,21 @@ impl Service {
 
     /// The user asks for it. Only a call or other work can refuse it.
     pub(super) fn restart_modem(&mut self) -> Result<()> {
-        ensure!(self.host.known(&self.board), notice!("no_modem"));
+        ensure!(
+            self.host.known(&self.board) || self.board.slot_power().is_some(),
+            notice!("no_modem")
+        );
         ensure!(
             !self.occupied() && !self.start.running() && !self.host.busy(),
             notice!("sim_busy")
         );
+        if !self.host.known(&self.board) {
+            let _ = self.host.power_slot(&self.board, true);
+            self.radio.sim.waiting = false;
+            self.start.silent = false;
+            self.start.next = 0.;
+            return Ok(());
+        }
         self.start.silent = true;
         self.start.next = 0.;
         self.start_modem()
