@@ -90,12 +90,11 @@ fn der_elem(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 /// If prov.der is wrapped in IMG4/IM4P ("bbpv"), extract its inner OCTET STRING;
 /// otherwise return the raw DER unchanged.
 fn unwrap_prov(data: Vec<u8>) -> Result<Vec<u8>> {
-    let Some((0x30, body, trail)) = der_elem(&data) else {
-        return Ok(data);
-    };
-    if !trail.is_empty() {
+    if data.first() != Some(&0x30) {
         return Ok(data);
     }
+    let (_, body, trail) = der_elem(&data).context("invalid prov.der sequence")?;
+    ensure!(trail.is_empty(), "trailing data in prov.der");
     let Some((0x16, magic, rest)) = der_elem(body) else {
         return Ok(data);
     };
@@ -111,7 +110,10 @@ fn unwrap_prov(data: Vec<u8>) -> Result<Vec<u8>> {
         _ => return Ok(data),
     };
     let (ttag, kind, rest) = der_elem(im4p).context("invalid prov.der IM4P type")?;
-    ensure!(ttag == 0x16 && kind == b"bbpv", "unexpected prov.der IM4P type");
+    ensure!(
+        ttag == 0x16 && kind == b"bbpv",
+        "unexpected prov.der IM4P type"
+    );
     let (dtag, _desc, rest) = der_elem(rest).context("invalid prov.der IM4P description")?;
     ensure!(dtag == 0x16, "invalid prov.der IM4P description");
     let (ptag, payload, _) = der_elem(rest).context("invalid prov.der IM4P payload")?;
@@ -527,12 +529,15 @@ mod tests {
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("devices/d211/modem.json");
         let profile = Profile::load(&profile, "apple,d211", true).unwrap();
         assert_eq!(profile.folder(), Path::new("/usr/lib/firmware/apple/ice17"));
+        // A D211 bundle can contain an already extracted record.
+        const RAW_PROV: &str = "\x30\x07\x04\x05plain";
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         mode(dir, 0o700)?;
         for name in NAMES.split_whitespace() {
             let data = match name {
                 "bbcl" | "bbpc" => format!("combfdrdIMG4IM4P{name}"),
+                "prov.der" => RAW_PROV.to_owned(),
                 _ => name.to_owned(),
             };
             std::fs::write(dir.join(name), data)?;
@@ -546,6 +551,7 @@ mod tests {
         );
         assert_eq!(set.ticket, b"bbticket.der");
         assert_eq!(&set.files["calib.nvm"][8..], b"combfdrdIMG4IM4Pbbcl");
+        assert_eq!(&set.files["prov.der"][8..], RAW_PROV.as_bytes());
         assert_eq!(set.files["bbcfg.bin"], b"\x01\0\0\0\x09\0\0\0bbcfg.bin");
         assert_eq!(set.files["SYS_SW.elf"], b"SYS_SW.elf");
         // A file may be missing only if the profile says so.
@@ -774,7 +780,17 @@ mod tests {
         img4_body.extend_from_slice(&der(0x16, b"IMG4"));
         img4_body.extend_from_slice(&im4p);
         let img4 = der(0x30, &img4_body);
-        assert_eq!(unwrap_prov(img4)?, payload);
+        assert_eq!(unwrap_prov(img4.clone())?, payload);
+
+        // A bad outer length must not turn a wrapper into a raw record.
+        for wrapper in [&im4p, &img4] {
+            let mut short = wrapper.clone();
+            short.pop();
+            assert!(unwrap_prov(short).is_err());
+            let mut long = wrapper.clone();
+            long.push(0);
+            assert!(unwrap_prov(long).is_err());
+        }
 
         // Wrong IM4P type fails.
         let mut wrong_body = Vec::new();
@@ -790,7 +806,8 @@ mod tests {
 
         // Verify bundle() unwraps before prepending the 8-byte header.
         use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path, m| std::fs::set_permissions(path, std::fs::Permissions::from_mode(m));
+        let mode =
+            |path: &Path, m| std::fs::set_permissions(path, std::fs::Permissions::from_mode(m));
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("devices/d101/modem.json");
         let profile = Profile::load(&profile, "apple,d101", false).unwrap();
         let tmp = tempfile::tempdir()?;
