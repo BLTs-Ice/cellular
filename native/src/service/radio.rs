@@ -29,16 +29,19 @@ impl RadioState {
     pub(super) fn lte(&self) -> bool {
         self.ps_home && self.serving.is_some_and(|s| s.rat == 3)
     }
-    pub(super) fn permits_ims(&self, home: Plmn, lte: bool) -> bool {
+    pub(super) fn permits_ims(&self, home: Plmn, equivalent: &[Plmn], lte: bool) -> bool {
         if self.roaming || (lte && !self.lte()) {
             return false;
         }
         // Wi-Fi calling also works without a packet registration. While
-        // registered, a different PLMN must never select an IMS identity.
+        // registered, a different PLMN must never select an IMS identity
+        // unless the card lists it in EF_EHPLMN.
         !self.ps_home
-            || self
-                .serving
-                .is_some_and(|s| s.mcc == home.mcc && s.mnc == home.mnc)
+            || self.serving.is_some_and(|s| {
+                std::iter::once(home)
+                    .chain(equivalent.iter().copied())
+                    .any(|p| s.mcc == p.mcc && s.mnc == p.mnc)
+            })
     }
 
     fn registration(&mut self, f: &Frame) {
@@ -573,24 +576,27 @@ mod tests {
         let a = Subscription::new(b"001070000000000", 2)?.home;
         let b = Subscription::new(b"999432000000000", 3)?.home;
         let mut radio = RadioState::default();
-        assert!(radio.permits_ims(a, false));
-        assert!(!radio.permits_ims(a, true));
+        assert!(radio.permits_ims(a, &[], false));
+        assert!(!radio.permits_ims(a, &[], true));
         for (home, other) in [(a, b), (b, a)] {
             for reply in [false, true] {
                 radio.registration(&record(reply, home, 3, 0));
                 assert!(radio.ps_home && radio.lte());
-                assert!(radio.permits_ims(home, true));
-                assert!(radio.permits_ims(home, false));
-                assert!(!radio.permits_ims(other, true));
-                assert!(!radio.permits_ims(other, false));
+                assert!(radio.permits_ims(home, &[], true));
+                assert!(radio.permits_ims(home, &[], false));
+                assert!(!radio.permits_ims(other, &[], true));
+                assert!(!radio.permits_ims(other, &[], false));
+                assert!(radio.permits_ims(other, &[home], true));
+                assert!(radio.permits_ims(other, &[home], false));
                 radio.registration(&record(reply, home, 2, 0));
                 assert!(radio.ps_home && !radio.lte());
-                assert!(!radio.permits_ims(home, true));
-                assert!(radio.permits_ims(home, false));
+                assert!(!radio.permits_ims(home, &[], true));
+                assert!(radio.permits_ims(home, &[], false));
                 radio.registration(&record(reply, home, 2, 1));
                 assert!(!radio.ps_home);
-                assert!(!radio.permits_ims(home, false));
-                assert!(!radio.permits_ims(home, true));
+                assert!(!radio.permits_ims(home, &[], false));
+                assert!(!radio.permits_ims(home, &[], true));
+                assert!(!radio.permits_ims(other, &[home], true));
             }
         }
         Ok(())
@@ -624,8 +630,8 @@ mod tests {
             radio.registration(&bad);
             assert!(!radio.ps_home);
             assert!(!radio.lte());
-            assert!(!radio.permits_ims(home, true));
-            assert!(!radio.permits_ims(home, false));
+            assert!(!radio.permits_ims(home, &[], true));
+            assert!(!radio.permits_ims(home, &[], false));
         }
         Ok(())
     }

@@ -63,6 +63,8 @@ pub(super) struct Cell {
     pub asked: Vec<Key>,
     /// The identity on the card, as in EF_IMSI.
     pub identity: [u8; 9],
+    /// Equivalent home PLMNs on the card, as in EF_EHPLMN (0x6fd9).
+    pub ehplmn: Vec<u8>,
     /// Another modem, which refuses what it does not know.
     pub other: Option<other::Known>,
 }
@@ -110,6 +112,8 @@ impl Cell {
             (11, 274) => {
                 let file = match u16::from_le_bytes(f.get(5).try_into().unwrap()) {
                     0x6f07 => self.identity.to_vec(),
+                    0x6fd9 if !self.ehplmn.is_empty() => self.ehplmn.clone(),
+                    0x6fd9 => return vec![(answer, vec![int(3, 1)])],
                     _ => vec![0, 0, 0, 2],
                 };
                 let head = [file.len() as u8, 0, 0, 0];
@@ -380,6 +384,7 @@ impl Modem {
                 calls: BTreeSet::new(),
                 asked: Vec::new(),
                 identity: [8, 0x09, 0x10, 0x70, 0, 0, 0, 0, 0],
+                ehplmn: Vec::new(),
                 other: None,
             })),
             phone: Arc::default(),

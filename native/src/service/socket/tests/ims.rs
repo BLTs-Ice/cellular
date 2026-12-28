@@ -358,3 +358,26 @@ fn the_state_tells_how_long_a_registration_is_good_for() -> Result<()> {
     assert_eq!(rig.s.state["ims"], "volte");
     Ok(())
 }
+
+#[test]
+fn volte_registers_on_serving_network_listed_in_ehplmn() -> Result<()> {
+    let serving = crate::carrier::Plmn {
+        mcc: 1,
+        mnc: 410,
+        width: 3,
+    };
+    // Without EF_EHPLMN, a non-roaming serving network with another code carries
+    // data but does not start VoLTE.
+    let mut rig = Rig::with_ims(PACE)?;
+    rig.modem.cell().serving = serving;
+    rig.attached()?;
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.run(20.)?;
+    assert_eq!(rig.s.state["data"], true);
+    assert!(rig.modem.phone().workers.is_empty());
+
+    // Listing 001-410 in EF_EHPLMN (0x6fd9) permits VoLTE on that network.
+    rig.modem.cell().ehplmn = vec![0x00, 0x01, 0x14, 0xff, 0xff, 0xff];
+    volte_returns(&mut rig, 90.)?;
+    Ok(())
+}

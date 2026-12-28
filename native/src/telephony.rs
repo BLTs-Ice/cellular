@@ -1,6 +1,12 @@
 //! The private control channel may return numbers. The world-readable
 //! status file only receives a call ID and its state.
-use crate::{ari::*, carrier::Subscription, notice::notice, sms, sys::wall_time};
+use crate::{
+    ari::*,
+    carrier::{Plmn, Subscription},
+    notice::notice,
+    sms,
+    sys::wall_time,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -270,6 +276,12 @@ pub fn card(port: &mut impl Radio, seconds: f64) -> Result<Frame> {
         }
     }
     Ok(f)
+}
+
+pub(crate) fn read_ehplmn(port: &mut impl Radio) -> Vec<Plmn> {
+    read_sim(port, 0x6fd9)
+        .map(|raw| Plmn::parse_ehplmn(&raw))
+        .unwrap_or_default()
 }
 
 pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {

@@ -152,8 +152,11 @@ impl Service {
             && self.state["activation"] == "active"
             && !self.radio.roaming
             && self.ims.worker.as_ref().is_none_or(|w| {
-                self.radio
-                    .permits_ims(w.subscriber.home, self.ims.access == Some(Access::Lte))
+                self.radio.permits_ims(
+                    w.subscriber.home,
+                    &w.subscriber.equivalent,
+                    self.ims.access == Some(Access::Lte),
+                )
             })
             && self.radio.activation.unwrap_or(0) == 0
     }
@@ -309,10 +312,12 @@ impl Service {
         if path == Access::Lte {
             self.host.room_for_ims()?;
         }
-        let id = card::subscription(self)?;
+        let mut id = card::subscription(self)?;
         self.bind_card(&id)?;
+        id.equivalent = telephony::read_ehplmn(self);
         ensure!(
-            self.radio.permits_ims(id.home, path == Access::Lte),
+            self.radio
+                .permits_ims(id.home, &id.equivalent, path == Access::Lte),
             "state-changed"
         );
         let pdn = if path == Access::Lte {
@@ -325,7 +330,10 @@ impl Service {
             self.bind_card_after_attach()?;
         }
         ensure!(
-            self.access_ready() && self.radio.permits_ims(id.home, path == Access::Lte),
+            self.access_ready()
+                && self
+                    .radio
+                    .permits_ims(id.home, &id.equivalent, path == Access::Lte),
             "state-changed"
         );
         let wifi = self.ims.bound.as_ref();

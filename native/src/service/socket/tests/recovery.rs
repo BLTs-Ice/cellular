@@ -34,8 +34,8 @@ fn a_network_with_a_three_digit_code_carries_data() -> Result<()> {
     assert_eq!(rig.s.state["rat"], "4G");
     assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
     assert_eq!(rig.s.state["data"], true);
-    assert!(rig.s.radio.permits_ims(serving, true));
-    assert!(!rig.s.radio.permits_ims(home, true));
+    assert!(rig.s.radio.permits_ims(serving, &[], true));
+    assert!(!rig.s.radio.permits_ims(home, &[], true));
     Ok(())
 }
 

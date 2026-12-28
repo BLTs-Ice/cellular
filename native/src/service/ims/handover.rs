@@ -86,11 +86,12 @@ impl Service {
         self.active_ims(Access::Lte)
             && self.ims.media["result"] == "media"
             && self.ims.target_ready(t)
-            && self
-                .ims
-                .worker
-                .as_ref()
-                .is_some_and(|w| !w.finished && self.radio.permits_ims(w.subscriber.home, false))
+            && self.ims.worker.as_ref().is_some_and(|w| {
+                !w.finished
+                    && self
+                        .radio
+                        .permits_ims(w.subscriber.home, &w.subscriber.equivalent, false)
+            })
             && self.state["busy"] == ""
             && self.lte_available()
             && (self.owns_ims() || self.returning_after_release())
