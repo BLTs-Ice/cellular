@@ -377,4 +377,51 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn native_echoes_challenge_opaque_across_qop_modes_and_rejects_invalid_values() -> Result<()> {
+        let token = "5ccc069c403ebaf9f0171e9517f40e41";
+        for qop in [r#", qop="auth,auth-int""#, r#", qop="auth-int""#, ""] {
+            let mut c = client();
+            let _ = c.initial()?;
+            let raw = challenge().replace(
+                r#", qop="auth,auth-int""#,
+                &format!(r#"{qop}, opaque="{token}""#),
+            );
+            let ch = Message::parse(raw.as_bytes())?.challenge(&mut c)?;
+            assert_eq!(ch.opaque, token);
+            c.setup(&ch, &[0; 40])?;
+            c.transport(true)?;
+            let reg = Message::parse(&c.register(false)?)?;
+            assert!(
+                reg.one("authorization")?
+                    .contains(&format!(r#", opaque="{token}""#)),
+                "missing opaque for qop={qop}"
+            );
+        }
+        // Without opaque in the challenge, Authorization omits it.
+        let mut c = client();
+        let _ = c.initial()?;
+        let ch = Message::parse(challenge().as_bytes())?.challenge(&mut c)?;
+        assert!(ch.opaque.is_empty());
+        c.setup(&ch, &[0; 40])?;
+        c.transport(true)?;
+        let reg = Message::parse(&c.register(false)?)?;
+        assert!(!reg.one("authorization")?.contains("opaque="));
+
+        // Oversize or unsafe opaque values are rejected.
+        for bad in ["a".repeat(513), r"bad\value".into(), "bad\x7fvalue".into()] {
+            let mut c = client();
+            let _ = c.initial()?;
+            let raw = challenge().replace(
+                r#", qop="auth,auth-int""#,
+                &format!(r#", qop="auth", opaque="{bad}""#),
+            );
+            let Err(err) = Message::parse(raw.as_bytes())?.challenge(&mut c) else {
+                anyhow::bail!("unexpected acceptance of opaque");
+            };
+            assert_eq!(err.to_string(), "sip-opaque");
+        }
+        Ok(())
+    }
 }

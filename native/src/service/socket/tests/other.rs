@@ -97,8 +97,12 @@ impl Known {
             (7, 280) => self.apn && zero(1) && zero(3),
             // Every field has to be there.
             (3, 258) => {
-                [1, 10, 19, 31, 36].into_iter().all(zero)
-                    && [8, 12, 20, 23].into_iter().all(|tag| f.num(tag) == Some(1))
+                let ims = f.get(4).starts_with(b"ims\0");
+                let flag = u32::from(ims);
+                [1, 31, 36].into_iter().all(zero)
+                    && [10, 19].into_iter().all(|tag| f.num(tag) == Some(flag))
+                    && [12, 20, 23].into_iter().all(|tag| f.num(tag) == Some(1))
+                    && f.num(8).is_some_and(|v| v == 1 || (ims && v == 2))
                     && [29, 30].into_iter().all(|tag| f.get(tag) == [0])
                     && f.num(5) == Some(3)
             }
@@ -231,5 +235,23 @@ fn an_unknown_access_point_is_left_to_the_modem() -> Result<()> {
     assert!(result.unwrap_err().is::<Rejected>());
     assert_eq!(rig.modem.cell().count((3, 257)), 0);
     assert_eq!(rig.modem.cell().count((7, 280)), 1);
+    Ok(())
+}
+
+#[test]
+fn ims_session_sends_defaults_and_accepts_three_proxies() -> Result<()> {
+    let mut rig = online()?;
+    rig.modem.cell().ims_proxies = vec!["2001:db8::4", "fd00::3", "2001:db8::5"];
+    rig.s.ims.supported = true;
+    let bearer = rig.s.start_pdn(false)?;
+    assert_eq!(
+        bearer.peers,
+        vec![
+            "2001:db8::4".parse::<std::net::Ipv6Addr>()?,
+            "fd00::3".parse::<std::net::Ipv6Addr>()?,
+        ]
+    );
+    let cell = rig.modem.cell();
+    assert!(!cell.other.as_ref().unwrap().refused.contains(&(3, 258)));
     Ok(())
 }

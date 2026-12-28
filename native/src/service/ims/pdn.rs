@@ -55,13 +55,14 @@ fn bearer(f: &Frame) -> Result<Bearer> {
     let pco = f.get(22);
     ensure!(f.num(21) == Some(1) && pco.len() == 1152, "missing-pco");
     let n = word(pco, 232)? as usize;
-    ensure!((1..=2).contains(&n), "unexpected-proxy-count");
+    ensure!((1..=5).contains(&n), "unexpected-proxy-count");
     let mut peers = Vec::new();
     for i in 0..n {
         let ip = address(&pco[236 + i * 24..260 + i * 24])?;
         ensure!(unicast(ip) && !peers.contains(&ip), "invalid-proxies");
         peers.push(ip);
     }
+    peers.truncate(2);
     Ok(Bearer { link, peers })
 }
 
@@ -224,7 +225,7 @@ impl Pdn {
                 .is_some_and(|id| self.stopped.contains(&id) && self.same_context(id, saved, s))
     }
 }
-fn start_fields(transfer: bool) -> Vec<Field> {
+fn start_fields(transfer: bool, defaults: bool) -> Vec<Field> {
     let mut fields = vec![int(1, 0), field(4, b"ims\0".to_vec())];
     fields.extend(ints(&[
         (5, 3),
@@ -236,6 +237,11 @@ fn start_fields(transfer: bool) -> Vec<Field> {
         (23, 1),
         (31, 0),
     ]));
+    if defaults {
+        fields.extend(ints(&[(36, 0)]));
+        fields.extend([field(29, [0]), field(30, [0])]);
+        fields.sort_by_key(|f| f.tag);
+    }
     fields
 }
 impl Service {
@@ -259,7 +265,7 @@ impl Service {
             write_json(&path, &json!({"cid":ids}), 0o600)
         }
     }
-    pub(super) fn start_pdn(&mut self, transfer: bool) -> Result<Bearer> {
+    pub(in crate::service) fn start_pdn(&mut self, transfer: bool) -> Result<Bearer> {
         ensure!(self.ims.pdn.is_none() && self.lte_available(), "not-ready");
         self.ims.leftover.next = 0.;
         self.close_leftover_ims();
@@ -281,7 +287,7 @@ impl Service {
         });
         let reply = self.request(
             (3, 258),
-            start_fields(transfer),
+            start_fields(transfer, self.wants(Extra::SessionDefaults)),
             if transfer { 6. } else { 10. },
         );
         let p = self.ims.pdn.as_mut().unwrap();
@@ -425,11 +431,17 @@ mod tests {
     }
     #[test]
     fn modem_and_worker_agree_on_link_and_proxy_format() -> Result<()> {
-        for peers in [&["2001:db8::4"][..], &["2001:db8::4", "fd00::3"][..]] {
+        for peers in [
+            &["2001:db8::4"][..],
+            &["2001:db8::4", "fd00::3"][..],
+            &["2001:db8::4", "fd00::3", "2001:db8::5"][..],
+        ] {
             let info = bearer(&activated(peers))?;
             assert_eq!(info.link, "fe80::7".parse::<Ipv6Addr>()?);
+            let kept = peers.len().min(2);
+            assert_eq!(info.peers.len(), kept);
             let bytes = info.encode();
-            assert_eq!(bytes.len(), (peers.len() + 1) * 16);
+            assert_eq!(bytes.len(), (kept + 1) * 16);
             assert!(Bearer::decode(&bytes)? == info);
             for end in [0, 15, 16, 31, bytes.len() - 1] {
                 assert!(Bearer::decode(&bytes[..end]).is_err());
@@ -448,6 +460,16 @@ mod tests {
             vec!["::ffff:192.0.2.1"],
             vec!["fd00::2"; 2],
             vec!["fd00::2"; 3],
+            vec!["2001:db8::4", "fd00::3", "fe80::1"],
+            vec!["2001:db8::4", "fd00::3", "2001:db8::4"],
+            vec![
+                "2001:db8::1",
+                "2001:db8::2",
+                "2001:db8::3",
+                "2001:db8::4",
+                "2001:db8::5",
+                "2001:db8::6",
+            ],
         ] {
             assert!(bearer(&activated(&peers)).is_err());
         }
@@ -555,6 +577,29 @@ mod tests {
             p.observe(&good);
             assert!(!p.exclusive(7, Some(2), &s));
             assert_eq!(p.closed, bad.key.1 == 770);
+        }
+    }
+
+    #[test]
+    fn ims_start_fields_include_session_defaults_when_requested() {
+        let plain = start_fields(false, false);
+        assert!(plain.iter().all(|f| !matches!(f.tag, 29 | 30 | 36)));
+
+        for transfer in [false, true] {
+            let fields = start_fields(transfer, true);
+            assert!(fields.windows(2).all(|w| w[0].tag < w[1].tag));
+            let frame = Frame {
+                key: (3, 258),
+                seq: 0,
+                trx: 0,
+                fields,
+            };
+            assert_eq!(frame.num(8), Some(if transfer { 2 } else { 1 }));
+            assert_eq!(frame.num(10), Some(1));
+            assert_eq!(frame.num(19), Some(1));
+            assert_eq!(frame.get(29), [0]);
+            assert_eq!(frame.get(30), [0]);
+            assert_eq!(frame.num(36), Some(0));
         }
     }
 }

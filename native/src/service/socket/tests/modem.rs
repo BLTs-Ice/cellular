@@ -36,6 +36,8 @@ pub(super) struct Cell {
     pub fails: Option<u32>,
     /// The modem refuses IMS sessions.
     pub no_ims: bool,
+    /// P-CSCF addresses returned in the IMS activation PCO.
+    pub ims_proxies: Vec<&'static str>,
     /// The home network accepts IPv4 sessions only.
     pub ipv4_only: bool,
     /// An occupied APN already refuses the request for an IPv4 session.
@@ -241,7 +243,7 @@ impl Cell {
         }
         self.sessions.insert(id, apn.clone());
         if !self.unreachable {
-            out.push(((3, 769), active(id, &apn)));
+            out.push(((3, 769), active_with(id, &apn, &self.ims_proxies)));
         }
         out
     }
@@ -249,6 +251,10 @@ impl Cell {
 
 /// The report of a session that carries traffic.
 pub(super) fn active(id: u32, apn: &str) -> Vec<Field> {
+    active_with(id, apn, &["2001:db8::4"])
+}
+
+fn active_with(id: u32, apn: &str, ims_proxies: &[&str]) -> Vec<Field> {
     if apn == "ims" {
         let record = |ip: &str| {
             let mut data = 2u32.to_le_bytes().to_vec();
@@ -259,8 +265,11 @@ pub(super) fn active(id: u32, apn: &str) -> Vec<Field> {
         let mut name = vec![0; 101];
         name[..3].copy_from_slice(b"ims");
         let mut pco = vec![0; 1152];
-        pco[232] = 1;
-        pco[236..260].copy_from_slice(&record("2001:db8::4"));
+        pco[232..236].copy_from_slice(&(ims_proxies.len() as u32).to_le_bytes());
+        for (i, ip) in ims_proxies.iter().enumerate() {
+            let start = 236 + 24 * i;
+            pco[start..start + 24].copy_from_slice(&record(ip));
+        }
         let mut fields = ints(&[(1, 0), (2, id), (3, u32::MAX), (4, 0), (15, 1), (21, 1)]);
         fields.extend([field(5, record("fe80::7")), field(6, name), field(22, pco)]);
         return fields;
@@ -359,6 +368,7 @@ impl Modem {
                 unreachable: false,
                 fails: None,
                 no_ims: false,
+                ims_proxies: vec!["2001:db8::4"],
                 ipv4_only: false,
                 strict: false,
                 registered: true,

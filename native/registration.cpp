@@ -10,7 +10,7 @@ struct Session {
     msg::Context ctx;
     util::Rng random;
     ipsec::SaParams sa;
-    std::string call, tag, authorization;
+    std::string call, tag, authorization, opaque;
     bool selected = false;
     bool first = false;
     int cseq = 1;
@@ -116,6 +116,17 @@ API void ims_free(Session* s) noexcept { delete s; }
 API int ims_initial(Session* s, char* buf, size_t size) noexcept {
     try { return writeOut(s->initial(), buf, size); } catch (...) { return -1; }
 }
+API int ims_opaque(Session* s, const char* val) noexcept {
+    try {
+        if (!s || !s->selected || !s->authorization.empty() || !val) return -1;
+        std::string_view v(val);
+        if (v.size() > 512) return -1;
+        for (unsigned char ch : v)
+            if (ch < 0x20 || ch >= 0x7f || ch == '"' || ch == '\\') return -1;
+        s->opaque.assign(v);
+        return 0;
+    } catch (...) { return -1; }
+}
 API int ims_security(Session* s, const char* header) noexcept {
     try { return s->security(header); } catch (...) { return 0; }
 }
@@ -177,6 +188,7 @@ API int ims_setup2(Session* s, const char* nonce, const char* cnonce, int qualit
                 quality == 2 ? std::format("qop=auth-int, nc=00000001, cnonce=\"{}\", ", cnonce) : "",
                 digest);
         }
+        if (!s->opaque.empty()) s->authorization += std::format(", opaque=\"{}\"", s->opaque);
         auto& sa = s->sa;
         sa.ck.assign(ck, ck+16);
         sa.ik.assign(ik, ik+16);
