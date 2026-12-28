@@ -53,12 +53,26 @@ impl CardKey {
     }
 }
 
+// Never derive Debug or Serialize: IMPI and IMPU carry subscriber identity.
+#[derive(Clone)]
+pub struct IsimIdentity {
+    pub domain: String,
+    pub impi: String,
+    pub impu: String,
+}
+
 // Never derive Debug or Serialize. Only the PLMN may be returned to the CLI.
-#[derive(PartialEq, Eq)]
 pub struct Subscription {
     pub home: Plmn,
     digits: String,
+    pub isim: Option<IsimIdentity>,
 }
+impl PartialEq for Subscription {
+    fn eq(&self, other: &Self) -> bool {
+        self.home == other.home && self.digits == other.digits
+    }
+}
+impl Eq for Subscription {}
 
 impl Subscription {
     pub fn new(id: &[u8], width: u8) -> Result<Self> {
@@ -75,6 +89,7 @@ impl Subscription {
         Ok(Self {
             home: Plmn { mcc, mnc, width },
             digits,
+            isim: None,
         })
     }
 

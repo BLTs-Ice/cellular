@@ -1,6 +1,12 @@
 //! The private control channel may return numbers. The world-readable
 //! status file only receives a call ID and its state.
-use crate::{ari::*, carrier::Subscription, notice::notice, sms, sys::wall_time};
+use crate::{
+    ari::*,
+    carrier::{IsimIdentity, Subscription},
+    notice::notice,
+    sms,
+    sys::wall_time,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -272,6 +278,191 @@ pub fn card(port: &mut impl Radio, seconds: f64) -> Result<Frame> {
     Ok(f)
 }
 
+pub(crate) fn apdu_channel(
+    port: &mut impl Radio,
+    ch: u32,
+    apdu: &[u8],
+) -> Option<(Vec<u8>, [u8; 2])> {
+    if apdu.len() > 264 {
+        return None;
+    }
+    let mut cmd = [0u8; 272];
+    cmd[4..8].copy_from_slice(&(apdu.len() as u32).to_le_bytes());
+    cmd[8..8 + apdu.len()].copy_from_slice(apdu);
+    let args = vec![
+        int(1, 0),
+        int(3, ch),
+        field(4, [0]),
+        field(5, 0u16.to_le_bytes()),
+        field(6, [0u8; 10]),
+        field(7, &cmd[..]),
+    ];
+    let reply = port.request((11, 257), args, 5.).ok()?;
+    let data = reply.get(9);
+    if data.len() < 0x20c {
+        return None;
+    }
+    let length = word(data, 0x208).ok()? as usize;
+    if length < 2 || 0x20c + length > data.len() {
+        return None;
+    }
+    let body = &data[0x20c..0x20c + length - 2];
+    let sw = [data[0x20c + length - 2], data[0x20c + length - 1]];
+    Some((body.to_vec(), sw))
+}
+
+/// Locate the 3GPP ISIM application AID (A0 00 00 00 87 10 04 ...) in EF_DIR (3F00/2F00).
+pub(crate) fn find_isim_aid(port: &mut impl Radio) -> Option<Vec<u8>> {
+    let mut path_mf = [0u8; 10];
+    path_mf[..2].copy_from_slice(&0x3f00u16.to_le_bytes());
+    for rec in 1u8..=6 {
+        let mut mode = [0u8; 12];
+        mode[0] = rec;
+        mode[4] = 4;
+        let f = match port.ask(
+            (11, 272),
+            vec![
+                int(1, 0),
+                field(4, [0]),
+                field(5, 0x2f00u16.to_le_bytes()),
+                field(6, path_mf),
+                field(7, mode),
+            ],
+        ) {
+            Ok(f) => f,
+            Err(e) if e.is::<Rejected>() => break,
+            Err(_) => continue,
+        };
+        let b = f.get(9);
+        if b.len() < 6 {
+            continue;
+        }
+        let n = u16::from_le_bytes([b[4], b[5]]) as usize;
+        let row = b.get(6..6 + n).unwrap_or(&[]);
+        if let Some(pos) = row
+            .windows(7)
+            .position(|w| w == [0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04])
+        {
+            if pos >= 1 {
+                let alen = row[pos - 1] as usize;
+                if (7..=16).contains(&alen) && pos + alen <= row.len() {
+                    return Some(row[pos..pos + alen].to_vec());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Open an ISO-7816 logical channel, select the ISIM application, run `f`, and
+/// always close the opened channel afterwards.
+pub(crate) fn with_isim_channel<P: Radio, T, E>(
+    port: &mut P,
+    aid: &[u8],
+    unavailable: E,
+    unsupported: E,
+    f: impl FnOnce(&mut P, u8, u8) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let Some((ch_body, ch_sw)) = apdu_channel(port, 0, &[0x00, 0x70, 0x00, 0x00, 0x01]) else {
+        return Err(unavailable);
+    };
+    if !matches!(ch_sw[0], 0x90 | 0x91) || ch_body.len() != 1 || !(1..=19).contains(&ch_body[0]) {
+        return Err(unavailable);
+    }
+    let ch = ch_body[0];
+    // ETSI TS 102 221 section 10.1.1 logical-channel class byte.
+    let cla = if ch < 4 { ch } else { 0x40 | (ch - 4) };
+    let result = (|| {
+        let mut sel = vec![cla, 0xa4, 0x04, 0x04, aid.len() as u8];
+        sel.extend_from_slice(aid);
+        let Some((_, sw)) = apdu_channel(port, u32::from(ch), &sel) else {
+            return Err(unavailable);
+        };
+        if !matches!(sw[0], 0x90 | 0x91 | 0x61) {
+            return Err(unsupported);
+        }
+        f(port, ch, cla)
+    })();
+    let _ = apdu_channel(port, 0, &[0x00, 0x70, 0x80, ch, 0x00]);
+    result
+}
+
+fn parse_isim_tlv80(raw: &[u8]) -> Option<String> {
+    if raw.len() < 2 || raw[0] != 0x80 {
+        return None;
+    }
+    let n = usize::from(raw[1]);
+    let s = std::str::from_utf8(raw.get(2..2 + n)?).ok()?.trim();
+    if s.is_empty() || s.len() > 255 || !s.is_ascii() {
+        return None;
+    }
+    if s.bytes().any(|b| b < 0x21 || b >= 0x7f || b == b'"') {
+        return None;
+    }
+    Some(s.to_owned())
+}
+
+/// Read EF_DOMAIN (6F03), EF_IMPI (6F02), and EF_IMPU[1] (6F04) from the card's
+/// ISIM application, if one is present.
+pub(crate) fn read_isim(port: &mut impl Radio) -> Option<IsimIdentity> {
+    let aid = find_isim_aid(port)?;
+    with_isim_channel(port, &aid, (), (), |port, ch, cla| {
+        let read_apdu = |port: &mut _, mut apdu: Vec<u8>| -> Option<Vec<u8>> {
+            let (mut body, mut sw) = apdu_channel(port, u32::from(ch), &apdu)?;
+            if sw[0] == 0x6c {
+                *apdu.last_mut().unwrap() = sw[1];
+                (body, sw) = apdu_channel(port, u32::from(ch), &apdu)?;
+            }
+            if sw[0] == 0x61 {
+                (body, sw) = apdu_channel(port, u32::from(ch), &[cla, 0xc0, 0x00, 0x00, sw[1]])?;
+            }
+            matches!(sw[0], 0x90 | 0x91).then_some(body)
+        };
+        let (_, sw) = apdu_channel(
+            port,
+            u32::from(ch),
+            &[cla, 0xa4, 0x00, 0x04, 0x02, 0x6f, 0x03],
+        )
+        .ok_or(())?;
+        if !matches!(sw[0], 0x90 | 0x91 | 0x61) {
+            return Err(());
+        }
+        let domain =
+            parse_isim_tlv80(&read_apdu(port, vec![cla, 0xb0, 0x00, 0x00, 0x00]).ok_or(())?)
+                .ok_or(())?;
+
+        let (_, sw) = apdu_channel(
+            port,
+            u32::from(ch),
+            &[cla, 0xa4, 0x00, 0x04, 0x02, 0x6f, 0x02],
+        )
+        .ok_or(())?;
+        if !matches!(sw[0], 0x90 | 0x91 | 0x61) {
+            return Err(());
+        }
+        let impi = parse_isim_tlv80(&read_apdu(port, vec![cla, 0xb0, 0x00, 0x00, 0x00]).ok_or(())?)
+            .ok_or(())?;
+
+        let (_, sw) = apdu_channel(
+            port,
+            u32::from(ch),
+            &[cla, 0xa4, 0x00, 0x04, 0x02, 0x6f, 0x04],
+        )
+        .ok_or(())?;
+        if !matches!(sw[0], 0x90 | 0x91 | 0x61) {
+            return Err(());
+        }
+        let impu = parse_isim_tlv80(&read_apdu(port, vec![cla, 0xb2, 0x01, 0x04, 0x00]).ok_or(())?)
+            .ok_or(())?;
+
+        if !impi.contains('@') || !impu.starts_with("sip:") {
+            return Err(());
+        }
+        Ok(IsimIdentity { domain, impi, impu })
+    })
+    .ok()
+}
+
 pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {
     ensure!(f.distinct() && f.num(3) == Some(5), "usim-unavailable");
     let admin = read_sim(port, 0x6fad).context("sip-identity")?;
@@ -533,6 +724,71 @@ mod service_tests {
         );
         assert_eq!(fake.asked[1].1[2].data, 0x6fadu16.to_le_bytes());
         assert_eq!(fake.asked[2].1[2].data, 0x6f46u16.to_le_bytes());
+        Ok(())
+    }
+
+    fn apdu_reply(body: &[u8], sw: [u8; 2]) -> Vec<Field> {
+        let mut raw = vec![0u8; 0x20c + body.len() + 2];
+        raw[0x208..0x20c].copy_from_slice(&((body.len() + 2) as u32).to_le_bytes());
+        raw[0x20c..0x20c + body.len()].copy_from_slice(body);
+        raw[0x20c + body.len()..0x20c + body.len() + 2].copy_from_slice(&sw);
+        vec![field(9, raw)]
+    }
+
+    fn tlv80(text: &str) -> Vec<u8> {
+        let mut out = vec![0x80, text.len() as u8];
+        out.extend_from_slice(text.as_bytes());
+        out
+    }
+
+    #[test]
+    fn reads_isim_identity_over_logical_channel_and_always_closes_it() -> Result<()> {
+        let aid = [
+            0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04, 0xff, 0x86, 0xff, 0x00, 0x89,
+        ];
+        let mut dir = vec![0x61, (aid.len() + 2) as u8, 0x4f, aid.len() as u8];
+        dir.extend_from_slice(&aid);
+        let mut rec = vec![0u8; 6 + dir.len()];
+        rec[4..6].copy_from_slice(&(dir.len() as u16).to_le_bytes());
+        rec[6..].copy_from_slice(&dir);
+
+        let domain = tlv80("ims.example.net");
+        let impi = tlv80("001070000000000@private.example.net");
+        let impu = tlv80("sip:001070000000000@ims.example.net");
+
+        let mut fake = Fake {
+            asked: vec![],
+            responses: [
+                vec![field(9, rec)],                         // EF_DIR rec 1
+                apdu_reply(&[2], [0x90, 0x00]),              // MANAGE CHANNEL OPEN -> ch 2
+                apdu_reply(&[], [0x61, 0x10]),               // SELECT ISIM AID
+                apdu_reply(&[], [0x90, 0x00]),               // SELECT EF_DOMAIN
+                apdu_reply(&[], [0x6c, domain.len() as u8]), // READ BINARY -> wrong Le
+                apdu_reply(&domain, [0x90, 0x00]),           // READ BINARY retry
+                apdu_reply(&[], [0x90, 0x00]),               // SELECT EF_IMPI
+                apdu_reply(&[], [0x61, impi.len() as u8]),   // READ BINARY -> GET RESPONSE
+                apdu_reply(&impi, [0x91, 0x00]),             // GET RESPONSE (SW1=0x91 ok)
+                apdu_reply(&[], [0x90, 0x00]),               // SELECT EF_IMPU
+                apdu_reply(&impu, [0x90, 0x00]),             // READ RECORD 1
+                apdu_reply(&[], [0x90, 0x00]),               // MANAGE CHANNEL CLOSE ch 2
+            ]
+            .into(),
+        };
+        let isim = read_isim(&mut fake).expect("expected ISIM identity");
+        assert_eq!(isim.domain, "ims.example.net");
+        assert_eq!(isim.impi, "001070000000000@private.example.net");
+        assert_eq!(isim.impu, "sip:001070000000000@ims.example.net");
+        // Verify the last APDU closed channel 2.
+        let last = &fake.asked.last().unwrap().1[5].data;
+        assert_eq!(&last[8..13], &[0x00, 0x70, 0x80, 2, 0x00]);
+        assert!(fake.responses.is_empty());
+
+        // Cards without an ISIM entry in EF_DIR return None cleanly.
+        let mut no_isim = Fake {
+            asked: vec![],
+            responses: (0..6).map(|_| vec![field(9, vec![0; 6])]).collect(),
+        };
+        assert!(read_isim(&mut no_isim).is_none());
         Ok(())
     }
 }
