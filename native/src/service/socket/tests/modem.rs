@@ -41,6 +41,8 @@ pub(super) struct Cell {
     /// An occupied APN already refuses the request for an IPv4 session.
     pub strict: bool,
     pub registered: bool,
+    /// The network it is registered on. That is not roaming for the card.
+    pub serving: Plmn,
     /// The network carries data only.
     pub packet_only: bool,
     /// The network types in use: 2G, 3G and LTE.
@@ -196,9 +198,9 @@ impl Cell {
         }
     }
     fn registration(&self) -> Vec<Field> {
-        let mut network = 1u16.to_le_bytes().to_vec();
-        network.extend(7u16.to_le_bytes());
-        network.extend([0; 4]);
+        let mut network = self.serving.mcc.to_le_bytes().to_vec();
+        network.extend(self.serving.mnc.to_le_bytes());
+        network.extend(u32::from(self.serving.width == 3).to_le_bytes());
         network.extend(self.rat.to_le_bytes());
         let state = |there| if there { 0 } else { 10 };
         vec![
@@ -360,6 +362,11 @@ impl Modem {
                 ipv4_only: false,
                 strict: false,
                 registered: true,
+                serving: Plmn {
+                    mcc: 1,
+                    mnc: 7,
+                    width: 2,
+                },
                 packet_only: false,
                 modes: [1; 3],
                 silent_modes: false,

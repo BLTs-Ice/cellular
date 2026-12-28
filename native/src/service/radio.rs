@@ -1,8 +1,9 @@
 use super::*;
 use crate::carrier::{Plmn, Subscription};
 
-// The registration record identifies the serving operator numerically.
-// Its MNC does not tell us how many digits the SIM uses.
+// The registration record identifies the serving operator numerically, and
+// says whether its MNC has three digits. That does not tell us how many
+// digits the SIM uses.
 #[derive(Copy, Clone)]
 pub(super) struct Serving {
     mcc: u16,
@@ -11,7 +12,7 @@ pub(super) struct Serving {
 }
 impl Serving {
     fn decode(raw: &[u8]) -> Option<Self> {
-        if raw.len() != 12 || word(raw, 4).ok()? != 0 {
+        if raw.len() != 12 || !matches!(word(raw, 4).ok()?, 0 | 1) {
             return None;
         }
         let mcc = u16::from_le_bytes([raw[0], raw[1]]);
@@ -551,7 +552,7 @@ mod tests {
     fn record(reply: bool, home: Plmn, rat: u32, roaming: u32) -> Frame {
         let mut network = home.mcc.to_le_bytes().to_vec();
         network.extend(home.mnc.to_le_bytes());
-        network.extend([0; 4]);
+        network.extend(u32::from(home.width == 3).to_le_bytes());
         network.extend(rat.to_le_bytes());
         let k = u16::from(reply);
         Frame {
@@ -601,6 +602,9 @@ mod tests {
         let mut radio = RadioState::default();
         let valid = record(true, home, 3, 0);
         let mut malformed = vec![record(true, home, 4, 0)];
+        let mut unknown = valid.clone();
+        unknown.fields[2].data[4] = 2;
+        malformed.push(unknown);
         for offset in [0, 2, 4, 8] {
             let mut bad = valid.clone();
             bad.fields[2].data[offset..offset + 2].fill(0xff);

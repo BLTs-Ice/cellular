@@ -19,6 +19,27 @@ fn attach_register_and_connect() -> Result<()> {
 }
 
 #[test]
+fn a_network_with_a_three_digit_code_carries_data() -> Result<()> {
+    // It serves the card without roaming, but under another code than the
+    // card has. That is enough for data and not for calls over LTE.
+    let mut rig = Rig::new()?;
+    let home = rig.modem.cell().serving;
+    let serving = crate::carrier::Plmn {
+        mcc: home.mcc,
+        mnc: 410,
+        width: 3,
+    };
+    rig.modem.cell().serving = serving;
+    rig.attached()?;
+    assert_eq!(rig.s.state["rat"], "4G");
+    assert_eq!(request(&mut rig.s, b"data on\n")?, "ok\n");
+    assert_eq!(rig.s.state["data"], true);
+    assert!(rig.s.radio.permits_ims(serving, true));
+    assert!(!rig.s.radio.permits_ims(home, true));
+    Ok(())
+}
+
+#[test]
 fn data_can_be_turned_off_and_on_at_once() -> Result<()> {
     let mut rig = Rig::new()?;
     connect(&mut rig)?;
