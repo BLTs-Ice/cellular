@@ -24,6 +24,7 @@ struct Api {
     security: unsafe extern "C" fn(Session, Text) -> i32,
     opaque: unsafe extern "C" fn(Session, Text) -> i32,
     isim: unsafe extern "C" fn(Session, Text, Text, Text) -> i32,
+    pani: unsafe extern "C" fn(Session, Text) -> i32,
     profile: unsafe extern "C" fn(Session, Text, Text, Text, i32) -> i32,
     step: unsafe extern "C" fn(Session, i32, Text, usize) -> i32,
     clear: unsafe extern "C" fn(Session) -> i32,
@@ -58,6 +59,7 @@ impl Api {
                 security: *lib.get(b"ims_security")?,
                 opaque: *lib.get(b"ims_opaque")?,
                 isim: *lib.get(b"ims_isim")?,
+                pani: *lib.get(b"ims_pani")?,
                 profile: *lib.get(b"ims_profile")?,
                 step: *lib.get(b"ims_step")?,
                 clear: *lib.get(b"ims_clear_call")?,
@@ -96,7 +98,13 @@ fn build(size: usize, f: impl FnOnce(Buffer, usize) -> i32) -> Result<Vec<u8>> {
     Ok(data)
 }
 impl Client {
-    pub fn new(pkg: &Path, local: Ipv6Addr, peer: Ipv6Addr, id: &Subscription) -> Result<Self> {
+    pub fn new(
+        pkg: &Path,
+        local: Ipv6Addr,
+        peer: Ipv6Addr,
+        id: &Subscription,
+        pani: Option<&str>,
+    ) -> Result<Self> {
         ensure!(
             local != peer && unicast(local) && unicast(peer),
             "sip-identity"
@@ -136,6 +144,13 @@ impl Client {
                 "sip-identity"
             );
             client.realm = isim.domain.clone();
+        }
+        if let Some(p) = pani {
+            let p = CString::new(p)?;
+            ensure!(
+                unsafe { (client.api.pani)(client.session, p.as_ptr()) } == 0,
+                "sip-identity"
+            );
         }
         Ok(client)
     }

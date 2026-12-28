@@ -337,8 +337,19 @@ impl Service {
                     .permits_ims(id.home, &id.equivalent, path == Access::Lte),
             "state-changed"
         );
+        let pani = if path == Access::Lte {
+            self.lte_pani()
+        } else {
+            None
+        };
         let wifi = self.ims.bound.as_ref();
-        self.ims.worker = Some(worker::Worker::start(id, pdn, wifi, &*self.host)?);
+        self.ims.worker = Some(worker::Worker::start(
+            id,
+            pdn,
+            wifi,
+            pani.as_deref(),
+            &*self.host,
+        )?);
         Ok(())
     }
     fn begin_transfer(&mut self) -> Result<()> {

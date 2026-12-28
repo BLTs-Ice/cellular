@@ -147,6 +147,17 @@ API int ims_isim(Session* s, const char* domain, const char* impi, const char* i
         return 0;
     } catch (...) { return -1; }
 }
+API int ims_pani(Session* s, const char* pani) noexcept {
+    try {
+        if (!s || s->first || !pani) return -1;
+        std::string_view v(pani);
+        if (v.size() > 255) return -1;
+        for (unsigned char ch : v)
+            if (ch < 0x20 || ch >= 0x7f) return -1;
+        s->ctx.panInfo.assign(v);
+        return 0;
+    } catch (...) { return -1; }
+}
 API int ims_security(Session* s, const char* header) noexcept {
     try { return s->security(header); } catch (...) { return 0; }
 }

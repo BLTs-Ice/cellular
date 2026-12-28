@@ -38,6 +38,8 @@ pub(super) struct Cell {
     pub no_ims: bool,
     /// P-CSCF addresses returned in the IMS activation PCO.
     pub ims_proxies: Vec<&'static str>,
+    /// Optional scripted replies for cell info queries `(9, 263)` / `(9, 265)`.
+    pub cell_info: BTreeMap<Key, Vec<Field>>,
     /// The home network accepts IPv4 sessions only.
     pub ipv4_only: bool,
     /// An occupied APN already refuses the request for an IPv4 session.
@@ -85,6 +87,23 @@ impl Cell {
         match f.key {
             // One-way requests.
             (9, 258) | (4, 260) => vec![],
+            (9, 263) | (9, 265) => {
+                if let Some(fields) = self.cell_info.get(&f.key) {
+                    let mut reply = vec![ok()];
+                    reply.extend(fields.iter().cloned());
+                    vec![(answer, reply)]
+                } else if f.key == (9, 263) {
+                    let mut cell = vec![0u8; 20];
+                    cell[2..4].copy_from_slice(&self.serving.mcc.to_le_bytes());
+                    cell[4..6].copy_from_slice(&self.serving.mnc.to_le_bytes());
+                    cell[6..8].copy_from_slice(&2u16.to_le_bytes());
+                    cell[8..12].copy_from_slice(&0x1234u32.to_le_bytes());
+                    cell[12..16].copy_from_slice(&0x00ab_cdefu32.to_le_bytes());
+                    vec![(answer, vec![ok(), field(16, cell)])]
+                } else {
+                    vec![(answer, vec![ok()])]
+                }
+            }
             (1, 269) => vec![(answer, vec![int(1, 4)])],
             (1, 18) => {
                 let mut ack = [0; 8];
@@ -373,6 +392,7 @@ impl Modem {
                 fails: None,
                 no_ims: false,
                 ims_proxies: vec!["2001:db8::4"],
+                cell_info: BTreeMap::new(),
                 ipv4_only: false,
                 strict: false,
                 registered: true,

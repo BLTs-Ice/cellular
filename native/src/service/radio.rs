@@ -32,6 +32,69 @@ impl Serving {
         })
     }
 }
+
+fn u16le(data: &[u8], i: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(data.get(i..i + 2)?.try_into().ok()?))
+}
+
+fn u32le(data: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(data.get(i..i + 4)?.try_into().ok()?))
+}
+
+fn format_lte_pani(raw: &[u8], extended: bool, serving: Serving) -> Option<String> {
+    let min_len = if extended { 24 } else { 20 };
+    if raw.len() < min_len {
+        return None;
+    }
+    let mcc = u16le(raw, 2)?;
+    let mnc = u16le(raw, 4)?;
+    let band = u16le(raw, 6)?;
+    let tac = u32le(raw, 8)?;
+    let cell_id = u32le(raw, 12)?;
+    if mcc != serving.mcc
+        || mnc != serving.mnc
+        || !(1..=999).contains(&mcc)
+        || mnc > 999
+        || tac == 0
+        || tac > 0xffff
+        || cell_id == 0
+        || cell_id > 0x0fff_ffff
+    {
+        return None;
+    }
+    let width = serving.width as usize;
+    // 3GPP TS 36.101 E-UTRA TDD bands are 33..=53; others are FDD.
+    let access = if (33..=53).contains(&band) {
+        "3GPP-E-UTRAN-TDD"
+    } else {
+        "3GPP-E-UTRAN-FDD"
+    };
+    Some(format!(
+        "{access};utran-cell-id-3gpp={mcc:03}{mnc:0width$}{tac:04X}{cell_id:07X}"
+    ))
+}
+
+fn decode_lte_pani(frame: &Frame, serving: Option<Serving>) -> Option<String> {
+    let serving = serving.filter(|s| s.rat == 3)?;
+    let (ext_tags, std_tag): (&[u16], u16) = if frame.key == (9, 521) {
+        (&[28], 11)
+    } else {
+        (&[50, 52, 57], 16)
+    };
+    for &tag in ext_tags {
+        for f in frame.fields.iter().filter(|f| f.tag == tag) {
+            if let Some(pani) = format_lte_pani(&f.data, true, serving) {
+                return Some(pani);
+            }
+        }
+    }
+    for f in frame.fields.iter().filter(|f| f.tag == std_tag) {
+        if let Some(pani) = format_lte_pani(&f.data, false, serving) {
+            return Some(pani);
+        }
+    }
+    None
+}
 impl RadioState {
     pub(super) fn lte(&self) -> bool {
         self.ps_home && self.serving.is_some_and(|s| s.rat == 3)
@@ -532,6 +595,26 @@ impl Service {
         }
         Ok(())
     }
+    /// Query the serving LTE cell for SIP P-Access-Network-Info (TS 24.229).
+    /// Returns None if the modem does not report a valid serving LTE cell.
+    pub(in crate::service) fn lte_pani(&mut self) -> Option<String> {
+        let serving = self.radio.serving.filter(|s| s.rat == 3)?;
+        let frame = match self.ask((9, 263), vec![int(1, 0)]) {
+            Ok(f) => f,
+            Err(e) if e.is::<Rejected>() => self.ask((9, 265), vec![int(1, 0)]).ok()?,
+            Err(_) => return None,
+        };
+        if let Some(pani) = decode_lte_pani(&frame, Some(serving)) {
+            return Some(pani);
+        }
+        if frame.key == (9, 519) {
+            if let Ok(v1) = self.ask((9, 265), vec![int(1, 0)]) {
+                return decode_lte_pani(&v1, Some(serving));
+            }
+        }
+        None
+    }
+
     pub(super) fn dtmf(&mut self, raw: &str) -> Result<String> {
         let digits = telephony::tones(raw)?;
         let id = telephony::select(&self.calls, None, &["active"])
@@ -728,5 +811,153 @@ mod tests {
                 assert!(!radio.permits_ims(home, &listed, lte));
             }
         }
+    }
+
+    #[test]
+    fn decodes_lte_cell_info_into_pani_and_rejects_invalid_cells() {
+        let make_cell = |mcc: u16, mnc: u16, band: u16, tac: u32, eci: u32, len: usize| {
+            let mut raw = vec![0u8; len];
+            raw[2..4].copy_from_slice(&mcc.to_le_bytes());
+            raw[4..6].copy_from_slice(&mnc.to_le_bytes());
+            raw[6..8].copy_from_slice(&band.to_le_bytes());
+            raw[8..12].copy_from_slice(&tac.to_le_bytes());
+            raw[12..16].copy_from_slice(&eci.to_le_bytes());
+            raw
+        };
+        let serving_3 = Some(Serving {
+            mcc: 1,
+            mnc: 410,
+            width: 3,
+            rat: 3,
+        });
+        let serving_2 = Some(Serving {
+            mcc: 1,
+            mnc: 7,
+            width: 2,
+            rat: 3,
+        });
+        let f_std = Frame {
+            key: (9, 519),
+            seq: 1,
+            trx: 1,
+            fields: vec![
+                int(1, 0),
+                field(16, make_cell(1, 410, 2, 0x1234, 0x00ab_cdef, 20)),
+            ],
+        };
+        assert_eq!(
+            decode_lte_pani(&f_std, serving_3).as_deref(),
+            Some("3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=00141012340ABCDEF")
+        );
+
+        let f_v1 = Frame {
+            key: (9, 521),
+            seq: 2,
+            trx: 2,
+            fields: vec![
+                int(1, 0),
+                field(28, make_cell(1, 7, 41, 0x0042, 0x0123_4567, 24)),
+            ],
+        };
+        assert_eq!(
+            decode_lte_pani(&f_v1, serving_2).as_deref(),
+            Some("3GPP-E-UTRAN-TDD;utran-cell-id-3gpp=0010700421234567")
+        );
+
+        for (tac, eci) in [(0, 1), (1, 0), (0x1_0000, 1), (1, 0x1000_0000)] {
+            let bad = Frame {
+                key: (9, 519),
+                seq: 3,
+                trx: 3,
+                fields: vec![int(1, 0), field(16, make_cell(1, 7, 2, tac, eci, 20))],
+            };
+            assert!(decode_lte_pani(&bad, serving_2).is_none());
+        }
+        assert!(decode_lte_pani(&f_std, None).is_none());
+        let non_lte = Some(Serving {
+            mcc: 1,
+            mnc: 410,
+            width: 3,
+            rat: 2,
+        });
+        assert!(decode_lte_pani(&f_std, non_lte).is_none());
+    }
+
+    #[test]
+    fn skips_non_serving_cells_in_both_reply_formats() {
+        let make_cell = |mcc: u16, mnc: u16, band: u16, tac: u32, eci: u32, len: usize| {
+            let mut raw = vec![0u8; len];
+            raw[2..4].copy_from_slice(&mcc.to_le_bytes());
+            raw[4..6].copy_from_slice(&mnc.to_le_bytes());
+            raw[6..8].copy_from_slice(&band.to_le_bytes());
+            raw[8..12].copy_from_slice(&tac.to_le_bytes());
+            raw[12..16].copy_from_slice(&eci.to_le_bytes());
+            raw
+        };
+        let serving = Some(Serving {
+            mcc: 1,
+            mnc: 7,
+            width: 2,
+            rat: 3,
+        });
+
+        // (9, 519): mismatched extended tag 50 must not win over matching tag 16.
+        let mixed_519 = Frame {
+            key: (9, 519),
+            seq: 1,
+            trx: 1,
+            fields: vec![
+                int(1, 0),
+                field(50, make_cell(1, 8, 2, 0x9999, 0x0999_9999, 24)),
+                field(52, make_cell(2, 7, 2, 0x8888, 0x0888_8888, 24)),
+                field(16, make_cell(1, 7, 2, 0x1234, 0x00ab_cdef, 20)),
+            ],
+        };
+        assert_eq!(
+            decode_lte_pani(&mixed_519, serving).as_deref(),
+            Some("3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF")
+        );
+
+        // (9, 519): only mismatched cells -> omit PANI.
+        let unmatched_519 = Frame {
+            key: (9, 519),
+            seq: 2,
+            trx: 2,
+            fields: vec![
+                int(1, 0),
+                field(50, make_cell(1, 8, 2, 0x9999, 0x0999_9999, 24)),
+                field(16, make_cell(2, 7, 2, 0x8888, 0x0888_8888, 20)),
+            ],
+        };
+        assert!(decode_lte_pani(&unmatched_519, serving).is_none());
+
+        // (9, 521): mismatched extended tag 28 must not win over matching tag 11.
+        let mixed_521 = Frame {
+            key: (9, 521),
+            seq: 3,
+            trx: 3,
+            fields: vec![
+                int(1, 0),
+                field(28, make_cell(1, 8, 41, 0x9999, 0x0999_9999, 24)),
+                field(11, make_cell(1, 7, 41, 0x0042, 0x0123_4567, 20)),
+            ],
+        };
+        assert_eq!(
+            decode_lte_pani(&mixed_521, serving).as_deref(),
+            Some("3GPP-E-UTRAN-TDD;utran-cell-id-3gpp=0010700421234567")
+        );
+
+        // (9, 521): only mismatched cells -> omit PANI.
+        let unmatched_521 = Frame {
+            key: (9, 521),
+            seq: 4,
+            trx: 4,
+            fields: vec![
+                int(1, 0),
+                field(28, make_cell(1, 8, 41, 0x9999, 0x0999_9999, 24)),
+                field(11, make_cell(2, 7, 41, 0x8888, 0x0888_8888, 20)),
+            ],
+        };
+        assert!(decode_lte_pani(&unmatched_521, serving).is_none());
     }
 }

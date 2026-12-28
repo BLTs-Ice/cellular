@@ -670,11 +670,15 @@ pub(super) fn serve(
 mod tests {
     use super::*;
     pub(super) fn client(ip: &str) -> Client {
+        client_with_pani(ip, None)
+    }
+    fn client_with_pani(ip: &str, pani: Option<&str>) -> Client {
         let mut c = Client::new(
             Path::new(env!("CARGO_MANIFEST_DIR")),
             ip.parse().unwrap(),
             "2001:db8::41".parse().unwrap(),
             &Subscription::new(b"001070000000000", 2).unwrap(),
+            pani,
         )
         .unwrap();
         c.initial().unwrap();
@@ -1070,6 +1074,7 @@ mod tests {
             "2001:db8::40".parse()?,
             "2001:db8::41".parse()?,
             &Subscription::new(b"001070000000000", 2)?,
+            None,
         )?;
         c.initial()?;
         let challenge =
@@ -1086,6 +1091,49 @@ mod tests {
         let actions = dialog.actions(&mut c, Op::Dial, b"+12025550199")?;
         let invite = String::from_utf8(packet(&actions, b"INVITE "))?;
         assert!(invite.contains(&format!("\r\nRoute: {fallback}\r\n")));
+        Ok(())
+    }
+
+    #[test]
+    fn pani_is_sent_on_register_and_incoming_call_responses() -> Result<()> {
+        let pani = "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF";
+        let mut reg_client = Client::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            "2001:db8::40".parse()?,
+            "2001:db8::41".parse()?,
+            &Subscription::new(b"001070000000000", 2)?,
+            Some(pani),
+        )?;
+        let initial = Message::parse(&reg_client.initial()?)?;
+        assert_eq!(initial.one("p-access-network-info")?, pani);
+        let ch = Message::parse(super::super::tests::challenge().as_bytes())?
+            .challenge(&mut reg_client)?;
+        reg_client.setup(&ch, &[0; 41])?;
+        reg_client.transport(true)?;
+        let protected = Message::parse(&reg_client.register(false)?)?;
+        assert_eq!(protected.one("p-access-network-info")?, pani);
+
+        // Incoming INVITE responses (180 Ringing and 200 OK) carry PANI when set
+        // and omit it when absent.
+        let mut caller = client("2001:db8::40");
+        let invite = packet(
+            &Dialog::default().actions(&mut caller, Op::Dial, b"+12025550123")?,
+            b"INVITE ",
+        );
+        for expected in [Some(pani), None] {
+            let mut callee = client_with_pani("2001:db8::42", expected);
+            let mut right = Dialog::default();
+            let incoming = right.actions(&mut callee, Op::Receive, &invite)?;
+            let ring = Message::parse(&packet(&incoming, b"SIP/2.0 180"))?;
+            let answer = right.actions(&mut callee, Op::Answer, b"")?;
+            let ok = Message::parse(&packet(&answer, b"SIP/2.0 200"))?;
+            for msg in [ring, ok] {
+                match expected {
+                    Some(v) => assert_eq!(msg.one("p-access-network-info")?, v),
+                    None => assert!(!msg.has("p-access-network-info")),
+                }
+            }
+        }
         Ok(())
     }
 }
