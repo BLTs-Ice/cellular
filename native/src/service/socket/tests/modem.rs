@@ -40,6 +40,8 @@ pub(super) struct Cell {
     pub ims_proxies: Vec<&'static str>,
     /// Optional scripted replies for cell info queries `(9, 263)` / `(9, 265)`.
     pub cell_info: BTreeMap<Key, Vec<Field>>,
+    /// Deliver one unsolicited registration update before the specified reply.
+    pub registration_before: BTreeMap<Key, Vec<Field>>,
     /// The home network accepts IPv4 sessions only.
     pub ipv4_only: bool,
     /// An occupied APN already refuses the request for an IPv4 session.
@@ -393,6 +395,7 @@ impl Modem {
                 no_ims: false,
                 ims_proxies: vec!["2001:db8::4"],
                 cell_info: BTreeMap::new(),
+                registration_before: BTreeMap::new(),
                 ipv4_only: false,
                 strict: false,
                 registered: true,
@@ -509,6 +512,11 @@ fn serve(cell: &Arc<Mutex<Cell>>, far: UnixStream) {
             continue;
         }
         let mut answers = state.reply(&f);
+        if let Some(update) = state.registration_before.remove(&f.key) {
+            if port.send((7, 769), update, Some(0)).is_err() {
+                return;
+            }
+        }
         let late = state.late.filter(|(key, _)| *key == f.key);
         drop(state);
         if f.key == (3, 259) && answers.len() == 2 {

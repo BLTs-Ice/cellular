@@ -4,7 +4,7 @@ use crate::carrier::{Plmn, Subscription};
 // The registration record identifies the serving operator numerically, and
 // says whether its MNC has three digits. That does not tell us how many
 // digits the SIM uses.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Eq, PartialEq)]
 pub(super) struct Serving {
     mcc: u16,
     mnc: u16,
@@ -599,17 +599,20 @@ impl Service {
     /// Returns None if the modem does not report a valid serving LTE cell.
     pub(in crate::service) fn lte_pani(&mut self) -> Option<String> {
         let serving = self.radio.serving.filter(|s| s.rat == 3)?;
-        let frame = match self.ask((9, 263), vec![int(1, 0)]) {
-            Ok(f) => f,
-            Err(e) if e.is::<Rejected>() => self.ask((9, 265), vec![int(1, 0)]).ok()?,
-            Err(_) => return None,
-        };
-        if let Some(pani) = decode_lte_pani(&frame, Some(serving)) {
-            return Some(pani);
-        }
-        if frame.key == (9, 519) {
-            if let Ok(v1) = self.ask((9, 265), vec![int(1, 0)]) {
-                return decode_lte_pani(&v1, Some(serving));
+        for key in [(9, 263), (9, 265)] {
+            let reply = self.ask(key, vec![int(1, 0)]);
+            // The modem can report a registration change while we wait.
+            // Discard the old cell and leave a fresh lookup to the next registration.
+            if self.radio.serving != Some(serving) {
+                return None;
+            }
+            let frame = match reply {
+                Ok(frame) => frame,
+                Err(e) if e.is::<Rejected>() => continue,
+                Err(_) => return None,
+            };
+            if let Some(pani) = decode_lte_pani(&frame, Some(serving)) {
+                return Some(pani);
             }
         }
         None

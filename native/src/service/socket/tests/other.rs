@@ -318,3 +318,34 @@ fn lte_pani_reads_serving_cell_and_ignores_unsupported_modem() -> Result<()> {
     assert!(rig.s.lte_pani().is_none());
     Ok(())
 }
+
+#[test]
+fn lte_pani_discards_the_cell_on_registration_loss() -> Result<()> {
+    let mut rig = online()?;
+    assert!(rig.s.lte_pani().is_some());
+    rig.modem
+        .cell()
+        .registration_before
+        .insert((9, 263), ints(&[(1, 0), (2, 10), (5, 10), (12, 0)]));
+    let pani = rig.s.lte_pani();
+    assert!(!rig.s.radio.lte());
+    assert!(pani.is_none());
+    Ok(())
+}
+
+#[test]
+fn lte_pani_discards_the_cell_on_network_change() -> Result<()> {
+    let mut rig = online()?;
+    // The reply describes 001-07, but the modem has already moved to 001-08.
+    let mut update = ints(&[(1, 0), (2, 0), (5, 0), (12, 0)]);
+    update.push(field(10, [1, 0, 8, 0, 0, 0, 0, 0, 3, 0, 0, 0]));
+    rig.modem
+        .cell()
+        .registration_before
+        .insert((9, 263), update);
+    let pani = rig.s.lte_pani();
+    assert!(rig.s.radio.lte());
+    assert!(pani.is_none());
+    assert_eq!(rig.modem.cell().count((9, 265)), 0);
+    Ok(())
+}

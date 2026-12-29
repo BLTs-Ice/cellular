@@ -403,3 +403,21 @@ fn mnc_width_data_works_without_starting_volte_on_an_unlisted_network() -> Resul
     volte_returns(&mut rig, 90.)?;
     Ok(())
 }
+
+#[test]
+fn volte_rechecks_registration_after_the_fallback_cell_query() -> Result<()> {
+    let mut rig = Rig::with_ims(PACE)?;
+    rig.attached()?;
+    let modem = rig.modem.clone();
+    modem.cell().reject.insert((9, 263));
+    modem
+        .cell()
+        .registration_before
+        .insert((9, 265), ints(&[(1, 0), (2, 10), (5, 10), (12, 0)]));
+    let _ = request(&mut rig.s, b"data on\n")?;
+    rig.until(60., |_| modem.cell().count((9, 265)) > 0)?;
+    assert!(modem.phone().workers.is_empty());
+    // The next poll restores LTE. VoLTE can then start without cell data.
+    rig.registered("volte")?;
+    Ok(())
+}

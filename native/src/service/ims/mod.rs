@@ -330,15 +330,17 @@ impl Service {
             // An EPS attach can take long enough for the SIM to change.
             self.bind_card_after_attach()?;
         }
-        ensure!(
-            self.access_ready()
-                && self
-                    .radio
-                    .permits_ims(id.home, &id.equivalent, path == Access::Lte),
-            "state-changed"
-        );
+        let ready = |s: &Self| {
+            s.access_ready()
+                && s.radio
+                    .permits_ims(id.home, &id.equivalent, path == Access::Lte)
+        };
+        ensure!(ready(self), "state-changed");
         let pani = if path == Access::Lte {
-            self.lte_pani()
+            let pani = self.lte_pani();
+            // A cell query can invalidate the registration needed by the worker.
+            ensure!(ready(self), "state-changed");
+            pani
         } else {
             None
         };
