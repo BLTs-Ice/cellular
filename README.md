@@ -108,6 +108,8 @@ tools/check
 
 Only the clone and fetch steps require a network. The fetcher includes the nine shared audio files from [Phone](https://github.com/BLTs-Ice/phone/tree/1818ab05ebf744abdb99de4353a35225ff7160f1/voice). It verifies existing downloads on repeat runs. The build checks the [public input hashes](packaging/sources.sha256), the [audio source hashes](packaging/voice.sha256) and the strongSwan release signature. Offline packagers can use `tools/build /path/to/phone/voice /path/to/sources` with matching inputs.
 
+The fetcher gets the strongSwan archive and its detached signature from the [upstream GitHub release](https://github.com/strongswan/strongswan/releases/tag/6.2.0), with [the project download site](https://download.strongswan.org/) as a fallback. The [public release key](packaging/keys/STRONGSWAN-RELEASE-PGP-KEY) is a pinned copy of [the upstream key](https://download.strongswan.org/STRONGSWAN-RELEASE-PGP-KEY). The same file hashes and signing fingerprint apply to both sources.
+
 The fetcher also downloads the crates pinned by [Cargo.lock](Cargo.lock) for the build host. The build and tests use Cargo's frozen mode. Keep the same Cargo cache for all three commands.
 
 The tests use synthetic SIM, network, voice and SMS fixtures. They do not contact a carrier or open a microphone. Run `cellular doctor` after installation for a read-only local report. It omits numbers, SIM data, network names and operator names.
