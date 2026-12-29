@@ -35,6 +35,45 @@ impl Plmn {
     pub fn gateway(self) -> String {
         format!("epdg.epc.{}.pub.3gppnetwork.org", self.suffix())
     }
+
+    /// Parse EF_EHPLMN (TS 31.102 section 4.2.84): 3-byte BCD PLMN entries
+    /// (TS 24.008 section 10.5.1.3), with 0xFF 0xFF 0xFF marking unused slots.
+    pub fn parse_ehplmn(raw: &[u8]) -> Vec<Self> {
+        let mut out = Vec::new();
+        for entry in raw.chunks_exact(3) {
+            if entry == [0xff, 0xff, 0xff] {
+                continue;
+            }
+            let mcc1 = entry[0] & 0x0f;
+            let mcc2 = entry[0] >> 4;
+            let mcc3 = entry[1] & 0x0f;
+            let mnc3 = entry[1] >> 4;
+            let mnc1 = entry[2] & 0x0f;
+            let mnc2 = entry[2] >> 4;
+            if [mcc1, mcc2, mcc3, mnc1, mnc2].iter().any(|&d| d > 9) {
+                continue;
+            }
+            let (mnc, width) = if mnc3 == 0x0f {
+                (u16::from(mnc1) * 10 + u16::from(mnc2), 2)
+            } else if mnc3 <= 9 {
+                (
+                    u16::from(mnc1) * 100 + u16::from(mnc2) * 10 + u16::from(mnc3),
+                    3,
+                )
+            } else {
+                continue;
+            };
+            let mcc = u16::from(mcc1) * 100 + u16::from(mcc2) * 10 + u16::from(mcc3);
+            if mcc == 0 {
+                continue;
+            }
+            let plmn = Self { mcc, mnc, width };
+            if !out.contains(&plmn) {
+                out.push(plmn);
+            }
+        }
+        out
+    }
 }
 
 /// Process-local comparison only, never written to settings or public status.
@@ -66,6 +105,7 @@ pub struct Subscription {
     pub home: Plmn,
     digits: String,
     pub isim: Option<IsimIdentity>,
+    pub equivalent: Vec<Plmn>,
 }
 impl PartialEq for Subscription {
     fn eq(&self, other: &Self) -> bool {
@@ -90,6 +130,7 @@ impl Subscription {
             home: Plmn { mcc, mnc, width },
             digits,
             isim: None,
+            equivalent: Vec::new(),
         })
     }
 
@@ -242,5 +283,39 @@ mod tests {
         assert!(Subscription::new(b"00107x000000000", 2).is_err());
         assert!(Subscription::new(b"0010", 2).is_err());
         assert!(Subscription::new(b"0010300000000000", 2).is_err());
+    }
+
+    #[test]
+    fn parse_ehplmn_handles_two_and_three_digit_mncs_and_padding() {
+        let raw = [
+            0x00, 0xf1, 0x70, // 001-07 (2-digit MNC)
+            0x00, 0x01, 0x14, // 001-410 (3-digit MNC)
+            0x00, 0x01, 0x14, // duplicate 001-410
+            0xff, 0xff, 0xff, // unused slot
+            0x00, 0xf0, 0x10, // invalid MCC 000
+            0xab, 0xcd, 0xef, // corrupt BCD
+            0x99, 0x29, 0x34, // 999-432 (3-digit MNC)
+            0x00, // trailing truncated byte
+        ];
+        assert_eq!(
+            Plmn::parse_ehplmn(&raw),
+            vec![
+                Plmn {
+                    mcc: 1,
+                    mnc: 7,
+                    width: 2
+                },
+                Plmn {
+                    mcc: 1,
+                    mnc: 410,
+                    width: 3
+                },
+                Plmn {
+                    mcc: 999,
+                    mnc: 432,
+                    width: 3
+                },
+            ]
+        );
     }
 }

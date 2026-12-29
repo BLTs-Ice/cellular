@@ -2,7 +2,7 @@
 //! status file only receives a call ID and its state.
 use crate::{
     ari::*,
-    carrier::{IsimIdentity, Subscription},
+    carrier::{IsimIdentity, Plmn, Subscription},
     notice::notice,
     sms,
     sys::{now, wall_time},
@@ -490,6 +490,12 @@ pub(crate) fn read_isim(port: &mut impl Radio) -> Option<IsimIdentity> {
         Ok(IsimIdentity { domain, impi, impu })
     })
     .ok()
+}
+
+pub(crate) fn read_ehplmn(port: &mut impl Radio) -> Vec<Plmn> {
+    read_sim(port, 0x6fd9)
+        .map(|raw| Plmn::parse_ehplmn(&raw))
+        .unwrap_or_default()
 }
 
 pub fn subscription(port: &mut impl Radio, f: &Frame) -> Result<Subscription> {

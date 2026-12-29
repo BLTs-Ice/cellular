@@ -8,19 +8,26 @@ use crate::carrier::{Plmn, Subscription};
 pub(super) struct Serving {
     mcc: u16,
     mnc: u16,
+    width: u8,
     rat: u32,
 }
 impl Serving {
     fn decode(raw: &[u8]) -> Option<Self> {
-        if raw.len() != 12 || !matches!(word(raw, 4).ok()?, 0 | 1) {
+        if raw.len() != 12 {
             return None;
         }
+        let width = match word(raw, 4).ok()? {
+            0 => 2,
+            1 => 3,
+            _ => return None,
+        };
         let mcc = u16::from_le_bytes([raw[0], raw[1]]);
         let mnc = u16::from_le_bytes([raw[2], raw[3]]);
         let rat = word(raw, 8).ok()?;
         ((1..=999).contains(&mcc) && mnc <= 999 && (1..=3).contains(&rat)).then_some(Self {
             mcc,
             mnc,
+            width,
             rat,
         })
     }
@@ -29,16 +36,19 @@ impl RadioState {
     pub(super) fn lte(&self) -> bool {
         self.ps_home && self.serving.is_some_and(|s| s.rat == 3)
     }
-    pub(super) fn permits_ims(&self, home: Plmn, lte: bool) -> bool {
+    pub(super) fn permits_ims(&self, home: Plmn, equivalent: &[Plmn], lte: bool) -> bool {
         if self.roaming || (lte && !self.lte()) {
             return false;
         }
         // Wi-Fi calling also works without a packet registration. While
-        // registered, a different PLMN must never select an IMS identity.
+        // registered, a different PLMN must never select an IMS identity
+        // unless the card lists it in EF_EHPLMN.
         !self.ps_home
-            || self
-                .serving
-                .is_some_and(|s| s.mcc == home.mcc && s.mnc == home.mnc)
+            || self.serving.is_some_and(|s| {
+                std::iter::once(home)
+                    .chain(equivalent.iter().copied())
+                    .any(|p| s.mcc == p.mcc && s.mnc == p.mnc && s.width == p.width)
+            })
     }
 
     fn registration(&mut self, f: &Frame) {
@@ -573,24 +583,27 @@ mod tests {
         let a = Subscription::new(b"001070000000000", 2)?.home;
         let b = Subscription::new(b"999432000000000", 3)?.home;
         let mut radio = RadioState::default();
-        assert!(radio.permits_ims(a, false));
-        assert!(!radio.permits_ims(a, true));
+        assert!(radio.permits_ims(a, &[], false));
+        assert!(!radio.permits_ims(a, &[], true));
         for (home, other) in [(a, b), (b, a)] {
             for reply in [false, true] {
                 radio.registration(&record(reply, home, 3, 0));
                 assert!(radio.ps_home && radio.lte());
-                assert!(radio.permits_ims(home, true));
-                assert!(radio.permits_ims(home, false));
-                assert!(!radio.permits_ims(other, true));
-                assert!(!radio.permits_ims(other, false));
+                assert!(radio.permits_ims(home, &[], true));
+                assert!(radio.permits_ims(home, &[], false));
+                assert!(!radio.permits_ims(other, &[], true));
+                assert!(!radio.permits_ims(other, &[], false));
+                assert!(radio.permits_ims(other, &[home], true));
+                assert!(radio.permits_ims(other, &[home], false));
                 radio.registration(&record(reply, home, 2, 0));
                 assert!(radio.ps_home && !radio.lte());
-                assert!(!radio.permits_ims(home, true));
-                assert!(radio.permits_ims(home, false));
+                assert!(!radio.permits_ims(home, &[], true));
+                assert!(radio.permits_ims(home, &[], false));
                 radio.registration(&record(reply, home, 2, 1));
                 assert!(!radio.ps_home);
-                assert!(!radio.permits_ims(home, false));
-                assert!(!radio.permits_ims(home, true));
+                assert!(!radio.permits_ims(home, &[], false));
+                assert!(!radio.permits_ims(home, &[], true));
+                assert!(!radio.permits_ims(other, &[home], true));
             }
         }
         Ok(())
@@ -624,9 +637,96 @@ mod tests {
             radio.registration(&bad);
             assert!(!radio.ps_home);
             assert!(!radio.lte());
-            assert!(!radio.permits_ims(home, true));
-            assert!(!radio.permits_ims(home, false));
+            assert!(!radio.permits_ims(home, &[], true));
+            assert!(!radio.permits_ims(home, &[], false));
         }
         Ok(())
+    }
+
+    fn network_code(mnc: u16, width: u8) -> Plmn {
+        Plmn { mcc: 1, mnc, width }
+    }
+
+    #[test]
+    fn mnc_width_home_rejects_007_for_07() {
+        let mut radio = RadioState::default();
+        for reply in [false, true] {
+            radio.registration(&record(reply, network_code(7, 3), 3, 0));
+            assert!(radio.lte());
+            assert!(!radio.permits_ims(network_code(7, 2), &[], true));
+        }
+    }
+
+    #[test]
+    fn mnc_width_home_rejects_07_for_007() {
+        let mut radio = RadioState::default();
+        for reply in [false, true] {
+            radio.registration(&record(reply, network_code(7, 2), 3, 0));
+            assert!(radio.lte());
+            assert!(!radio.permits_ims(network_code(7, 3), &[], true));
+        }
+    }
+
+    #[test]
+    fn mnc_width_home_keeps_exact_matches_on_both_paths() {
+        let mut radio = RadioState::default();
+        for width in [2, 3] {
+            let plmn = network_code(7, width);
+            for reply in [false, true] {
+                radio.registration(&record(reply, plmn, 3, 0));
+                assert!(radio.permits_ims(plmn, &[], true));
+                assert!(radio.permits_ims(plmn, &[], false));
+            }
+        }
+    }
+
+    #[test]
+    fn mnc_width_listed_07_does_not_cover_serving_007() {
+        let listed = Plmn::parse_ehplmn(&[0x00, 0xf1, 0x70]);
+        assert_eq!(listed, [network_code(7, 2)]);
+        let mut radio = RadioState::default();
+        radio.registration(&record(true, network_code(7, 3), 3, 0));
+        assert!(radio.lte());
+        assert!(!radio.permits_ims(network_code(8, 2), &listed, true));
+    }
+
+    #[test]
+    fn mnc_width_listed_007_does_not_cover_serving_07() {
+        let listed = Plmn::parse_ehplmn(&[0x00, 0x71, 0x00]);
+        assert_eq!(listed, [network_code(7, 3)]);
+        let mut radio = RadioState::default();
+        radio.registration(&record(false, network_code(7, 2), 3, 0));
+        assert!(radio.lte());
+        assert!(!radio.permits_ims(network_code(8, 2), &listed, true));
+    }
+
+    #[test]
+    fn mnc_width_registered_wifi_requires_an_exact_match() {
+        let mut radio = RadioState::default();
+        for (serving, other) in [
+            (network_code(7, 3), network_code(7, 2)),
+            (network_code(7, 2), network_code(7, 3)),
+        ] {
+            radio.registration(&record(true, serving, 3, 0));
+            assert!(radio.lte());
+            assert!(!radio.permits_ims(network_code(8, 2), &[other], false));
+            assert!(!radio.permits_ims(other, &[], false));
+        }
+    }
+
+    #[test]
+    fn mnc_width_list_keeps_both_codes_and_respects_roaming() {
+        let listed = Plmn::parse_ehplmn(&[0x00, 0xf1, 0x70, 0x00, 0x71, 0x00]);
+        assert_eq!(listed, [network_code(7, 2), network_code(7, 3)]);
+        let mut radio = RadioState::default();
+        for &serving in &listed {
+            let home = network_code(8, 2);
+            for lte in [true, false] {
+                radio.registration(&record(true, serving, 3, 0));
+                assert!(radio.permits_ims(home, &[serving], lte));
+                radio.registration(&record(true, serving, 3, 1));
+                assert!(!radio.permits_ims(home, &listed, lte));
+            }
+        }
     }
 }
