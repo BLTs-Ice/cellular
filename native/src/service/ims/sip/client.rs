@@ -22,6 +22,7 @@ struct Api {
     transport: Toggle,
     port: Toggle,
     security: unsafe extern "C" fn(Session, Text) -> i32,
+    opaque: unsafe extern "C" fn(Session, Text) -> i32,
     profile: unsafe extern "C" fn(Session, Text, Text, Text, i32) -> i32,
     step: unsafe extern "C" fn(Session, i32, Text, usize) -> i32,
     clear: unsafe extern "C" fn(Session) -> i32,
@@ -54,6 +55,7 @@ impl Api {
                 port: *lib.get(b"ims_port")?,
                 transport: *lib.get(b"ims_transport")?,
                 security: *lib.get(b"ims_security")?,
+                opaque: *lib.get(b"ims_opaque")?,
                 profile: *lib.get(b"ims_profile")?,
                 step: *lib.get(b"ims_step")?,
                 clear: *lib.get(b"ims_clear_call")?,
@@ -171,6 +173,13 @@ impl Client {
     pub fn setup(&mut self, c: &Challenge, answer: &[u8]) -> Result<String> {
         ensure!((36..=48).contains(&answer.len()), "usim-bad-response");
         let res = answer.len() - 32;
+        if !c.opaque.is_empty() {
+            let opaque = CString::new(c.opaque.as_str())?;
+            ensure!(
+                unsafe { (self.api.opaque)(self.session, opaque.as_ptr()) } == 0,
+                "sip-opaque"
+            );
+        }
         let nonce = CString::new(c.nonce.as_str())?;
         let cnonce = CString::new(hex::encode(random::<16>()?))?;
         // SAFETY: RES is 4..=16 bytes followed by two fixed 16-byte keys.

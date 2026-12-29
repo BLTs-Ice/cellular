@@ -636,7 +636,8 @@ pub(super) fn serve(
     grant: Grant,
 ) -> Result<()> {
     flow.listen(c)?;
-    c.profile(reply.profile()?)?;
+    let fallback = format!("<sip:[{}]:{};lr>", c.peer, c.port(0)?);
+    c.profile(reply.profile(Some(&fallback))?)?;
     let call = Current {
         rtp: Some(rtp(c.local)?),
         ..Current::default()
@@ -1060,5 +1061,31 @@ mod tests {
         assert!(renew_after(864001).is_err());
         assert_eq!(renew_after(60).unwrap(), 30.);
         assert_eq!(renew_after(86400).unwrap(), 1800.);
+    }
+
+    #[test]
+    fn missing_service_route_falls_back_to_pcscf_peer() -> Result<()> {
+        let mut c = Client::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            "2001:db8::40".parse()?,
+            "2001:db8::41".parse()?,
+            &Subscription::new(b"001070000000000", 2)?,
+        )?;
+        c.initial()?;
+        let challenge =
+            Message::parse(super::super::tests::challenge().as_bytes())?.challenge(&mut c)?;
+        c.setup(&challenge, &[0; 41])?;
+        c.transport(true)?;
+        c.register(false)?;
+        let reply = Message::parse(
+            b"SIP/2.0 200 OK\r\nP-Associated-URI: <sip:+12025550123@test.invalid;user=phone>, <tel:+12025550123>\r\n\r\n",
+        )?;
+        let fallback = format!("<sip:[{}]:{};lr>", c.peer, c.port(0)?);
+        c.profile(reply.profile(Some(&fallback))?)?;
+        let mut dialog = Dialog::default();
+        let actions = dialog.actions(&mut c, Op::Dial, b"+12025550199")?;
+        let invite = String::from_utf8(packet(&actions, b"INVITE "))?;
+        assert!(invite.contains(&format!("\r\nRoute: {fallback}\r\n")));
+        Ok(())
     }
 }

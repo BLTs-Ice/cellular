@@ -17,6 +17,7 @@ pub(super) struct Message {
 }
 pub(super) struct Challenge {
     pub nonce: String,
+    pub opaque: String,
     pub auth: [u8; 32],
     pub quality: i32,
 }
@@ -148,7 +149,14 @@ impl Message {
             get("algorithm").eq_ignore_ascii_case("akav1-md5"),
             "sip-aka-algorithm"
         );
-        ensure!(get("opaque").is_empty(), "sip-opaque");
+        let opaque = get("opaque").to_owned();
+        ensure!(
+            opaque.len() <= 512
+                && opaque
+                    .bytes()
+                    .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\'),
+            "sip-opaque"
+        );
         let has = |q: &str| {
             get("qop")
                 .split(',')
@@ -169,6 +177,7 @@ impl Message {
         c.select(&self.all("security-server").join(","))?;
         Ok(Challenge {
             nonce,
+            opaque,
             auth: raw[..32].try_into()?,
             quality,
         })
@@ -208,7 +217,7 @@ impl Message {
         let seconds = seconds.as_str().trim_end_matches([' ', '\t', ';']);
         Some((seconds.parse().ok()?, server.is_match(value)))
     }
-    pub fn profile(&self) -> Result<[String; 3]> {
+    pub fn profile(&self, fallback_route: Option<&str>) -> Result<[String; 3]> {
         // Only protected P-Associated-URI may identify a participant. The
         // private registration identity must never be put in an INVITE.
         let ids = self.all("p-associated-uri").join(",");
@@ -219,7 +228,12 @@ impl Message {
         let aor=pattern!(r"(?i-u)(?:<|^|,)[ \t]*(sip:\+[1-9][0-9]{6,14}@[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:;user=phone)?)(?:[>, \t]|$)")
             .captures(&ids).map(|m|m[1].to_string()).unwrap_or_else(||tel.clone());
         ensure!(!aor.is_empty(), "ims-no-id");
-        let route = self.all("service-route").join(", ");
+        let service_route = self.all("service-route").join(", ");
+        let route = if !service_route.is_empty() {
+            service_route
+        } else {
+            fallback_route.unwrap_or_default().to_owned()
+        };
         ensure!(
             route.len() <= 4096
                 && route.bytes().all(|b| (32..127).contains(&b))
@@ -276,6 +290,24 @@ mod tests {
             Message::parse(b"REGISTER s SIP/2.0\r\nContact: <sip:abc-123@here>\r\n\r\n").unwrap();
         let ok=Message::parse(b"SIP/2.0 200 OK\r\nm: <sip:def@here>;expires=220,<sip:abc-123@here>;expires=60\r\nP-Associated-URI: <tel:+15550100000>\r\nService-Route: <sip:proxy.invalid;lr>\r\n\r\n").unwrap();
         assert_eq!(ok.lifetime(&req).unwrap(), 60);
-        assert_eq!(ok.profile().unwrap()[0], "tel:+15550100000");
+        assert_eq!(ok.profile(None).unwrap()[0], "tel:+15550100000");
+        assert_eq!(
+            ok.profile(Some("<sip:[2001:db8::41]:15124;lr>")).unwrap()[2],
+            "<sip:proxy.invalid;lr>"
+        );
+        let no_route = Message::parse(
+            b"SIP/2.0 200 OK\r\nm: <sip:abc-123@here>;expires=60\r\nP-Associated-URI: <tel:+15550100000>\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            no_route.profile(None).unwrap_err().to_string(),
+            "ims-no-route"
+        );
+        assert_eq!(
+            no_route
+                .profile(Some("<sip:[2001:db8::41]:15124;lr>"))
+                .unwrap()[2],
+            "<sip:[2001:db8::41]:15124;lr>"
+        );
     }
 }
