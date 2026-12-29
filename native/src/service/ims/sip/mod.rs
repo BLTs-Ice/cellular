@@ -245,12 +245,19 @@ pub(super) fn register(
     route: &mut Route,
     peers: &[Ipv6Addr],
     id: &Subscription,
+    pani: Option<&str>,
     card: &Channel,
     control: &Channel,
 ) -> Result<String> {
     ensure!((1..=2).contains(&peers.len()), "sip-identity");
     xfrm_ready()?;
-    let mut client = Client::new(Path::new("/usr/lib/cellular"), route.local, peers[0], id)?;
+    let mut client = Client::new(
+        Path::new("/usr/lib/cellular"),
+        route.local,
+        peers[0],
+        id,
+        pani,
+    )?;
     let c = initial(&mut client)?;
     xfrm_ready()?;
     let mut answer = card::exchange(card, &c.auth)?;
@@ -274,6 +281,7 @@ mod tests {
             "2001:db8::40".parse().unwrap(),
             "2001:db8::41".parse().unwrap(),
             &Subscription::new(b"001070000000000", 2).unwrap(),
+            None,
         )
         .unwrap()
     }
@@ -295,6 +303,7 @@ mod tests {
                 "2001:db8::40".parse()?,
                 "2001:db8::41".parse()?,
                 &id,
+                None,
             )?;
             let initial = c.initial()?;
             assert_eq!(c.realm, realm);
@@ -438,6 +447,7 @@ mod tests {
             "2001:db8::40".parse()?,
             "2001:db8::41".parse()?,
             &id,
+            None,
         )?;
         assert_eq!(c.realm, "ims.example.net");
         let initial = c.initial()?;

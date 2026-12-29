@@ -32,6 +32,8 @@ const CONFIRMED: &[Key] = &[
     (4, 260),  // a message has been stored
     (4, 266),  // the card's service centre
     (8, 259),  // the network types in use
+    (9, 263),  // serving cell information
+    (9, 265),  // serving cell information (v1)
     (11, 274), // a file of the card
 ];
 
@@ -253,5 +255,66 @@ fn ims_session_sends_defaults_and_accepts_three_proxies() -> Result<()> {
     );
     let cell = rig.modem.cell();
     assert!(!cell.other.as_ref().unwrap().refused.contains(&(3, 258)));
+    Ok(())
+}
+
+#[test]
+fn lte_pani_reads_serving_cell_and_ignores_unsupported_modem() -> Result<()> {
+    let make_cell = |mcc: u16, mnc: u16, band: u16, tac: u32, eci: u32, len: usize| {
+        let mut raw = vec![0u8; len];
+        raw[2..4].copy_from_slice(&mcc.to_le_bytes());
+        raw[4..6].copy_from_slice(&mnc.to_le_bytes());
+        raw[6..8].copy_from_slice(&band.to_le_bytes());
+        raw[8..12].copy_from_slice(&tac.to_le_bytes());
+        raw[12..16].copy_from_slice(&eci.to_le_bytes());
+        raw
+    };
+    let mut rig = online()?;
+    assert_eq!(
+        rig.s.lte_pani().as_deref(),
+        Some("3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF")
+    );
+
+    // Mixed (9, 519): wrong-network cell in tag 50 is skipped for matching tag 16.
+    rig.modem.cell().cell_info.insert(
+        (9, 263),
+        vec![
+            field(50, make_cell(1, 8, 2, 0x9999, 0x0999_9999, 24)),
+            field(16, make_cell(1, 7, 2, 0x1234, 0x00ab_cdef, 20)),
+        ],
+    );
+    assert_eq!(
+        rig.s.lte_pani().as_deref(),
+        Some("3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF")
+    );
+
+    // Unmatched (9, 519) falls back to (9, 521) and picks the matching serving cell.
+    rig.modem.cell().cell_info.insert(
+        (9, 263),
+        vec![field(50, make_cell(1, 8, 2, 0x9999, 0x0999_9999, 24))],
+    );
+    rig.modem.cell().cell_info.insert(
+        (9, 265),
+        vec![
+            field(28, make_cell(1, 8, 41, 0x8888, 0x0888_8888, 24)),
+            field(11, make_cell(1, 7, 41, 0x0042, 0x0123_4567, 20)),
+        ],
+    );
+    assert_eq!(
+        rig.s.lte_pani().as_deref(),
+        Some("3GPP-E-UTRAN-TDD;utran-cell-id-3gpp=0010700421234567")
+    );
+
+    // Unmatched in both (9, 519) and (9, 521) omits P-Access-Network-Info.
+    rig.modem.cell().cell_info.insert(
+        (9, 265),
+        vec![field(28, make_cell(1, 8, 41, 0x8888, 0x0888_8888, 24))],
+    );
+    assert!(rig.s.lte_pani().is_none());
+
+    rig.modem.cell().cell_info.clear();
+    rig.modem.cell().reject.insert((9, 263));
+    rig.modem.cell().reject.insert((9, 265));
+    assert!(rig.s.lte_pani().is_none());
     Ok(())
 }

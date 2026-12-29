@@ -17,6 +17,7 @@ impl Worker {
         id: Subscription,
         pdn: Option<Bearer>,
         wifi: Option<&(String, Ipv4Addr)>,
+        pani: Option<&str>,
         host: &dyn host::Host,
     ) -> Result<Self> {
         let (control, remote) = Channel::pair()?;
@@ -26,7 +27,7 @@ impl Worker {
         match (pdn, wifi) {
             (Some(b), None) => {
                 hello.push(0);
-                hello.extend(b.encode());
+                hello.extend(encode_lte_payload(&b, pani)?);
             }
             (None, Some((name, ip))) => {
                 // The IKE adapter consumes this exact NAI once before asking
@@ -284,6 +285,37 @@ fn read_header(data: &[u8]) -> Result<(Subscription, u8, &[u8])> {
     Ok((sub, kind, payload))
 }
 
+fn encode_lte_payload(bearer: &Bearer, pani: Option<&str>) -> Result<Vec<u8>> {
+    let raw = bearer.encode();
+    let mut out = Vec::with_capacity(1 + raw.len() + pani.map_or(0, str::len));
+    out.push(raw.len() as u8);
+    out.extend(raw);
+    if let Some(p) = pani {
+        ensure!(
+            !p.is_empty() && p.len() <= 255 && p.bytes().all(|b| (0x20..0x7f).contains(&b)),
+            "invalid-link-parameters"
+        );
+        out.extend_from_slice(p.as_bytes());
+    }
+    Ok(out)
+}
+
+fn decode_lte_payload(payload: &[u8]) -> Result<(Bearer, Option<&str>)> {
+    let (&n, rest) = payload.split_first().context("invalid-link-parameters")?;
+    let (raw, tail) = rest
+        .split_at_checked(usize::from(n))
+        .context("invalid-link-parameters")?;
+    let bearer = Bearer::decode(raw)?;
+    if tail.is_empty() {
+        return Ok((bearer, None));
+    }
+    ensure!(
+        tail.len() <= 255 && tail.iter().all(|&b| (0x20..0x7f).contains(&b)),
+        "invalid-link-parameters"
+    );
+    Ok((bearer, Some(std::str::from_utf8(tail)?)))
+}
+
 fn session(control: &Channel) -> Result<String> {
     let sim = Channel::inherit(4)?;
     let ike = Channel::inherit(5)?;
@@ -295,10 +327,12 @@ fn session(control: &Channel) -> Result<String> {
     let connector = wifi::Connector::new(id.clone()).ok();
     let mut tunnel = None;
     let mut mux = None;
+    let mut pani = None;
     let (local, peers) = match kind {
         0 => {
             drop(ike);
-            let b = Bearer::decode(payload)?;
+            let (b, p) = decode_lte_payload(payload)?;
+            pani = p.map(str::to_owned);
             link::isolate()?;
             let (guard, local, _) = link::open(&b, None)?;
             mux = Some(guard);
@@ -321,7 +355,7 @@ fn session(control: &Channel) -> Result<String> {
         tunnel,
         connector,
     };
-    sip::register(&mut access, &peers, &id, &sim, control)
+    sip::register(&mut access, &peers, &id, pani.as_deref(), &sim, control)
 }
 
 pub(crate) fn run_worker() -> Result<()> {
@@ -372,6 +406,28 @@ mod tests {
         assert_eq!(isim.impi, "001070000000000@private.example.net");
         assert_eq!(isim.impu, "sip:001070000000000@ims.example.net");
         assert_eq!((kind, payload), (0, &[9, 8][..]));
+        Ok(())
+    }
+
+    #[test]
+    fn lte_payload_round_trips_optional_pani() -> Result<()> {
+        let bearer = Bearer {
+            link: "fe80::7".parse()?,
+            peers: vec!["2001:db8::4".parse()?],
+        };
+        let pani = "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF";
+        let plain = encode_lte_payload(&bearer, None)?;
+        let (b, p) = decode_lte_payload(&plain)?;
+        assert!(b == bearer && p.is_none());
+
+        let with_pani = encode_lte_payload(&bearer, Some(pani))?;
+        let (b, p) = decode_lte_payload(&with_pani)?;
+        assert!(b == bearer && p == Some(pani));
+
+        assert!(encode_lte_payload(&bearer, Some("bad\r\nheader")).is_err());
+        let mut corrupt = with_pani.clone();
+        corrupt.push(b'\n');
+        assert!(decode_lte_payload(&corrupt).is_err());
         Ok(())
     }
 
