@@ -227,25 +227,67 @@ pub(super) fn reason(e: &anyhow::Error) -> String {
     }
     safe(&e.to_string()).into()
 }
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    let n = b.len().min(255);
+    out.push(n as u8);
+    out.extend_from_slice(&b[..n]);
+}
+
+fn take_str<'a>(buf: &mut &'a [u8]) -> Result<&'a str> {
+    let (&n, rest) = buf.split_first().context("sip-identity")?;
+    let (s, tail) = rest
+        .split_at_checked(usize::from(n))
+        .context("sip-identity")?;
+    *buf = tail;
+    std::str::from_utf8(s).context("sip-identity")
+}
+
 fn identity_header(id: &Subscription) -> Vec<u8> {
-    let mut header = vec![id.home.width, id.digits().len() as u8];
+    let has_isim = id.isim.is_some();
+    let mut header = vec![
+        id.home.width | if has_isim { 0x80 } else { 0 },
+        id.digits().len() as u8,
+    ];
     header.extend(id.digits());
+    if let Some(isim) = &id.isim {
+        push_str(&mut header, &isim.domain);
+        push_str(&mut header, &isim.impi);
+        push_str(&mut header, &isim.impu);
+    }
     header
 }
 
 fn read_header(data: &[u8]) -> Result<(Subscription, u8, &[u8])> {
-    let &[width, n, ref rest @ ..] = data else {
+    let &[raw_width, n, ref rest @ ..] = data else {
         bail!("sip-identity")
     };
-    let (digits, message) = rest.split_at_checked(n as usize).context("sip-identity")?;
+    let has_isim = (raw_width & 0x80) != 0;
+    let width = raw_width & 0x7f;
+    let (digits, mut message) = rest.split_at_checked(n as usize).context("sip-identity")?;
+    let mut sub = Subscription::new(digits, width)?;
+    if has_isim {
+        let domain = take_str(&mut message)?;
+        let impi = take_str(&mut message)?;
+        let impu = take_str(&mut message)?;
+        ensure!(
+            !domain.is_empty() && impi.contains('@') && impu.starts_with("sip:"),
+            "sip-identity"
+        );
+        sub.isim = Some(crate::carrier::IsimIdentity {
+            domain: domain.to_owned(),
+            impi: impi.to_owned(),
+            impu: impu.to_owned(),
+        });
+    }
     let (&kind, payload) = message.split_first().context("invalid-link-parameters")?;
-    Ok((Subscription::new(digits, width)?, kind, payload))
+    Ok((sub, kind, payload))
 }
 
 fn session(control: &Channel) -> Result<String> {
     let sim = Channel::inherit(4)?;
     let ike = Channel::inherit(5)?;
-    let hello = control.receive(82, 3.)?;
+    let hello = control.receive(1024, 3.)?;
     let (id, kind, payload) = read_header(&hello)?;
     // Keep an entry point in the physical Wi-Fi namespace before
     // creating the private networks. Its absence must not block LTE.
@@ -312,6 +354,24 @@ mod tests {
             hello[1] = 255;
             assert!(read_header(&hello).is_err());
         }
+        let mut with_isim = Subscription::new(b"001070000000000", 3)?;
+        with_isim.isim = Some(crate::carrier::IsimIdentity {
+            domain: "ims.example.net".into(),
+            impi: "001070000000000@private.example.net".into(),
+            impu: "sip:001070000000000@ims.example.net".into(),
+        });
+        let mut hello = identity_header(&with_isim);
+        for size in 0..=hello.len() {
+            assert!(read_header(&hello[..size]).is_err());
+        }
+        hello.extend([0, 9, 8]);
+        let (decoded, kind, payload) = read_header(&hello)?;
+        assert!(decoded == with_isim);
+        let isim = decoded.isim.as_ref().expect("expected ISIM");
+        assert_eq!(isim.domain, "ims.example.net");
+        assert_eq!(isim.impi, "001070000000000@private.example.net");
+        assert_eq!(isim.impu, "sip:001070000000000@ims.example.net");
+        assert_eq!((kind, payload), (0, &[9, 8][..]));
         Ok(())
     }
 

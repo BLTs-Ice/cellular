@@ -309,8 +309,9 @@ impl Service {
         if path == Access::Lte {
             self.host.room_for_ims()?;
         }
-        let id = card::subscription(self)?;
+        let mut id = card::subscription(self)?;
         self.bind_card(&id)?;
+        id.isim = telephony::read_isim(self);
         ensure!(
             self.radio.permits_ims(id.home, path == Access::Lte),
             "state-changed"

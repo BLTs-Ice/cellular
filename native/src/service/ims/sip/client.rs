@@ -23,6 +23,7 @@ struct Api {
     port: Toggle,
     security: unsafe extern "C" fn(Session, Text) -> i32,
     opaque: unsafe extern "C" fn(Session, Text) -> i32,
+    isim: unsafe extern "C" fn(Session, Text, Text, Text) -> i32,
     profile: unsafe extern "C" fn(Session, Text, Text, Text, i32) -> i32,
     step: unsafe extern "C" fn(Session, i32, Text, usize) -> i32,
     clear: unsafe extern "C" fn(Session) -> i32,
@@ -56,6 +57,7 @@ impl Api {
                 transport: *lib.get(b"ims_transport")?,
                 security: *lib.get(b"ims_security")?,
                 opaque: *lib.get(b"ims_opaque")?,
+                isim: *lib.get(b"ims_isim")?,
                 profile: *lib.get(b"ims_profile")?,
                 step: *lib.get(b"ims_step")?,
                 clear: *lib.get(b"ims_clear_call")?,
@@ -116,14 +118,26 @@ impl Client {
             )
         };
         ensure!(!session.is_null(), "sip-identity");
-        Ok(Self {
+        let mut client = Self {
             api,
             realm: id.home.realm(),
             session,
             local,
             peer,
             country: String::new(),
-        })
+        };
+        if let Some(isim) = &id.isim {
+            let d = CString::new(isim.domain.as_str())?;
+            let pi = CString::new(isim.impi.as_str())?;
+            let pu = CString::new(isim.impu.as_str())?;
+            ensure!(
+                unsafe { (client.api.isim)(client.session, d.as_ptr(), pi.as_ptr(), pu.as_ptr()) }
+                    == 0,
+                "sip-identity"
+            );
+            client.realm = isim.domain.clone();
+        }
+        Ok(client)
     }
     pub fn initial(&mut self) -> Result<Vec<u8>> {
         build(16384, |b, n| unsafe {

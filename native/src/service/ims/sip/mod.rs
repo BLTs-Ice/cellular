@@ -424,4 +424,42 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn native_registration_uses_isim_identity_and_domain_when_present() -> Result<()> {
+        let mut id = Subscription::new(b"001070000000000", 2)?;
+        id.isim = Some(crate::carrier::IsimIdentity {
+            domain: "ims.example.net".into(),
+            impi: "001070000000000@private.example.net".into(),
+            impu: "sip:001070000000000@ims.example.net".into(),
+        });
+        let mut c = Client::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            "2001:db8::40".parse()?,
+            "2001:db8::41".parse()?,
+            &id,
+        )?;
+        assert_eq!(c.realm, "ims.example.net");
+        let initial = c.initial()?;
+        let wire = std::str::from_utf8(&initial)?;
+        assert!(wire.starts_with("REGISTER sip:ims.example.net SIP/2.0\r\n"));
+        assert!(wire.contains("sip:001070000000000@ims.example.net"));
+        assert!(wire.contains("001070000000000@private.example.net"));
+        assert!(!wire.contains("3gppnetwork.org"));
+        // Rejects derived 3GPP realm when ISIM domain is active.
+        assert!(Message::parse(challenge().as_bytes())?
+            .challenge(&mut c)
+            .is_err());
+        // Accepts ISIM domain challenge and builds protected REGISTER with ISIM IMPI.
+        let isim_challenge =
+            challenge().replace("ims.mnc007.mcc001.3gppnetwork.org", "ims.example.net");
+        let ch = Message::parse(isim_challenge.as_bytes())?.challenge(&mut c)?;
+        c.setup(&ch, &[0; 40])?;
+        c.transport(true)?;
+        let reg = Message::parse(&c.register(false)?)?;
+        let auth = reg.one("authorization")?;
+        assert!(auth.contains(r#"username="001070000000000@private.example.net""#));
+        assert!(auth.contains(r#"realm="ims.example.net""#));
+        Ok(())
+    }
 }

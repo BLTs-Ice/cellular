@@ -127,6 +127,26 @@ API int ims_opaque(Session* s, const char* val) noexcept {
         return 0;
     } catch (...) { return -1; }
 }
+API int ims_isim(Session* s, const char* domain, const char* impi, const char* impu) noexcept {
+    try {
+        if (!s || s->first || !domain || !impi || !impu) return -1;
+        auto ok = [](std::string_view v) {
+            if (v.empty() || v.size() > 255) return false;
+            for (unsigned char ch : v)
+                if (ch < 0x21 || ch >= 0x7f || ch == '"') return false;
+            return true;
+        };
+        std::string_view d(domain), pi(impi), pu(impu);
+        if (!ok(d) || !ok(pi) || !ok(pu) || pi.find('@') == std::string_view::npos ||
+            !pu.starts_with("sip:"))
+            return -1;
+        s->ctx.id.domain.assign(d);
+        s->ctx.id.impi.assign(pi);
+        s->ctx.id.impu.assign(pu);
+        s->ctx.id.regUri = "sip:" + s->ctx.id.domain;
+        return 0;
+    } catch (...) { return -1; }
+}
 API int ims_security(Session* s, const char* header) noexcept {
     try { return s->security(header); } catch (...) { return 0; }
 }
