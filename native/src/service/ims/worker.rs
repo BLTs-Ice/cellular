@@ -327,23 +327,22 @@ fn session(control: &Channel) -> Result<String> {
     let connector = wifi::Connector::new(id.clone()).ok();
     let mut tunnel = None;
     let mut mux = None;
-    let mut pani = None;
-    let (local, peers) = match kind {
+    let (local, peers, pani) = match kind {
         0 => {
             drop(ike);
             let (b, p) = decode_lte_payload(payload)?;
-            pani = p.map(str::to_owned);
             link::isolate()?;
             let (guard, local, _) = link::open(&b, None)?;
             mux = Some(guard);
-            (local, b.peers)
+            (local, b.peers, p.map(str::to_owned))
         }
         1 if (5..=19).contains(&payload.len()) => {
             let ip = Ipv4Addr::from(<[u8; 4]>::try_from(&payload[..4])?);
             let name = std::str::from_utf8(&payload[4..])?;
             ensure!(link::wifi_link()? == (name.to_owned(), ip), "wifi-no-link");
+            let p = link::wifi_pani(name);
             let t = wifi::Tunnel::connect(name, &id, &ike)?;
-            let result = (t.local, t.peers.clone());
+            let result = (t.local, t.peers.clone(), Some(p));
             tunnel = Some(t);
             result
         }

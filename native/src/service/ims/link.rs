@@ -354,6 +354,27 @@ pub(in crate::service) fn wifi_link() -> Result<(String, Ipv4Addr)> {
     }
     found.context("wifi-no-link")
 }
+fn parse_wifi_bssid(output: &str) -> Option<String> {
+    let line = output.lines().next()?;
+    let rest = line.strip_prefix("Connected to ")?;
+    let mac = rest.split_ascii_whitespace().next()?;
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6
+        || !parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    Some(parts.concat().to_ascii_lowercase())
+}
+pub(super) fn wifi_pani(dev: &str) -> String {
+    let node = query(&["/usr/bin/iw", "dev", dev, "link"], 2)
+        .ok()
+        .and_then(|out| parse_wifi_bssid(&out))
+        .unwrap_or_else(|| "000000000000".to_owned());
+    format!("IEEE-802.11;i-wlan-node-id={node}")
+}
 pub(super) fn watch() -> Result<Socket> {
     let s = Socket::new(
         Domain::from(libc::AF_NETLINK),
@@ -425,5 +446,14 @@ mod tests {
         assert_eq!(keep(a, b, &rows).unwrap(), "same-prefix");
         assert!(keep(a, b, &[]).is_err());
         assert!(keep("2001:db8:2::1".parse().unwrap(), b, &rows).is_err());
+    }
+    #[test]
+    fn parses_wifi_bssid_for_pani() {
+        assert_eq!(
+            parse_wifi_bssid("Connected to 02:AB:CD:ef:12:34 (on wld0)\n\tSSID: Test\n").as_deref(),
+            Some("02abcdef1234")
+        );
+        assert!(parse_wifi_bssid("Not connected.\n").is_none());
+        assert!(parse_wifi_bssid("Connected to bad:mac (on wld0)\n").is_none());
     }
 }

@@ -25,6 +25,15 @@ const LOCAL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 const CONF: &str = include_str!("charon.conf");
 
 fn profile(id: &Subscription, peer: Ipv4Addr, previous: Option<Ipv6Addr>) -> Result<Value> {
+    let remote_id = format!("@{}", id.home.gateway());
+    profile_with(id, peer, previous, &remote_id)
+}
+fn profile_with(
+    id: &Subscription,
+    peer: Ipv4Addr,
+    previous: Option<Ipv6Addr>,
+    remote_id: &str,
+) -> Result<Value> {
     ensure!(dns::global(peer), "wifi-profile");
     // 3GPP TS 24.302, handover attach. Ask for this call's address in
     // IKE_AUTH. A new registration still requests any IPv6 address.
@@ -38,7 +47,7 @@ fn profile(id: &Subscription, peer: Ipv4Addr, previous: Option<Ipv6Addr>) -> Res
         "proposals":["aes256gcm16-aes128gcm16-prfsha384-prfsha256-ecp256-modp2048",
             "aes256-aes128-sha256-sha384-sha1-prfsha256-prfsha384-prfsha1-ecp256-modp2048"],
         "vips":[requested.to_string()],"local":{"auth":"eap-aka","id":nai,"eap_id":nai},
-        "remote":{"auth":"eap-aka","id":format!("@{}",id.home.gateway())},
+        "remote":{"auth":"eap-aka","id":remote_id},
         "children":{(CHILD):{"mode":"tunnel","local_ts":["dynamic"],"remote_ts":["::/0"],"reqid":211,
             "esp_proposals":["aes256gcm16-aes128gcm16","aes256-aes128-sha256-sha1"],
             "start_action":"none","close_action":"none","dpd_action":"clear","rekey_time":0,"life_time":0}}
@@ -326,8 +335,9 @@ impl Prepared {
             _charon: charon,
             air,
         };
+        let mut expected_id = gateway.clone();
         let mut diagnosis = diagnostics::Diagnosis::default();
-        let result = gw.api.stream(
+        let mut result = gw.api.stream(
             "initiate",
             "control-log",
             &json!({"child":CHILD,"timeout":27500,"loglevel":1}),
@@ -338,10 +348,36 @@ impl Prepared {
                 }
             },
         );
+        if result.is_err() && gw.air.issue().is_none() && diagnosis.reason() == "wifi-identity" {
+            // Some RFC 5998 mutual EAP-AKA ePDGs (e.g. AT&T) return a placeholder
+            // ID_IPV4_ADDR(0.0.0.0) as IDr while authenticating cryptographically
+            // via EAP-AKA AUTN + MSK AUTH.
+            ensure!(
+                gw.api.request(
+                    "load-conn",
+                    &profile_with(id, address, previous.map(|p| p.0), "ipv4:#00000000")?,
+                )?["success"]
+                    == "yes",
+                "wifi-config"
+            );
+            expected_id = "0.0.0.0".to_owned();
+            diagnosis = diagnostics::Diagnosis::default();
+            result = gw.api.stream(
+                "initiate",
+                "control-log",
+                &json!({"child":CHILD,"timeout":27500,"loglevel":1}),
+                31.,
+                |event| {
+                    if let Some(msg) = event["msg"].as_str() {
+                        diagnosis.observe(msg);
+                    }
+                },
+            );
+        }
         if result.is_err() {
             bail!(gw.air.issue().unwrap_or_else(|| diagnosis.reason()));
         }
-        let local = active(&gw.api.sas()?, &gateway)?;
+        let local = active(&gw.api.sas()?, &expected_id)?;
         let peers = collect(&read)?;
         if let Some((orig, proxy)) = previous {
             Self::validate(orig, proxy, local, &peers)?;
@@ -351,7 +387,7 @@ impl Prepared {
             peers,
             outer: relay::outer(local)?,
             uplink: Uplink {
-                gateway,
+                gateway: expected_id,
                 gw: Some(gw),
                 retire: None,
             },
@@ -518,5 +554,15 @@ mod tests {
         let p = profile(&id, "1.2.3.4".parse().unwrap(), None).unwrap();
         assert_eq!(p[PROFILE]["vips"], json!(["::"]));
         assert_eq!(p[PROFILE]["remote"]["auth"], "eap-aka");
+        let fallback = profile_with(&id, "1.2.3.4".parse().unwrap(), None, "ipv4:#00000000").unwrap();
+        assert_eq!(fallback[PROFILE]["remote"]["id"], "ipv4:#00000000");
+        assert_eq!(fallback[PROFILE]["remote"]["auth"], "eap-aka");
+        let zero_sas = json!({(PROFILE):{"state":"ESTABLISHED","remote-id":"0.0.0.0",
+            "child-sas":{"1":{"name":CHILD,"mode":"TUNNEL","state":"INSTALLED"}},
+            "local-vips":["2001:db8::9"]}});
+        assert_eq!(
+            active(&[zero_sas], "0.0.0.0").unwrap().to_string(),
+            "2001:db8::9"
+        );
     }
 }
