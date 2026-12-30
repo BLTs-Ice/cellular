@@ -421,3 +421,34 @@ fn volte_rechecks_registration_after_the_fallback_cell_query() -> Result<()> {
     rig.registered("volte")?;
     Ok(())
 }
+
+#[test]
+fn bare_numbers_follow_the_registered_dial_plan() -> Result<()> {
+    for (plan, digits, over_ims) in [
+        (Some(true), "2025550123", true),
+        (Some(true), "12025550123", true),
+        (Some(true), "2021550123", false),
+        (Some(false), "5015550123", false),
+        (Some(false), "12025550123", false),
+        (None, "5015550123", false),
+        (Some(false), "05015550123", true),
+        (Some(false), "+12025550123", true),
+    ] {
+        let (mut rig, worker) = volte()?;
+        if let Some(nanp) = plan {
+            worker.say(json!({"kind":"ready","nanp":nanp}))?;
+            rig.turn()?;
+        }
+        let reply = request(&mut rig.s, format!("dial {digits}\n").as_bytes())?;
+        if over_ims {
+            assert_eq!(reply, "ok call=256\n");
+            assert_eq!(worker.told(), [format!("dial {digits}")]);
+            assert_eq!(rig.modem.cell().count((2, 257)), 0);
+        } else {
+            assert_eq!(reply, "ok call=1\n");
+            assert!(worker.told().is_empty());
+            assert_eq!(rig.modem.cell().count((2, 257)), 1);
+        }
+    }
+    Ok(())
+}

@@ -17,6 +17,16 @@ pub(super) fn national_number(value: &[u8]) -> bool {
         if (7..=12).contains(&rest.len()) && rest.iter().all(u8::is_ascii_digit))
 }
 
+/// A North American Numbering Plan number (10-digit NXX-NXX-XXXX or 11-digit
+/// 1-NXX-NXX-XXXX), completed with +1 for country code 1 subscribers.
+fn nanp_number(value: &[u8]) -> bool {
+    let local = value.strip_prefix(b"1").unwrap_or(value);
+    local.len() == 10
+        && matches!(local[0], b'2'..=b'9')
+        && matches!(local[3], b'2'..=b'9')
+        && local.iter().all(u8::is_ascii_digit)
+}
+
 /// The country calling code an international number starts with (ITU-T E.164).
 pub(super) fn country_code(digits: &str) -> Option<&str> {
     const TWO: &str = "20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 \
@@ -37,16 +47,26 @@ pub(super) fn international(number: &str, country: &str) -> Option<String> {
     if subscriber_number(number.as_bytes()) {
         return Some(number.to_owned());
     }
+    if country == "1" && nanp_number(number.as_bytes()) {
+        let full = if number.len() == 10 {
+            format!("+1{number}")
+        } else {
+            format!("+{number}")
+        };
+        return subscriber_number(full.as_bytes()).then_some(full);
+    }
     let known = !country.is_empty() && !matches!(country, "39" | "378");
     let full = format!("+{country}{}", number.get(1..)?);
     (national_number(number.as_bytes()) && known && subscriber_number(full.as_bytes()))
         .then_some(full)
 }
 
-fn destination(raw: &str) -> Result<String> {
+fn destination(raw: &str, nanp: bool) -> Result<String> {
     let n = telephony::dial_number(raw)?;
     ensure!(
-        subscriber_number(n.as_bytes()) || national_number(n.as_bytes()),
+        subscriber_number(n.as_bytes())
+            || national_number(n.as_bytes())
+            || (nanp && nanp_number(n.as_bytes())),
         notice!("bad_number")
     );
     Ok(n)
@@ -163,6 +183,7 @@ impl Service {
     pub(super) fn ims_message(&mut self, v: Value) -> Result<()> {
         match v["kind"].as_str() {
             Some("ready") => {
+                self.ims.nanp = v["nanp"] == true;
                 self.ims.granted = v["seconds"].as_u64().unwrap_or(0);
                 if self.ims.online.is_none() {
                     self.ims.online = Some(boot_time());
@@ -301,7 +322,7 @@ impl Service {
         match w {
             ["dial", number] => {
                 ensure!(!self.occupied(), notice!("control_busy"));
-                let number = destination(number)?;
+                let number = destination(number, self.ims.nanp)?;
                 self.confirm_ims_card().context(notice!("sim_network"))?;
                 ensure!(self.access_ready(), notice!("no_call"));
                 self.ims
@@ -349,11 +370,11 @@ impl Service {
                 // does not wait long for the network to confirm the end of
                 // the first one.
                 self.signed_off(2.)?;
-                // IMS takes international numbers and national ones with a
-                // trunk zero. Short codes and service strings go to the
-                // modem's own call control, which places a circuit-switched
-                // call.
-                let subscriber = matches!(rest, [number] if destination(number).is_ok());
+                // IMS takes international numbers, national numbers with a
+                // trunk zero and bare NANP numbers on a +1 line. Leave all
+                // other forms to the modem's circuit-switched call control.
+                let subscriber =
+                    matches!(rest, [number] if destination(number, self.ims.nanp).is_ok());
                 if self.ims.online.is_some() && subscriber {
                     return self.voice_command(w).map(Some);
                 }
@@ -399,11 +420,60 @@ impl Service {
 mod tests {
     use super::*;
     #[test]
+    fn only_nanp_lines_accept_bare_nanp_numbers_over_ims() {
+        for number in ["2025550123", "12025550123"] {
+            assert!(destination(number, false).is_err());
+            assert!(destination(number, true).is_ok());
+            assert_eq!(international(number, "1").as_deref(), Some("+12025550123"));
+            for cc in ["", "90", "44"] {
+                assert!(international(number, cc).is_none());
+            }
+        }
+        for number in [
+            "2020550123",
+            "2021550123",
+            "12020550123",
+            "12021550123",
+            "11155501234",
+            "202555012",
+            "20255501234",
+        ] {
+            assert!(destination(number, true).is_err());
+            assert!(international(number, "1").is_none());
+        }
+        for nanp in [false, true] {
+            for number in ["+12025550123", "+905015550123", "05015550123"] {
+                assert_eq!(destination(number, nanp).unwrap(), number);
+            }
+            for number in ["112", "911", "*123#", "5550123"] {
+                assert!(destination(number, nanp).is_err());
+            }
+        }
+    }
+    #[test]
     fn dial_plan_and_safe_stats() {
-        assert_eq!(destination("+1 (202) 555-0123").unwrap(), "+12025550123");
-        assert_eq!(destination("0501 555 01 23").unwrap(), "05015550123");
-        assert!(destination("00905015550123").is_err());
-        assert!(destination("5015550123").is_err());
+        assert_eq!(
+            destination("+1 (202) 555-0123", false).unwrap(),
+            "+12025550123"
+        );
+        assert_eq!(destination("0501 555 01 23", false).unwrap(), "05015550123");
+        assert!(destination("00905015550123", false).is_err());
+        assert_eq!(destination("5015550123", true).unwrap(), "5015550123");
+        assert_eq!(
+            destination("1 (202) 555-0123", true).unwrap(),
+            "12025550123"
+        );
+        assert!(destination("1015550123", true).is_err());
+        assert_eq!(
+            international("5015550123", "1").as_deref(),
+            Some("+15015550123")
+        );
+        assert_eq!(
+            international("12025550123", "1").as_deref(),
+            Some("+12025550123")
+        );
+        assert!(international("5015550123", "90").is_none());
+        assert!(international("5015550123", "").is_none());
         for (number, code) in [
             ("12025550123", "1"),
             ("79161234567", "7"),
@@ -431,8 +501,11 @@ mod tests {
         ] {
             assert!(international(number, country).is_none());
         }
-        assert_eq!(destination("+44 20 7946 0123").unwrap(), "+442079460123");
-        assert_eq!(destination("020 7946 0100").unwrap(), "02079460100");
+        assert_eq!(
+            destination("+44 20 7946 0123", false).unwrap(),
+            "+442079460123"
+        );
+        assert_eq!(destination("020 7946 0100", false).unwrap(), "02079460100");
         for s in [
             "112",
             "911",
@@ -443,7 +516,7 @@ mod tests {
             "+1234567#",
             "+1234567890123456",
         ] {
-            assert!(destination(s).is_err());
+            assert!(destination(s, false).is_err());
         }
         let mut stats = json!({"codec":"AMR","result":"media","tx":1,"rx":2,"mic":3,"ear":4,
             "reverse":0,"lost":0,"exit":0,"response":200,"extra":"private"});
