@@ -18,9 +18,10 @@ const LIBRARIES: [&str; 8] = [
     "out/ike/lib/libsimaka.so.0",
     "out/ike/lib/libstrongswan.so.0",
 ];
-const LICENSES: [&str; 10] = [
+const LICENSES: [&str; 11] = [
     "LICENSE",
     "LICENSE.ike",
+    "LICENSE.numbering",
     "LICENSE.phone",
     "out/voice/COPYING",
     "out/voice/COPYING.amrwb",

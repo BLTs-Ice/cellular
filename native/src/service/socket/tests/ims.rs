@@ -423,32 +423,42 @@ fn volte_rechecks_registration_after_the_fallback_cell_query() -> Result<()> {
 }
 
 #[test]
-fn bare_numbers_follow_the_registered_dial_plan() -> Result<()> {
-    for (plan, digits, over_ims) in [
-        (Some(true), "2025550123", true),
-        (Some(true), "12025550123", true),
-        (Some(true), "2021550123", false),
-        (Some(false), "5015550123", false),
-        (Some(false), "12025550123", false),
-        (None, "5015550123", false),
-        (Some(false), "05015550123", true),
-        (Some(false), "+12025550123", true),
+fn a_national_number_is_resolved_before_the_worker_accepts_the_call() -> Result<()> {
+    for setup in [volte, wifi] {
+        for (region, digits, target) in [
+            ("FR", "06.12.34.56.78", "+33612345678"),
+            ("US", "2025550123", "+12025550123"),
+            ("US", "12025550123", "+12025550123"),
+            ("TR", "5015550123", "+905015550123"),
+            ("IT", "0212345678", "+390212345678"),
+            ("", "+33123456789", "+33123456789"),
+        ] {
+            let (mut rig, worker) = setup()?;
+            worker.say(json!({"kind":"ready", "region":region}))?;
+            rig.turn()?;
+            let reply = request(&mut rig.s, format!("dial {digits}\n").as_bytes())?;
+            assert_eq!(reply, "ok call=256\n", "{region} {digits}");
+            assert_eq!(worker.told(), [format!("dial {target}")]);
+            assert_eq!(rig.modem.cell().count((2, 257)), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_plan_does_not_inherit_the_last_registration() -> Result<()> {
+    for report in [
+        json!({"kind":"ready"}),
+        json!({"kind":"ready","region":"ZZ"}),
     ] {
         let (mut rig, worker) = volte()?;
-        if let Some(nanp) = plan {
-            worker.say(json!({"kind":"ready","nanp":nanp}))?;
-            rig.turn()?;
-        }
-        let reply = request(&mut rig.s, format!("dial {digits}\n").as_bytes())?;
-        if over_ims {
-            assert_eq!(reply, "ok call=256\n");
-            assert_eq!(worker.told(), [format!("dial {digits}")]);
-            assert_eq!(rig.modem.cell().count((2, 257)), 0);
-        } else {
-            assert_eq!(reply, "ok call=1\n");
-            assert!(worker.told().is_empty());
-            assert_eq!(rig.modem.cell().count((2, 257)), 1);
-        }
+        worker.say(json!({"kind":"ready","region":"US"}))?;
+        rig.turn()?;
+        worker.say(report)?;
+        rig.turn()?;
+        assert_eq!(request(&mut rig.s, b"dial 2025550123\n")?, "ok call=1\n");
+        assert!(worker.told().is_empty());
+        assert_eq!(rig.modem.cell().count((2, 257)), 1);
     }
     Ok(())
 }
