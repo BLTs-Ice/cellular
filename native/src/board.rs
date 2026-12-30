@@ -192,9 +192,8 @@ impl Profile {
     }
 
     pub fn capabilities(&self, available: bool) -> Value {
-        let voice = available && self.voice;
-        json!({"networks": self.networks, "volte": voice && self.networks.iter().any(|n| n == "4g"),
-               "wifi_calling": voice, "sim_pin":true, "sim_contacts":true})
+        json!({"networks": self.networks, "volte": available && self.networks.iter().any(|n| n == "4g"),
+               "wifi_calling": available, "sim_pin":true, "sim_contacts":true})
     }
 }
 
@@ -540,7 +539,7 @@ mod tests {
     fn every_installed_profile_is_valid() -> Result<()> {
         for name in ["d201", "d211", "d221"] {
             let phone = Phone::a11(name)?;
-            // Every board makes calls once its device tree has the sound link.
+            // IMS carries speech in userspace; the device-tree sound link gates CS audio only.
             for link in [false, true] {
                 if link {
                     fs::create_dir_all(phone.board().path(PCM))?;
@@ -550,8 +549,9 @@ mod tests {
                 assert_eq!(p.compatible, format!("apple,{name}"));
                 assert_eq!(p.boot, Boot::Port);
                 assert_eq!(p.files.len(), 14);
+                assert_eq!(p.voice, link);
                 for call in ["volte", "wifi_calling"] {
-                    assert_eq!(p.capabilities(true)[call], link);
+                    assert_eq!(p.capabilities(true)[call], true);
                     assert_eq!(p.capabilities(false)[call], false);
                 }
             }
@@ -569,6 +569,10 @@ mod tests {
         assert_eq!(p.optional, ["bbpac.der"]);
         assert_eq!(p.extras.len(), 3);
         assert!(p.pri.is_none() && !p.voice);
+        assert_eq!(p.capabilities(true)["volte"], true);
+        assert_eq!(p.capabilities(true)["wifi_calling"], true);
+        assert_eq!(p.capabilities(false)["volte"], false);
+        assert_eq!(p.capabilities(false)["wifi_calling"], false);
         // Another modem in that place does not count.
         fs::write(phone.pci.join("device"), "0x7480\n")?;
         assert!(phone.board().detect().is_none());
@@ -615,8 +619,10 @@ mod tests {
             assert_eq!(p.slot.as_deref(), Some("0000:00:03"));
             assert_eq!(p.pri.as_deref(), Some("overrides_D101_D111"));
             assert!(!p.voice);
-            assert_eq!(p.capabilities(true)["volte"], false);
-            assert_eq!(p.capabilities(true)["wifi_calling"], false);
+            assert_eq!(p.capabilities(true)["volte"], true);
+            assert_eq!(p.capabilities(true)["wifi_calling"], true);
+            assert_eq!(p.capabilities(false)["volte"], false);
+            assert_eq!(p.capabilities(false)["wifi_calling"], false);
             assert_eq!(p.folder(), Path::new("/usr/lib/firmware/apple/ice16"));
         }
         Ok(())

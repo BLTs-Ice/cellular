@@ -68,7 +68,7 @@ fn run() -> Result<u8> {
         "" | "--check" => {
             let library = service::ims::check_library(pkg);
             let supported = library.is_ok()
-                && board.detect().is_some_and(|b| b.voice)
+                && board.detect().is_some()
                 && Path::new("/proc/net/xfrm_stat").is_file();
             if mode == "--check" {
                 library?;

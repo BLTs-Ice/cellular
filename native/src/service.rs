@@ -254,10 +254,11 @@ impl Service {
         self.state["call"] = current.map_or_else(|| json!("idle"), |v| v["state"].clone());
         self.state["call_id"] = current.map_or(Value::Null, |v| v["id"].clone());
     }
-    /// Only where the kernel knows the modem's sound link.
+    /// Circuit-switched call audio needs the modem's sound link; ringing plays locally.
     fn bridge(&mut self) {
-        let task = voice::Task::of(&self.state, self.ims.rings())
-            .filter(|_| self.board.detect().is_some_and(|b| b.voice));
+        let task = voice::Task::of(&self.state, self.ims.rings()).filter(|t| {
+            matches!(t, voice::Task::Ring) || self.board.detect().is_some_and(|b| b.voice)
+        });
         self.voice.run(task);
     }
     fn save_prefs(&self) -> Result<()> {
