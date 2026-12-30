@@ -36,16 +36,15 @@ impl Channel {
             msg.msg_iov = &mut data;
             msg.msg_iovlen = 1;
             msg.msg_control = control.as_mut_ptr().cast();
-            msg.msg_controllen = libc::CMSG_SPACE(size) as usize;
-            ensure!(
-                msg.msg_controllen <= size_of_val(&control),
-                "ims-media-socket"
-            );
+            let space = libc::CMSG_SPACE(size) as usize;
+            ensure!(space <= size_of_val(&control), "ims-media-socket");
+            // usize in glibc, u32 in musl.
+            msg.msg_controllen = space as _;
             let h = libc::CMSG_FIRSTHDR(&msg);
             ensure!(!h.is_null(), "ims-media-socket");
             (*h).cmsg_level = libc::SOL_SOCKET;
             (*h).cmsg_type = libc::SCM_RIGHTS;
-            (*h).cmsg_len = libc::CMSG_LEN(size) as usize;
+            (*h).cmsg_len = libc::CMSG_LEN(size) as _;
             libc::CMSG_DATA(h)
                 .cast::<RawFd>()
                 .write_unaligned(rtp.as_raw_fd());
