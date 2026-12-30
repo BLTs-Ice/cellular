@@ -193,7 +193,8 @@ impl Profile {
 
     pub fn capabilities(&self, available: bool) -> Value {
         json!({"networks": self.networks, "volte": available && self.networks.iter().any(|n| n == "4g"),
-               "wifi_calling": available, "sim_pin":true, "sim_contacts":true})
+               "wifi_calling": available, "sim_pin":true, "sim_contacts":true,
+               "national_dialing":true})
     }
 }
 
@@ -550,6 +551,9 @@ mod tests {
                 assert_eq!(p.boot, Boot::Port);
                 assert_eq!(p.files.len(), 14);
                 assert_eq!(p.voice, link);
+                // The service also owns the dial string on a modem-only call.
+                assert_eq!(p.capabilities(true)["national_dialing"], true);
+                assert_eq!(p.capabilities(false)["national_dialing"], true);
                 for call in ["volte", "wifi_calling"] {
                     assert_eq!(p.capabilities(true)[call], true);
                     assert_eq!(p.capabilities(false)[call], false);

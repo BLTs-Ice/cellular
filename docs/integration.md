@@ -298,6 +298,11 @@ not run.
 | `error`, `radio_error` | What went wrong last, in general and with the network type, with `_code` and `_arg` in the same way. Empty when it is solved |
 | `capabilities` | What this phone can do. Hide the rest |
 
+When `capabilities.national_dialing` is true, pass the user's digits to
+`dial` with the original national or international prefix. The service
+chooses the dialling plan and call path. This flag is independent of current
+IMS registration. It does not expose the subscriber's phone number or region.
+
 `cellular sim` prints the network code and, if the card has it, the name of
 the operator as `operator` and `spn`.
 
