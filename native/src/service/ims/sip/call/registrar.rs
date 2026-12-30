@@ -369,3 +369,30 @@ fn a_call_outlives_its_connection() {
     // The call engine has no step for the end of a call it never heard of.
     assert_eq!(end, "ims-step");
 }
+
+#[test]
+fn ready_reports_the_subscribers_dial_plan() {
+    for (cc, nanp) in [("1", true), ("90", false), ("44", false), ("", false)] {
+        let end = serve(
+            240,
+            |live| live.c.country = cc.to_owned(),
+            move |r| {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                loop {
+                    assert!(Instant::now() < deadline, "missing registration report");
+                    if let Some(bytes) = r.owner.read(2048).unwrap() {
+                        let report: Value = serde_json::from_slice(&bytes).unwrap();
+                        if report["kind"] == "ready" {
+                            assert_eq!(report["nanp"], nanp);
+                            break;
+                        }
+                    }
+                    r.sleep(0.1);
+                }
+                r.owner.send(b"close").unwrap();
+                r.sleep(5.);
+            },
+        );
+        assert_eq!(end, "closed");
+    }
+}

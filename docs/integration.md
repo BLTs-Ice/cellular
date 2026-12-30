@@ -537,7 +537,10 @@ and a verified gateway. For an IMS call, supply the full international
 number starting with `+` and the country code, or a national number with
 its leading zero. The service completes a national number with the country
 code of the subscriber's own number. It refuses this for Italy and San
-Marino, where the zero is part of the international form. Other numbers,
+Marino, where the zero is part of the international form. If the registered
+line has country calling code 1, the service also accepts a ten-digit
+North American number (NXX-NXX-XXXX) or that number prefixed with 1.
+Both N digits must be between 2 and 9. Other numbers,
 such as short codes, use circuit-switched calling even while IMS is
 registered. Emergency calling is unsupported.
 

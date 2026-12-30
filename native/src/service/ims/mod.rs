@@ -65,6 +65,8 @@ pub(super) struct Ims {
     renewals: u64,
     /// For how many seconds the network has registered the phone.
     granted: u64,
+    /// Whether the current registered identity has country calling code 1.
+    nanp: bool,
     reserved: bool,
 }
 impl Ims {
@@ -572,6 +574,7 @@ impl Service {
         ims.return_tried = false;
         ims.renewals = 0;
         ims.granted = 0;
+        ims.nanp = false;
         ims.media = json!({});
         ims.stats = None;
         update(

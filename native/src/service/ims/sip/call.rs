@@ -513,8 +513,10 @@ impl Live<'_> {
         self.perform(Op::Receive, packet)
     }
     fn report(&self, kind: &str) -> Result<()> {
+        // The owner selects a route before the worker sees a dial command.
+        // Only the dial plan needs to cross this channel.
         self.control
-            .tell(json!({"kind":kind,"seconds":self.grant.seconds}))
+            .tell(json!({"kind":kind,"seconds":self.grant.seconds,"nanp":self.c.country=="1"}))
     }
     /// The network ends a call whose registration has run out (TS 24.229,
     /// 5.4.5.1.2A). So a call does not put off a renewal, and it goes on if
