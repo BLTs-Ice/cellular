@@ -1,3 +1,5 @@
 # Preserve git-format-patch mail and its context prefixes byte for byte.
 # tools/check-kernel verifies the changes with git apply --whitespace=error-all.
 kernel/patches/*.patch -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+# This standalone test patch is applied to the kernel revision in its README.
+kernel/testing/n841/*.patch -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

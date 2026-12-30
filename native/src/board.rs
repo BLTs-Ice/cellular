@@ -580,6 +580,27 @@ mod tests {
     }
 
     #[test]
+    fn the_xr_detects_the_voice_link_and_duplex_pcm_separately() -> Result<()> {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let phone = Phone::new(package, "n841", "0000:02:00.0", "0x7560")?;
+        fs::create_dir_all(phone.board().path(PCM))?;
+        let b = phone.board();
+        let p = b.detect().unwrap();
+        assert!(p.voice);
+        assert_eq!(p.capabilities(true)["volte"], true);
+        assert_eq!(p.capabilities(true)["wifi_calling"], true);
+
+        // The device tree can describe the link before ALSA exposes both streams.
+        let pcm = b.path("/proc/asound/pcm");
+        fs::create_dir_all(pcm.parent().unwrap())?;
+        fs::write(&pcm, "00-02: Baseband : playback 1\n")?;
+        assert_eq!(b.report()["duplex_baseband_pcm"], false);
+        fs::write(&pcm, "00-02: Baseband : playback 1 : capture 1\n")?;
+        assert_eq!(b.report()["duplex_baseband_pcm"], true);
+        Ok(())
+    }
+
+    #[test]
     fn require_matching_endpoint_and_filter_status() -> Result<()> {
         let phone = Phone::a11("d211")?;
         let (b, pci) = (phone.board(), &phone.pci);
