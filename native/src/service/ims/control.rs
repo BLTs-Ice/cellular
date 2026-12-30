@@ -17,6 +17,16 @@ pub(super) fn national_number(value: &[u8]) -> bool {
         if (7..=12).contains(&rest.len()) && rest.iter().all(u8::is_ascii_digit))
 }
 
+/// A North American Numbering Plan number (10-digit NXX-NXX-XXXX or 11-digit
+/// 1-NXX-NXX-XXXX), completed with +1 for country code 1 subscribers.
+pub(super) fn nanp_number(value: &[u8]) -> bool {
+    (value.len() == 10 && matches!(value[0], b'2'..=b'9') && value.iter().all(u8::is_ascii_digit))
+        || (value.len() == 11
+            && value[0] == b'1'
+            && matches!(value[1], b'2'..=b'9')
+            && value.iter().all(u8::is_ascii_digit))
+}
+
 /// The country calling code an international number starts with (ITU-T E.164).
 pub(super) fn country_code(digits: &str) -> Option<&str> {
     const TWO: &str = "20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 \
@@ -37,6 +47,14 @@ pub(super) fn international(number: &str, country: &str) -> Option<String> {
     if subscriber_number(number.as_bytes()) {
         return Some(number.to_owned());
     }
+    if country == "1" && nanp_number(number.as_bytes()) {
+        let full = if number.len() == 10 {
+            format!("+1{number}")
+        } else {
+            format!("+{number}")
+        };
+        return subscriber_number(full.as_bytes()).then_some(full);
+    }
     let known = !country.is_empty() && !matches!(country, "39" | "378");
     let full = format!("+{country}{}", number.get(1..)?);
     (national_number(number.as_bytes()) && known && subscriber_number(full.as_bytes()))
@@ -46,7 +64,9 @@ pub(super) fn international(number: &str, country: &str) -> Option<String> {
 fn destination(raw: &str) -> Result<String> {
     let n = telephony::dial_number(raw)?;
     ensure!(
-        subscriber_number(n.as_bytes()) || national_number(n.as_bytes()),
+        subscriber_number(n.as_bytes())
+            || national_number(n.as_bytes())
+            || nanp_number(n.as_bytes()),
         notice!("bad_number")
     );
     Ok(n)
@@ -403,7 +423,19 @@ mod tests {
         assert_eq!(destination("+1 (202) 555-0123").unwrap(), "+12025550123");
         assert_eq!(destination("0501 555 01 23").unwrap(), "05015550123");
         assert!(destination("00905015550123").is_err());
-        assert!(destination("5015550123").is_err());
+        assert_eq!(destination("5015550123").unwrap(), "5015550123");
+        assert_eq!(destination("1 (202) 555-0123").unwrap(), "12025550123");
+        assert!(destination("1015550123").is_err());
+        assert_eq!(
+            international("5015550123", "1").as_deref(),
+            Some("+15015550123")
+        );
+        assert_eq!(
+            international("12025550123", "1").as_deref(),
+            Some("+12025550123")
+        );
+        assert!(international("5015550123", "90").is_none());
+        assert!(international("5015550123", "").is_none());
         for (number, code) in [
             ("12025550123", "1"),
             ("79161234567", "7"),
