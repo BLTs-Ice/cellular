@@ -333,7 +333,7 @@ pub(in crate::service) fn wifi_link() -> Result<(String, Ipv4Addr)> {
             for (c, b) in req.ifr_name.iter_mut().zip(name.bytes()) {
                 *c = b as _;
             }
-            if libc::ioctl(s.as_raw_fd(), libc::SIOCGIFADDR, &mut req) != 0 {
+            if libc::ioctl(s.as_raw_fd(), libc::SIOCGIFADDR as _, &mut req) != 0 {
                 continue;
             }
             let a = req.ifr_ifru.ifru_addr;
