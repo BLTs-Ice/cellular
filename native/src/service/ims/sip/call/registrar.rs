@@ -371,11 +371,11 @@ fn a_call_outlives_its_connection() {
 }
 
 #[test]
-fn ready_reports_the_subscribers_dial_plan() {
-    for (cc, nanp) in [("1", true), ("90", false), ("44", false), ("", false)] {
+fn the_owner_gets_the_region_without_the_registered_number() {
+    for region in ["FR", "TR", "US", ""] {
         let end = serve(
             240,
-            |live| live.c.country = cc.to_owned(),
+            |live| live.c.region = region,
             move |r| {
                 let deadline = Instant::now() + Duration::from_secs(1);
                 loop {
@@ -383,7 +383,10 @@ fn ready_reports_the_subscribers_dial_plan() {
                     if let Some(bytes) = r.owner.read(2048).unwrap() {
                         let report: Value = serde_json::from_slice(&bytes).unwrap();
                         if report["kind"] == "ready" {
-                            assert_eq!(report["nanp"], nanp);
+                            assert_eq!(
+                                report,
+                                json!({"kind":"ready","seconds":240,"region":region})
+                            );
                             break;
                         }
                     }

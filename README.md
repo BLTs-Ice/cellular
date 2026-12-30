@@ -151,4 +151,6 @@ The [kernel snapshot](kernel) follows [Linux's own licensing](kernel/COPYING) an
 
 The service uses the [GNU GPL v3](LICENSE). The strongSwan SIM adapter carries [GPL-2.0-or-later](LICENSE.ike). Shared Phone audio code carries the [MIT license](LICENSE.phone). ARI framing follows the public documentation from [aristoteles](https://github.com/seemoo-lab/aristoteles).
 
+National dialling uses [phonenumbers-rs](https://github.com/MasonLyons/phonenumbers-rs) with [Google libphonenumber](https://github.com/google/libphonenumber) data under the [Apache License 2.0](LICENSE.numbering). Number lookups run locally.
+
 The build fetches [Catcrafts imsd](https://forgejo.catcrafts.net/Catcrafts/imsd) at `c3b7d01d433b5aca7e50cc5468dc11cd5646c44c`, [strongSwan](https://www.strongswan.org/download.html) 6.2.0 and [vo-amrwbenc](https://sourceforge.net/projects/opencore-amr/files/vo-amrwbenc/) 0.1.3. The staging tool installs their license files and notices. Apple firmware, factory calibration, tickets, user records and credentials are excluded.

@@ -79,8 +79,8 @@ pub(super) struct Client {
     pub realm: String,
     pub local: Ipv6Addr,
     pub peer: Ipv6Addr,
-    /// Country calling code of the subscriber's own number, once registered.
-    pub country: String,
+    /// Dialling region of the public identity selected at registration.
+    pub region: &'static str,
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -132,7 +132,7 @@ impl Client {
             session,
             local,
             peer,
-            country: String::new(),
+            region: "",
         };
         if let Some(isim) = &id.isim {
             let d = CString::new(isim.domain.as_str())?;
@@ -242,10 +242,7 @@ impl Client {
         Ok(s)
     }
     pub fn profile(&mut self, identities: [String; 3]) -> Result<()> {
-        let own = identities[0].strip_prefix("sip:+").unwrap_or("");
-        self.country = super::super::control::country_code(own)
-            .unwrap_or("")
-            .to_owned();
+        self.region = super::super::control::home_region(&identities[0]).unwrap_or("");
         let [aor, ppi, route] = identities.map(CString::new);
         let (aor, ppi, route) = (aor?, ppi?, route?);
         ensure!(

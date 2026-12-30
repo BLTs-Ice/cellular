@@ -298,6 +298,11 @@ not run.
 | `error`, `radio_error` | What went wrong last, in general and with the network type, with `_code` and `_arg` in the same way. Empty when it is solved |
 | `capabilities` | What this phone can do. Hide the rest |
 
+When `capabilities.national_dialing` is true, pass the user's digits to
+`dial` with the original national or international prefix. The service
+chooses the dialling plan and call path. This flag is independent of current
+IMS registration. It does not expose the subscriber's phone number or region.
+
 `cellular sim` prints the network code and, if the card has it, the name of
 the operator as `operator` and `spn`.
 
@@ -528,21 +533,28 @@ network appended, as in `data.example.mnc007.mcc001.gprs`.
 The voice service derives the standard IMS domain, EAP identity and ePDG
 name from the SIM using [3GPP TS 23.003](https://www.etsi.org/deliver/etsi_ts/123000_123099/123003/18.06.00_60/ts_123003v180600p.pdf).
 The APN database supplies no entitlement or operator-specific IMS settings.
-This provider uses USIM-based identities. It does not import separate ISIM
-identities, negotiate operator entitlement or implement a custom gateway
-directory. The provider requires a matching home LTE registration and an
-active user-requested data connection for VoLTE. Wi-Fi Calling can
-register without cellular coverage and still requires a provisioned SIM
-and a verified gateway. For an IMS call, supply the full international
-number starting with `+` and the country code, or a national number with
-its leading zero. The service completes a national number with the country
-code of the subscriber's own number. It refuses this for Italy and San
-Marino, where the zero is part of the international form. If the registered
-line has country calling code 1, the service also accepts a ten-digit
-North American number (NXX-NXX-XXXX) or that number prefixed with 1.
-Both N digits must be between 2 and 9. Other numbers,
-such as short codes, use circuit-switched calling even while IMS is
-registered. Emergency calling is unsupported.
+For IMS registration, the provider uses the domain and identities from
+the ISIM when available. Otherwise it derives them from the USIM. It does
+not negotiate operator entitlement or implement a custom gateway directory.
+VoLTE requires LTE registration on the home network or an equivalent
+network listed by the SIM, plus an active data connection requested by
+the user. Wi-Fi Calling can register without cellular coverage and still
+requires a provisioned SIM and a verified gateway.
+
+For an IMS call, a full international number with a leading `+` and
+7 to 15 digits keeps its destination. For other numbers, the service
+uses the home region of the public phone number returned at IMS
+registration. A French line can dial `0612345678` as `+33612345678`.
+An Italian line keeps the zero in `0212345678` as `+390212345678`.
+International access prefixes such as `00` and `011` depend on the
+home plan. Use `+` and the full country code when travelling.
+
+The service checks national numbers against the bundled numbering plans
+before selecting IMS. If the region is unknown or the plan cannot resolve
+the digits, the original input follows the existing modem path. This also
+applies when a carrier selection code could change the destination.
+Short codes and service strings stay outside IMS. Emergency calling is
+unsupported.
 
 ## Verify the image
 
