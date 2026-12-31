@@ -534,7 +534,14 @@ impl Service {
                 Some("requesting" | "routing")
             )
         {
-            ims.transfer = json!({"result":"interrupted"});
+            // Keep the original failure across any subsequent registration.
+            // Only the owner's state and allow-listed reasons are public.
+            let phase = ims.transfer["result"].take();
+            ims.transfer["phase"] = phase;
+            if ims.transfer["reason"].is_null() {
+                ims.transfer["reason"] = json!(worker::safe(outcome));
+            }
+            ims.transfer["result"] = json!("interrupted");
         }
         let voice = ims.media["result"].as_str().unwrap_or("");
         ims.last = json!({"access":path.name(),"result":outcome,"release":release,"voice":voice,

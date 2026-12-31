@@ -711,6 +711,9 @@ Check `cellular ims status` while the call is active. A pending
 time in `route_ms` including negotiation. The `media` field in that
 object becomes `two-way` only after both RTP counters and the microphone
 and playback counters advance again. Measure any audible gap separately.
+If a pending transfer is interrupted, `phase` records the last step
+and `reason` records a fixed status code. A later registration can
+replace `last` without erasing the transfer failure.
 Each new call clears the previous transfer result.
 
 ## Adding another board
