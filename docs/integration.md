@@ -692,8 +692,12 @@ registers again as soon as the phone wakes up.
 This experimental path needs both preferences enabled, a single answered
 IMS call with active media, a matching home SIM and an owned LTE IMS
 bearer. The Wi-Fi interface and its IPv4 address must be stable for five
-seconds. The service tries once per LTE leg. Disabling Wi-Fi again after
-a successful switch can trigger the existing transfer to LTE.
+seconds. The service tries once per LTE leg. If a Wi-Fi DNS server does
+not answer the gateway query within 1.5 seconds, the service sends it
+once more on the same socket. The total wait for replies is still three
+seconds per server. This happens before IKE or SIM authentication.
+Disabling Wi-Fi again after a successful switch can trigger the existing
+transfer to LTE.
 
 The service asks the Wi-Fi gateway for the call's current IPv6 address
 during IKE authentication. See [3GPP TS 24.302, handover attach](https://www.etsi.org/deliver/etsi_TS/124300_124399/124302/17.09.00_60/ts_124302v170900p.pdf#page=80).
