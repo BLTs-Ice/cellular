@@ -258,6 +258,71 @@ struct Gateway {
     _charon: Charon,
     air: relay::Relay,
 }
+#[derive(Debug, PartialEq, Eq)]
+enum Initiation {
+    Established,
+    ZeroIpv4,
+}
+impl Initiation {
+    fn classify(
+        result: Result<()>,
+        air: Option<&'static str>,
+        diagnosis: &diagnostics::Diagnosis,
+    ) -> Result<Self> {
+        if let Err(e) = result {
+            if let Some(issue) = air {
+                bail!(issue);
+            }
+            // A VICI timeout or disconnect leaves the stream unusable.
+            if e.to_string() == "wifi-sa-failed" && diagnosis.zero_ipv4_only() {
+                return Ok(Self::ZeroIpv4);
+            }
+            bail!(diagnosis.reason());
+        }
+        Ok(Self::Established)
+    }
+}
+impl Gateway {
+    fn initiate(&mut self, config: Value) -> Result<Initiation> {
+        ensure!(
+            self.api.request("load-conn", &config)?["success"] == "yes",
+            "wifi-config"
+        );
+        let mut diagnosis = diagnostics::Diagnosis::default();
+        let result = self.api.stream(
+            "initiate",
+            "control-log",
+            &json!({"child":CHILD,"timeout":27500,"loglevel":1}),
+            31.,
+            |event| {
+                if let Some(msg) = event["msg"].as_str() {
+                    diagnosis.observe(msg);
+                }
+            },
+        );
+        Initiation::classify(result, self.air.issue(), &diagnosis)
+    }
+}
+
+// Try the home gateway first. Only the adapter's exact zero IPv4 response
+// permits a second attempt, with the same EAP method, peer and requested VIP.
+fn establish(
+    id: &Subscription,
+    address: Ipv4Addr,
+    previous: Option<Ipv6Addr>,
+    mut initiate: impl FnMut(Value) -> Result<Initiation>,
+) -> Result<String> {
+    if initiate(profile(id, address, previous)?)? == Initiation::Established {
+        return Ok(id.home.gateway());
+    }
+    ensure!(
+        initiate(profile_with(id, address, previous, "ipv4:#00000000")?)?
+            == Initiation::Established,
+        "wifi-identity"
+    );
+    Ok("0.0.0.0".to_owned())
+}
+
 impl Drop for Gateway {
     fn drop(&mut self) {
         if self.api.sas().is_ok_and(|rows| !rows.is_empty()) {
@@ -276,6 +341,7 @@ impl Drop for Gateway {
 pub(in crate::service::ims) struct Tunnel {
     pub local: Ipv6Addr,
     pub peers: Vec<Ipv6Addr>,
+    pub pani: Option<String>,
     relay: relay::Relay,
     uplink: Uplink,
     next: f64,
@@ -308,6 +374,7 @@ impl Drop for Uplink {
 pub(super) struct Prepared {
     local: Ipv6Addr,
     peers: Vec<Ipv6Addr>,
+    pani: Option<String>,
     outer: File,
     uplink: Uplink,
 }
@@ -320,63 +387,20 @@ impl Prepared {
     ) -> Result<Self> {
         let gateway = id.home.gateway();
         let address = dns::gateway(dev, &gateway)?;
+        // Both initial registration and handover still have access to
+        // the physical interface here, before the private IKE namespace.
+        let pani = link::wifi_pani(dev);
         let air = relay::air(dev, address)?;
         let (read, send) = Channel::pair()?;
         let (charon, mut api) = Charon::start(ike, &send)?;
         drop(send);
         trust(&mut api)?;
-        ensure!(
-            api.request("load-conn", &profile(id, address, previous.map(|p| p.0))?)?["success"]
-                == "yes",
-            "wifi-config"
-        );
         let mut gw = Gateway {
             api,
             _charon: charon,
             air,
         };
-        let mut expected_id = gateway.clone();
-        let mut diagnosis = diagnostics::Diagnosis::default();
-        let mut result = gw.api.stream(
-            "initiate",
-            "control-log",
-            &json!({"child":CHILD,"timeout":27500,"loglevel":1}),
-            31.,
-            |event| {
-                if let Some(msg) = event["msg"].as_str() {
-                    diagnosis.observe(msg);
-                }
-            },
-        );
-        if result.is_err() && gw.air.issue().is_none() && diagnosis.reason() == "wifi-identity" {
-            // Some RFC 5998 mutual EAP-AKA ePDGs (e.g. AT&T) return a placeholder
-            // ID_IPV4_ADDR(0.0.0.0) as IDr while authenticating cryptographically
-            // via EAP-AKA AUTN + MSK AUTH.
-            ensure!(
-                gw.api.request(
-                    "load-conn",
-                    &profile_with(id, address, previous.map(|p| p.0), "ipv4:#00000000")?,
-                )?["success"]
-                    == "yes",
-                "wifi-config"
-            );
-            expected_id = "0.0.0.0".to_owned();
-            diagnosis = diagnostics::Diagnosis::default();
-            result = gw.api.stream(
-                "initiate",
-                "control-log",
-                &json!({"child":CHILD,"timeout":27500,"loglevel":1}),
-                31.,
-                |event| {
-                    if let Some(msg) = event["msg"].as_str() {
-                        diagnosis.observe(msg);
-                    }
-                },
-            );
-        }
-        if result.is_err() {
-            bail!(gw.air.issue().unwrap_or_else(|| diagnosis.reason()));
-        }
+        let expected_id = establish(id, address, previous.map(|p| p.0), |cfg| gw.initiate(cfg))?;
         let local = active(&gw.api.sas()?, &expected_id)?;
         let peers = collect(&read)?;
         if let Some((orig, proxy)) = previous {
@@ -385,6 +409,7 @@ impl Prepared {
         Ok(Self {
             local,
             peers,
+            pani,
             outer: relay::outer(local)?,
             uplink: Uplink {
                 gateway: expected_id,
@@ -410,6 +435,7 @@ impl Prepared {
         let Self {
             local,
             peers,
+            pani,
             outer,
             uplink,
         } = self;
@@ -417,6 +443,7 @@ impl Prepared {
         Ok(Tunnel {
             local,
             peers,
+            pani,
             relay,
             uplink,
             next: now() + 6.,
@@ -519,6 +546,83 @@ mod tests {
         vacant(dir.path(), "charon")
     }
     #[test]
+    fn an_air_link_failure_or_incomplete_exchange_cannot_request_a_retry() -> Result<()> {
+        let mut d = diagnostics::Diagnosis::default();
+        d.observe("IMS peer returned zero IPv4 identity");
+        let fail = || Err(anyhow::anyhow!("wifi-sa-failed"));
+        assert_eq!(
+            Initiation::classify(fail(), None, &d)?,
+            Initiation::ZeroIpv4
+        );
+        assert_eq!(
+            Initiation::classify(Ok(()), None, &d)?,
+            Initiation::Established
+        );
+        for failure in ["wifi-transport", "wifi-no-packets", "wifi-no-response"] {
+            let err = Initiation::classify(fail(), Some(failure), &d).unwrap_err();
+            assert_eq!(err.to_string(), failure);
+        }
+        assert!(Initiation::classify(Err(anyhow::anyhow!("wifi-service")), None, &d).is_err());
+        Ok(())
+    }
+    #[test]
+    fn only_one_exact_retry_preserves_the_handover_request() -> Result<()> {
+        let id = Subscription::new(b"001070000000000", 2)?;
+        let address = "1.2.3.4".parse()?;
+        let vip = Some("2001:db8::77".parse()?);
+        let mut attempts = Vec::new();
+        let selected = establish(&id, address, vip, |cfg| {
+            attempts.push(cfg);
+            Ok(if attempts.len() == 2 {
+                Initiation::Established
+            } else {
+                Initiation::ZeroIpv4
+            })
+        })?;
+        assert_eq!(selected, "0.0.0.0");
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(
+            attempts[0][PROFILE]["remote"]["id"],
+            format!("@{}", id.home.gateway())
+        );
+        assert_eq!(attempts[1][PROFILE]["remote"]["id"], "ipv4:#00000000");
+        attempts[0][PROFILE]["remote"]["id"] = json!("ipv4:#00000000");
+        assert_eq!(attempts[0], attempts[1]);
+        assert_eq!(attempts[1][PROFILE]["vips"], json!(["2001:db8::77"]));
+        assert_eq!(attempts[1][PROFILE]["remote"]["auth"], "eap-aka");
+        let mut count = 0;
+        let first = establish(&id, address, None, |_| {
+            count += 1;
+            Ok(Initiation::Established)
+        })?;
+        assert_eq!(first, id.home.gateway());
+        assert_eq!(count, 1);
+        count = 0;
+        let error = establish(&id, address, None, |_| {
+            count += 1;
+            Ok(Initiation::ZeroIpv4)
+        })
+        .unwrap_err();
+        assert_eq!(count, 2);
+        assert_eq!(error.to_string(), "wifi-identity");
+        for reason in [
+            "wifi-identity",
+            "wifi-no-response",
+            "wifi-certificate",
+            "wifi-peer-bad-msk",
+        ] {
+            count = 0;
+            let error = establish(&id, address, None, |_| {
+                count += 1;
+                bail!(reason)
+            })
+            .unwrap_err();
+            assert_eq!(count, 1);
+            assert_eq!(error.to_string(), reason);
+        }
+        Ok(())
+    }
+    #[test]
     fn trusted_gateway_and_installed_child_required() {
         assert!(CONF.contains(&format!("unix://{VICI}")));
         let id = Subscription::new(b"001070000000000", 2).unwrap();
@@ -554,7 +658,8 @@ mod tests {
         let p = profile(&id, "1.2.3.4".parse().unwrap(), None).unwrap();
         assert_eq!(p[PROFILE]["vips"], json!(["::"]));
         assert_eq!(p[PROFILE]["remote"]["auth"], "eap-aka");
-        let fallback = profile_with(&id, "1.2.3.4".parse().unwrap(), None, "ipv4:#00000000").unwrap();
+        let fallback =
+            profile_with(&id, "1.2.3.4".parse().unwrap(), None, "ipv4:#00000000").unwrap();
         assert_eq!(fallback[PROFILE]["remote"]["id"], "ipv4:#00000000");
         assert_eq!(fallback[PROFILE]["remote"]["auth"], "eap-aka");
         let zero_sas = json!({(PROFILE):{"state":"ESTABLISHED","remote-id":"0.0.0.0",

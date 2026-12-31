@@ -149,7 +149,9 @@ API int ims_isim(Session* s, const char* domain, const char* impi, const char* i
 }
 API int ims_pani(Session* s, const char* pani) noexcept {
     try {
-        if (!s || s->first || !pani) return -1;
+        // An established dialog can move between LTE and Wi-Fi. The call
+        // engine references this context. An empty value removes stale PANI.
+        if (!s || !pani) return -1;
         std::string_view v(pani);
         if (v.size() > 255) return -1;
         for (unsigned char ch : v)

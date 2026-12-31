@@ -158,7 +158,8 @@ impl Live<'_> {
                     });
                 match switched {
                     Err(e) => self.wifi_failure(id, e)?,
-                    Ok(tunnel) => {
+                    Ok(mut tunnel) => {
+                        self.change_access(tunnel.pani.take().as_deref())?;
                         self.route.tunnel = Some(tunnel);
                         self.route.mux = None;
                         self.control

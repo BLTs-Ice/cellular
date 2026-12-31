@@ -145,14 +145,17 @@ impl Client {
             );
             client.realm = isim.domain.clone();
         }
-        if let Some(p) = pani {
-            let p = CString::new(p)?;
-            ensure!(
-                unsafe { (client.api.pani)(client.session, p.as_ptr()) } == 0,
-                "sip-identity"
-            );
-        }
+        client.set_pani(pani)?;
         Ok(client)
+    }
+    pub fn set_pani(&mut self, pani: Option<&str>) -> Result<()> {
+        let value = CString::new(pani.unwrap_or_default())?;
+        // SAFETY: ims_pani copies the bytes before returning.
+        ensure!(
+            unsafe { (self.api.pani)(self.session, value.as_ptr()) } == 0,
+            "sip-identity"
+        );
+        Ok(())
     }
     pub fn initial(&mut self) -> Result<Vec<u8>> {
         build(16384, |b, n| unsafe {

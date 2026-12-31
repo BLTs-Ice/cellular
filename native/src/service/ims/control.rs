@@ -206,6 +206,14 @@ impl Service {
                     self.state["ims_call"] = json!("volte");
                 }
                 self.ims.stats = None;
+                if self.ims.worker.is_some() && self.ims.access == Some(Access::Lte) {
+                    // The worker is carrying audio on LTE already. An
+                    // unknown cell is an empty update, never the old BSSID.
+                    let cell = self.lte_pani().unwrap_or_default();
+                    self.ims
+                        .channel()?
+                        .send(&[&b"lte-pani "[..], cell.as_bytes()].concat())?;
+                }
             }
             Some("progress") => {
                 let media = progress(&v)?;

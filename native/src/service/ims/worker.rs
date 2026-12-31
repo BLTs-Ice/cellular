@@ -340,9 +340,8 @@ fn session(control: &Channel) -> Result<String> {
             let ip = Ipv4Addr::from(<[u8; 4]>::try_from(&payload[..4])?);
             let name = std::str::from_utf8(&payload[4..])?;
             ensure!(link::wifi_link()? == (name.to_owned(), ip), "wifi-no-link");
-            let p = link::wifi_pani(name);
-            let t = wifi::Tunnel::connect(name, &id, &ike)?;
-            let result = (t.local, t.peers.clone(), Some(p));
+            let mut t = wifi::Tunnel::connect(name, &id, &ike)?;
+            let result = (t.local, t.peers.clone(), t.pani.take());
             tunnel = Some(t);
             result
         }

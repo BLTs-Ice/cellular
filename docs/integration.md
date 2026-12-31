@@ -654,6 +654,16 @@ Wi-Fi Calling is preferred when both services are enabled and Wi-Fi is
 usable. Transfer to LTE during a call needs both preferences and actual LTE
 coverage. A failed IMS dial is never redialed automatically.
 
+For Wi-Fi Calling, the carrier receives the associated access point's MAC
+address (BSSID) in the SIP `P-Access-Network-Info` header, as specified in
+[GSMA IR.51 section 2.2.1](https://www.gsma.com/newsroom/wp-content/uploads/IR.51-v10.0.pdf).
+The service checks `iw` when available and can use NetworkManager's cached
+association without scanning. It omits the header if the address is unknown.
+Switching between Wi-Fi and LTE replaces the previous access information
+and schedules a new registration. The Wi-Fi network name and password are
+never included in this header. Keep access point and cell identifiers out
+of public reports.
+
 Wi-Fi is off while the phone sleeps, so no call could come in that way. When
 the screen goes dark, the service therefore signs off from Wi-Fi Calling and
 registers VoLTE instead. Without VoLTE it leaves calls to the older networks.
