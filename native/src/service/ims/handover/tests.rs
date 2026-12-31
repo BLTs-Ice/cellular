@@ -58,6 +58,60 @@ fn queued_start_keeps_the_original_deadline_and_checks_the_link() -> Result<()> 
     Ok(())
 }
 #[test]
+fn interrupted_lte_handover_keeps_the_first_failure_after_recovery() -> Result<()> {
+    for (detail, expected) in [
+        ("handover-prefix", "handover-prefix"),
+        ("handover-address", "handover-address"),
+        ("handover-route", "handover-route"),
+        ("sip-identity", "sip-identity"),
+        ("private operator text or a network address", "worker-error"),
+    ] {
+        let (_dir, mut s) = owner(Phase::Committing)?;
+        s.ims.returning = None;
+        s.ims.transfer_at = Some(boot_time());
+        s.ims.transfer = json!({"target":"volte","result":"routing","activation_ms":242});
+        s.ims_message(json!({"kind":"closing","reason":detail}))?;
+        s.ims_message(json!({"kind":"closing","reason":"ims-connection"}))?;
+        s.cleanup_ims("registered-tcp-esp-in-tcp-ready");
+        let expected = json!({"target":"volte","result":"interrupted",
+            "phase":"routing","reason":expected,"activation_ms":242});
+        assert_eq!(s.ims.transfer, expected);
+        s.ims.access = Some(Access::Wifi);
+        s.cleanup_ims("sip-200-unexpected");
+        assert_eq!(s.ims.transfer, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_close_preserves_the_last_confirmed_handover() -> Result<()> {
+    let (_dir, mut s) = owner(Phase::Committing)?;
+    s.ims.returning = None;
+    let done = json!({"target":"volte","result":"same-address","media":"two-way"});
+    s.ims.transfer = done.clone();
+    s.ims_message(json!({"kind":"closing","reason":"bad address"}))?;
+    s.cleanup_ims("registered-released-tcp-ready");
+    assert_eq!(s.ims.transfer, done);
+    Ok(())
+}
+
+#[test]
+fn older_workers_can_still_close_a_pending_transfer() -> Result<()> {
+    let (_dir, mut s) = owner(Phase::Committing)?;
+    s.ims.returning = None;
+    s.ims.transfer_at = Some(boot_time());
+    s.ims.transfer = json!({"target":"volte","result":"requesting"});
+    s.ims_message(json!({"kind":"closing"}))?;
+    s.cleanup_ims("worker-timeout");
+    assert_eq!(
+        s.ims.transfer,
+        json!({"target":"volte","result":"interrupted",
+        "phase":"requesting","reason":"worker-timeout"})
+    );
+    Ok(())
+}
+
+#[test]
 fn a_new_lte_leg_on_the_same_dialog_can_move_again() -> Result<()> {
     let (_dir, mut s) = owner(Phase::Committing)?;
     s.ims_message(json!({"kind":"wifi","stage":"switched","attempt":17}))?;

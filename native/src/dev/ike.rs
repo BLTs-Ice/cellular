@@ -69,6 +69,9 @@ pub fn adapt(native: &Path, root: &Path) -> Result<()> {
                             chunk_equals(id->get_encoding(id), chunk_from_str("ims"))) {
                             DBG1(DBG_IKE, "IMS peer returned APN identity");
                         } else if (id->get_type(id) == ID_IPV4_ADDR &&
+                                   chunk_equals(id->get_encoding(id), chunk_from_chars(0, 0, 0, 0))) {
+                            DBG1(DBG_IKE, "IMS peer returned zero IPv4 identity");
+                        } else if (id->get_type(id) == ID_IPV4_ADDR &&
                                    chunk_equals(id->get_encoding(id), peer->get_address(peer))) {
                             DBG1(DBG_IKE, "IMS peer returned gateway address");
                         } else {

@@ -302,6 +302,7 @@ struct Live<'a> {
     call: Current,
     grant: Grant,
     renewal: Option<Renewal>,
+    access_changed: bool,
     /// Not before this another try to renew.
     retry: f64,
     /// When the last closed connection was followed by a renewal.
@@ -421,6 +422,13 @@ impl Live<'_> {
         self.call.deadline = now() + 11.;
         Ok(())
     }
+    fn change_access(&mut self, pani: Option<&str>) -> Result<()> {
+        self.c.set_pani(pani)?;
+        // IR.51 section 2.2.1. A reply to a renewal already in flight
+        // belongs to the previous bearer. It must not cancel this update.
+        self.access_changed = true;
+        Ok(())
+    }
     fn handover(&mut self, raw: &[u8]) -> Result<()> {
         ensure!(
             self.route.tunnel.is_some()
@@ -438,6 +446,9 @@ impl Live<'_> {
         };
         let (guard, _, mode) = link::open(&bearer, Some(leg))?;
         self.route.mux = Some(guard);
+        // Clear the AP immediately. The owner looks up the serving cell
+        // after the media route is up, without delaying the switch.
+        self.c.set_pani(None)?;
         self.control
             .tell(json!({"kind":"handover","result":mode}))?;
         self.route.tunnel = None;
@@ -462,6 +473,10 @@ impl Live<'_> {
             b"answer" if self.call.dialog.state == "incoming" => self.perform(Op::Answer, b"")?,
             b"hang-up" if self.call.started => self.hangup()?,
             v if v.starts_with(b"eps ") => self.handover(&v[4..])?,
+            v if v.starts_with(b"lte-pani ") && self.route.mux.is_some() => {
+                let value = std::str::from_utf8(&v[9..])?;
+                self.change_access((!value.is_empty()).then_some(value))?;
+            }
             v if !self.call.started && v.starts_with(b"dial ") => {
                 self.perform(Op::Dial, &v[5..])?
             }
@@ -534,9 +549,10 @@ impl Live<'_> {
             ensure!(t < self.grant.end, "ims-expired");
             ensure!(self.renewal.is_none(), "ims-refresh");
         }
-        if t >= self.grant.renew.max(self.retry) {
+        if self.access_changed || t >= self.grant.renew.max(self.retry) {
             let data = self.c.renew()?;
             self.renewal = Some(Renewal::new(Message::parse(&data)?));
+            self.access_changed = false;
             self.retry = t + ((self.grant.end - t) / 2.).max(60.);
             let sent = self.flow.send(&data);
             if !self.call.started {
@@ -653,6 +669,7 @@ pub(super) fn serve(
         call,
         grant,
         renewal: None,
+        access_changed: false,
         retry: 0.,
         checked: f64::NEG_INFINITY,
         result: "waiting",
@@ -1097,6 +1114,50 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn replacing_or_clearing_pani_removes_the_previous_network() -> Result<()> {
+        let wifi = "IEEE-802.11;i-wlan-node-id=02abcdef1234";
+        let lte = "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF";
+        let mut c = client_with_pani("2001:db8::40", Some(wifi));
+        for current in [Some(wifi), None, Some(lte), Some(wifi), None] {
+            c.set_pani(current)?;
+            let request = Message::parse(&c.renew()?)?;
+            match current {
+                Some(expected) => assert_eq!(request.one("p-access-network-info")?, expected),
+                None => assert!(!request.has("p-access-network-info")),
+            }
+        }
+        assert!(c.set_pani(Some("bad\r\nheader")).is_err());
+        assert!(c.set_pani(Some("bad\0header")).is_err());
+        assert!(c.set_pani(Some(&"x".repeat(256))).is_err());
+        assert!(!Message::parse(&c.renew()?)?.has("p-access-network-info"));
+        Ok(())
+    }
+    #[test]
+    fn an_existing_call_uses_the_updated_access_network() -> Result<()> {
+        let wifi = "IEEE-802.11;i-wlan-node-id=02abcdef1234";
+        let lte = "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF";
+        let mut caller = client_with_pani("2001:db8::40", Some(wifi));
+        let invite = packet(
+            &Dialog::default().actions(&mut caller, Op::Dial, b"+12025550123")?,
+            b"INVITE ",
+        );
+        assert_eq!(Message::parse(&invite)?.one("p-access-network-info")?, wifi);
+        let mut callee = client_with_pani("2001:db8::42", Some(lte));
+        let mut dialog = Dialog::default();
+        let ringing = packet(
+            &dialog.actions(&mut callee, Op::Receive, &invite)?,
+            b"SIP/2.0 180",
+        );
+        assert_eq!(Message::parse(&ringing)?.one("p-access-network-info")?, lte);
+        callee.set_pani(Some(wifi))?;
+        let answer = packet(
+            &dialog.actions(&mut callee, Op::Answer, b"")?,
+            b"SIP/2.0 200",
+        );
+        assert_eq!(Message::parse(&answer)?.one("p-access-network-info")?, wifi);
+        Ok(())
+    }
     #[test]
     fn pani_is_sent_on_register_and_incoming_call_responses() -> Result<()> {
         let pani = "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF";

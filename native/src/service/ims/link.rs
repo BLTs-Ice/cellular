@@ -354,6 +354,67 @@ pub(in crate::service) fn wifi_link() -> Result<(String, Ipv4Addr)> {
     }
     found.context("wifi-no-link")
 }
+fn parse_wifi_bssid(output: &str) -> Option<String> {
+    let line = output.lines().next()?;
+    let rest = line.strip_prefix("Connected to ")?;
+    let mac = rest.split_ascii_whitespace().next()?;
+    bssid(mac)
+}
+fn bssid(mac: &str) -> Option<String> {
+    let mut address = [0u8; 6];
+    let mut parts = mac.split(':');
+    for byte in &mut address {
+        let part = parts.next()?;
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        *byte = u8::from_str_radix(part, 16).ok()?;
+    }
+    // A locally administered unicast address is valid. Neither a group
+    // address nor an all-zero placeholder identifies an associated AP.
+    (parts.next().is_none() && address != [0; 6] && address[0] & 1 == 0)
+        .then(|| hex::encode(address))
+}
+fn associated_bssid(output: &str) -> Option<String> {
+    let mut active = output.lines().filter_map(|line| line.strip_prefix("*:"));
+    let address = bssid(active.next()?)?;
+    active.next().is_none().then_some(address)
+}
+fn access_info(link: Option<&str>, cached: impl FnOnce() -> Option<String>) -> Option<String> {
+    // An explicit disconnection from iw takes precedence over cached state.
+    let node = match link {
+        Some(text) => parse_wifi_bssid(text),
+        None => cached(),
+    }?;
+    Some(format!("IEEE-802.11;i-wlan-node-id={node}"))
+}
+pub(super) fn wifi_pani(dev: &str) -> Option<String> {
+    let link = query(&["/usr/bin/iw", "dev", dev, "link"], 2).ok();
+    access_info(link.as_deref(), || {
+        // NetworkManager is already needed for ePDG discovery. Never
+        // trigger a scan, request SSIDs or pick an adjacent network.
+        let out = query(
+            &[
+                "/usr/bin/nmcli",
+                "-t",
+                "-e",
+                "no",
+                "-f",
+                "IN-USE,BSSID",
+                "device",
+                "wifi",
+                "list",
+                "ifname",
+                dev,
+                "--rescan",
+                "no",
+            ],
+            2,
+        )
+        .ok()?;
+        associated_bssid(&out)
+    })
+}
 pub(super) fn watch() -> Result<Socket> {
     let s = Socket::new(
         Domain::from(libc::AF_NETLINK),
@@ -425,5 +486,57 @@ mod tests {
         assert_eq!(keep(a, b, &rows).unwrap(), "same-prefix");
         assert!(keep(a, b, &[]).is_err());
         assert!(keep("2001:db8:2::1".parse().unwrap(), b, &rows).is_err());
+    }
+    #[test]
+    fn parses_wifi_bssid_for_pani() {
+        assert_eq!(
+            parse_wifi_bssid("Connected to 02:AB:CD:ef:12:34 (on wld0)\n\tSSID: Test\n").as_deref(),
+            Some("02abcdef1234")
+        );
+        assert!(parse_wifi_bssid("Not connected.\n").is_none());
+        assert!(parse_wifi_bssid("Connected to bad:mac (on wld0)\n").is_none());
+        for invalid in [
+            "00:00:00:00:00:00",
+            "ff:ff:ff:ff:ff:ff",
+            "01:23:45:67:89:ab",
+            "02:00:00:00:00",
+            "02:00:00:00:00:01:02",
+            "02:00:00:00:00:+1",
+            "02:00:00:00:00:01;spoof",
+        ] {
+            assert!(bssid(invalid).is_none(), "{invalid}");
+        }
+    }
+    #[test]
+    fn wifi_access_info_uses_the_active_ap_or_omits_the_header() {
+        let link = "Connected to 02:AB:CD:ef:12:34 (on wlan0)\n\tSSID: private\n";
+        let expected = Some("IEEE-802.11;i-wlan-node-id=02abcdef1234");
+        assert_eq!(
+            access_info(Some(link), || unreachable!()).as_deref(),
+            expected
+        );
+        assert_eq!(
+            access_info(None, || associated_bssid("*:02:AB:CD:ef:12:34\n")).as_deref(),
+            expected
+        );
+        for disconnected in [
+            "Not connected.\n",
+            "Connected to 00:00:00:00:00:00 (on wlan0)",
+        ] {
+            assert_eq!(access_info(Some(disconnected), || unreachable!()), None);
+        }
+        assert_eq!(access_info(None, || None), None);
+    }
+    #[test]
+    fn networkmanager_requires_one_associated_access_point() {
+        let other = ":02:00:00:00:00:02\n";
+        let used = "*:02:ab:CD:00:00:01\n";
+        assert_eq!(
+            associated_bssid(&format!("{other}{used}")).as_deref(),
+            Some("02abcd000001")
+        );
+        assert!(associated_bssid(other).is_none());
+        assert!(associated_bssid(&used.repeat(2)).is_none());
+        assert!(associated_bssid("*:00:00:00:00:00:00\n").is_none());
     }
 }

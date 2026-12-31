@@ -4,6 +4,7 @@ pub(super) const LABELS: &[(&str, &str)] = &[
     ("ims peer returned apn identity", "wifi-peer-id-apn"),
     ("ims peer returned gateway address", "wifi-peer-id-ip"),
     ("ims peer has another identity", "wifi-identity"),
+    ("ims peer returned zero ipv4 identity", "wifi-identity"),
     (
         "verification of auth payload with eap msk failed",
         "wifi-peer-bad-msk",
@@ -100,6 +101,8 @@ pub(in crate::service::ims) fn diagnostic(s: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Diagnosis {
     rank: Option<usize>,
+    zero_ipv4: bool,
+    conflicting_identity: bool,
     first: bool,
     refusal: bool,
     eap: bool,
@@ -107,6 +110,10 @@ pub(super) struct Diagnosis {
 impl Diagnosis {
     pub fn observe(&mut self, msg: &str) {
         let info = msg.to_ascii_lowercase();
+        // Only the private adapter can distinguish a four-byte ID_IPV4_ADDR
+        // from a textual ID or a generic identity/constraint failure.
+        let zero = msg == "IMS peer returned zero IPv4 identity";
+        self.zero_ipv4 |= zero;
         if info.contains("parsed ike_auth response ") {
             self.eap |= info.contains("eap/") || info.contains(" eap ");
             if info.contains("n(auth_failed)") || info.contains("n(authentication_failed)") {
@@ -118,10 +125,23 @@ impl Diagnosis {
             || info.contains("received auth_failed notify error");
         for (i, (keyword, _)) in LABELS.iter().enumerate() {
             if info.contains(keyword) {
+                self.conflicting_identity |= !zero
+                    && matches!(
+                        LABELS[i].1,
+                        "wifi-identity"
+                            | "wifi-certificate"
+                            | "wifi-peer-bad-msk"
+                            | "wifi-peer-no-proof"
+                            | "wifi-peer-no-id"
+                            | "wifi-peer-eap-failure"
+                    );
                 self.rank = Some(i.min(self.rank.unwrap_or(usize::MAX)));
                 break;
             }
         }
+    }
+    pub fn zero_ipv4_only(&self) -> bool {
+        self.zero_ipv4 && !self.conflicting_identity && self.reason() == "wifi-identity"
     }
     pub fn reason(&self) -> &'static str {
         if self.first {
@@ -140,6 +160,36 @@ impl Diagnosis {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zero_ipv4_requires_a_specific_adapter_event_and_no_other_identity_error() {
+        const ZERO: &str = "IMS peer returned zero IPv4 identity";
+        let mut d = Diagnosis::default();
+        d.observe(ZERO);
+        d.observe("generating INFORMATIONAL request AUTH_FAILED");
+        assert_eq!(d.reason(), "wifi-identity");
+        assert!(d.zero_ipv4_only());
+        for message in [
+            "IMS peer has another identity",
+            "identity mismatch",
+            "constraint check failed",
+            "IMS peer returned APN identity",
+            "IMS peer returned gateway address",
+            "IMS peer has no EAP request",
+            "IDr payload missing",
+            "certificate verification failed",
+            "responder omitted AUTH payload",
+            "verification of AUTH payload with EAP MSK failed",
+            "received AUTH_FAILED notify error",
+            "EAP-Failure",
+            "ignored: IMS peer returned zero IPv4 identity",
+        ] {
+            let mut d = Diagnosis::default();
+            d.observe(message);
+            assert!(!d.zero_ipv4_only(), "{message}");
+            d.observe(ZERO);
+            assert!(!d.zero_ipv4_only(), "{message}");
+        }
+    }
     #[test]
     fn local_and_remote_refusal_differ() {
         let mut d = Diagnosis::default();

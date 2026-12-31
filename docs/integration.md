@@ -541,6 +541,12 @@ network listed by the SIM, plus an active data connection requested by
 the user. Wi-Fi Calling can register without cellular coverage and still
 requires a provisioned SIM and a verified gateway.
 
+Wi-Fi Calling tries the home gateway name first. A mutual EAP-AKA gateway
+that explicitly returns a four-byte zero IPv4 identity can trigger one
+retry with that exact identity. A different name, a certificate error or
+an authentication rejection does not trigger this retry. The service still
+requires an authenticated tunnel to the selected peer.
+
 For an IMS call, a full international number with a leading `+` and
 7 to 15 digits keeps its destination. For other numbers, the service
 uses the home region of the public phone number returned at IMS
@@ -669,6 +675,16 @@ Wi-Fi Calling is preferred when both services are enabled and Wi-Fi is
 usable. Transfer to LTE during a call needs both preferences and actual LTE
 coverage. A failed IMS dial is never redialed automatically.
 
+For Wi-Fi Calling, the carrier receives the associated access point's MAC
+address (BSSID) in the SIP `P-Access-Network-Info` header, as specified in
+[GSMA IR.51 section 2.2.1](https://www.gsma.com/newsroom/wp-content/uploads/IR.51-v10.0.pdf).
+The service checks `iw` when available and can use NetworkManager's cached
+association without scanning. It omits the header if the address is unknown.
+Switching between Wi-Fi and LTE replaces the previous access information
+and schedules a new registration. The Wi-Fi network name and password are
+never included in this header. Keep access point and cell identifiers out
+of public reports.
+
 Wi-Fi is off while the phone sleeps, so no call could come in that way. When
 the screen goes dark, the service therefore signs off from Wi-Fi Calling and
 registers VoLTE instead. Without VoLTE it leaves calls to the older networks.
@@ -697,8 +713,12 @@ registers again as soon as the phone wakes up.
 This experimental path needs both preferences enabled, a single answered
 IMS call with active media, a matching home SIM and an owned LTE IMS
 bearer. The Wi-Fi interface and its IPv4 address must be stable for five
-seconds. The service tries once per LTE leg. Disabling Wi-Fi again after
-a successful switch can trigger the existing transfer to LTE.
+seconds. The service tries once per LTE leg. If a Wi-Fi DNS server does
+not answer the gateway query within 1.5 seconds, the service sends it
+once more on the same socket. The total wait for replies is still three
+seconds per server. This happens before IKE or SIM authentication.
+Disabling Wi-Fi again after a successful switch can trigger the existing
+transfer to LTE.
 
 The service asks the Wi-Fi gateway for the call's current IPv6 address
 during IKE authentication. See [3GPP TS 24.302, handover attach](https://www.etsi.org/deliver/etsi_TS/124300_124399/124302/17.09.00_60/ts_124302v170900p.pdf#page=80).
@@ -716,6 +736,9 @@ Check `cellular ims status` while the call is active. A pending
 time in `route_ms` including negotiation. The `media` field in that
 object becomes `two-way` only after both RTP counters and the microphone
 and playback counters advance again. Measure any audible gap separately.
+If a pending transfer is interrupted, `phase` records the last step
+and `reason` records a fixed status code. A later registration can
+replace `last` without erasing the transfer failure.
 Each new call clears the previous transfer result.
 
 ## Adding another board

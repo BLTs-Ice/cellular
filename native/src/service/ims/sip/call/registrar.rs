@@ -147,6 +147,7 @@ fn serve_over(
         call: Current::default(),
         grant: Grant::new(boot_time(), valid).unwrap(),
         renewal: None,
+        access_changed: false,
         retry: 0.,
         checked: f64::NEG_INFINITY,
         result: "waiting",
@@ -164,6 +165,32 @@ fn connected(live: &mut Live) {
     live.call.dialog.state = "active";
 }
 
+#[test]
+fn a_late_renewal_on_the_old_route_cannot_hide_a_new_access_network() {
+    const LTE: &str = "3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=0010712340ABCDEF";
+    const WIFI: &str = "IEEE-802.11;i-wlan-node-id=02abcdef1234";
+    let end = serve(
+        3600,
+        |live| {
+            connected(live);
+            live.change_access(Some(LTE)).unwrap();
+            live.stay_registered().unwrap();
+            assert!(live.renewal.is_some());
+            live.change_access(Some(WIFI)).unwrap();
+        },
+        |r| {
+            let old = r.wait("REGISTER", 20.).expect("missing LTE renewal");
+            assert_eq!(old.one("p-access-network-info").unwrap(), LTE);
+            r.answer(&old, "200 OK", 3600);
+            let new = r.wait("REGISTER", 20.).expect("missing Wi-Fi renewal");
+            assert_eq!(new.one("p-access-network-info").unwrap(), WIFI);
+            assert_ne!(old.one("cseq").unwrap(), new.one("cseq").unwrap());
+            r.answer(&new, "200 OK", 3600);
+            assert!(r.wait("REGISTER", 8.).is_none());
+        },
+    );
+    assert_eq!(end, "sip-empty");
+}
 #[test]
 fn a_long_call_keeps_its_registration() {
     let end = serve(240, connected, |r| {

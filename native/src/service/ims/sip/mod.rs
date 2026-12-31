@@ -215,9 +215,13 @@ fn protected(
         } else {
             "ready"
         };
+        let mut closing = json!({"kind":"closing"});
         let grant = call::Grant::new(sent, valid);
         if let Err(e) = grant.and_then(|g| call::serve(c, flow, route, control, &reply, g)) {
             let issue = worker::reason(&e);
+            // A subsequent deregistration result describes cleanup. The
+            // owner needs the earlier error if a handover was in progress.
+            closing["reason"] = json!(&issue);
             expired = issue == "ims-expired";
             let result = if worker::problem(&issue) {
                 &issue
@@ -229,7 +233,7 @@ fn protected(
                 "tx":0,"rx":0,"mic":0,"ear":0,"lost":0,"exit":0,"reverse":flow.closures}),
             );
         }
-        let _ = control.tell(json!({"kind":"closing"}));
+        let _ = control.tell(closing);
         Ok::<_, anyhow::Error>(routing)
     })();
     let outcome = if expired {
