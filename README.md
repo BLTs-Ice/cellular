@@ -64,6 +64,8 @@ for each test. The 3G voice results below predate the Rust port.
 | [D201](devices/d201/modem.json) | iPhone 8, Intel | 2G, 3G, LTE, baseband PCM and IMS | Unverified |
 | [D221](devices/d221/modem.json) | iPhone X, Intel | 2G, 3G and LTE. No calls until the kernel supports its sound | Unverified |
 | [N841](devices/n841/modem.json) | iPhone XR, Intel | 2G, 3G and LTE. No calls | Start, LTE registration, LTE data, SMS in both directions, and data after sleep, all reported by testers. See above |
+| [D321](devices/d321/modem.json) | iPhone XS, Intel | 2G, 3G and LTE. No calls | Unverified. Same modem and wiring as the XR |
+| [D331](devices/d331/modem.json), [D331P](devices/d331p/modem.json) | iPhone XS Max, Intel | 2G, 3G and LTE. No calls | D331P: start, LTE registration and LTE data on postmarketOS, reported by the contributor. D331 unverified |
 
 The D211 prototype used a different kernel transport. It carried mobile data on 2G, 3G and LTE, sent and received SMS, and handled circuit-switched calls. Incoming and outgoing VoLTE and Wi-Fi calls carried AMR-WB audio in both directions. The dialer provides mute, speaker routing and speaker echo cancellation.
 

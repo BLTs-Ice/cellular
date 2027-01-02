@@ -564,22 +564,25 @@ mod tests {
     }
 
     #[test]
-    fn the_modem_of_the_iphone_xr_is_described() -> Result<()> {
+    fn the_modems_of_the_iphone_xr_xs_and_xs_max_are_described() -> Result<()> {
         let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let phone = Phone::new(package, "n841", "0000:02:00.0", "0x7560")?;
-        let b = phone.board();
-        let p = b.detect().unwrap();
-        assert_eq!((p.boot, p.files.len()), (Boot::Devlink, 18));
-        assert_eq!(p.optional, ["bbpac.der"]);
-        assert_eq!(p.extras.len(), 3);
-        assert!(p.pri.is_none() && !p.voice);
-        assert_eq!(p.capabilities(true)["volte"], true);
-        assert_eq!(p.capabilities(true)["wifi_calling"], true);
-        assert_eq!(p.capabilities(false)["volte"], false);
-        assert_eq!(p.capabilities(false)["wifi_calling"], false);
-        // Another modem in that place does not count.
-        fs::write(phone.pci.join("device"), "0x7480\n")?;
-        assert!(phone.board().detect().is_none());
+        for name in ["n841", "d321", "d331", "d331p"] {
+            let phone = Phone::new(package, name, "0000:02:00.0", "0x7560")?;
+            let b = phone.board();
+            let p = b.detect().unwrap();
+            assert_eq!(p.compatible, format!("apple,{name}"));
+            assert_eq!((p.boot, p.files.len()), (Boot::Devlink, 18));
+            assert_eq!(p.optional, ["bbpac.der"]);
+            assert_eq!(p.extras.len(), 3);
+            assert!(p.pri.is_none() && !p.voice);
+            assert_eq!(p.capabilities(true)["volte"], true);
+            assert_eq!(p.capabilities(true)["wifi_calling"], true);
+            assert_eq!(p.capabilities(false)["volte"], false);
+            assert_eq!(p.capabilities(false)["wifi_calling"], false);
+            // Another modem in that place does not count.
+            fs::write(phone.pci.join("device"), "0x7480\n")?;
+            assert!(phone.board().detect().is_none());
+        }
         Ok(())
     }
 
