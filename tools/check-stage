@@ -25,6 +25,9 @@ grep -Fxq 'RuntimeDirectory=cellular' "$unit"
 grep -Fxq 'ExecStart=/usr/lib/cellular/cellulard' "$unit"
 test ! -e ../systemd/system/d211-cellular.service
 test -x ../systemd/system-sleep/cellular
+test -x ../../bin/cellular-mbim
+grep -Fxq 'ExecStart=/usr/bin/cellular-mbim wwan0' ../systemd/system/cellular-mbim.service
+grep -q 'ID_MM_PORT_IGNORE' ../udev/rules.d/78-cellular.rules
 test -s ../../share/licenses/cellular/LICENSE
 test -s ../../share/licenses/cellular/packaging/voice.sha256
 for condition in '=/etc/cellular/enabled' '=/var/lib/cellular/activation-ticket.der' \

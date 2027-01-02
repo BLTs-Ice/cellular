@@ -312,6 +312,20 @@ Besides emergency calls, there are no commands for holding and joining calls,
 service codes that expect an answer (USSD), picture messages (MMS), a flight
 mode and the name of the network in use. VoLTE needs mobile data turned on.
 
+## ModemManager
+
+The modem answers neither AT nor MBIM, so ModemManager cannot drive it. The
+optional `cellular-mbim.service` gives it a stand-in: `cellular-mbim` creates
+an MBIM port through the kernel's `wwan_userport` driver
+(`CONFIG_WWAN_USERPORT`) and answers it from the service's state. ModemManager, NetworkManager and desktop panels then see
+the SIM, registration and signal, and can turn mobile data on and off.
+
+    systemctl enable --now cellular-mbim ModemManager
+
+The udev rule `78-cellular.rules` keeps ModemManager off the modem's own
+ports. The stand-in does not report the IMEI, IMSI, ICCID or operator,
+carries no SMS, and uses the service's APN rather than ModemManager's.
+
 ## SIM PIN and tray events
 
 The interactive owner supports the following PIN1 operations on an Intel
