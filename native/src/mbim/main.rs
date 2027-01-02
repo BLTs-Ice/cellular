@@ -4,12 +4,16 @@
 //! and answers it from the service's status and control socket. The service
 //! keeps configuring the data link itself; this only reports it. Calls and
 //! messages are not offered, and neither are identifiers the status leaves
-//! out (IMEI, IMSI, ICCID, operator).
+//! out (IMEI, IMSI, ICCID).
 mod proto;
 
 use anyhow::{ensure, Context, Result};
 use cellular::{board::snapshot, LIMIT, RUN};
 use proto::*;
+use quick_xml::{
+    events::{BytesStart, Event},
+    Reader,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -33,6 +37,8 @@ const DEVICE_CAPS: u32 = 1;
 const SUBSCRIBER_READY_STATUS: u32 = 2;
 const RADIO_STATE: u32 = 3;
 const PIN: u32 = 4;
+const HOME_PROVIDER: u32 = 7;
+const VISIBLE_PROVIDERS: u32 = 8;
 const REGISTER_STATE: u32 = 9;
 const PACKET_SERVICE: u32 = 10;
 const SIGNAL_STATE: u32 = 11;
@@ -40,11 +46,13 @@ const CONNECT: u32 = 12;
 const IP_CONFIGURATION: u32 = 15;
 const DEVICE_SERVICES: u32 = 16;
 const DEVICE_SERVICE_SUBSCRIBE_LIST: u32 = 19;
-const ANSWERED: [u32; 11] = [
+const ANSWERED: [u32; 13] = [
     DEVICE_CAPS,
     SUBSCRIBER_READY_STATUS,
     RADIO_STATE,
     PIN,
+    HOME_PROVIDER,
+    VISIBLE_PROVIDERS,
     REGISTER_STATE,
     PACKET_SERVICE,
     SIGNAL_STATE,
@@ -66,6 +74,13 @@ const WATCHED: [u32; 6] = [
 // GPRS, EDGE, UMTS, HSDPA, HSUPA and LTE
 const ALL_CLASSES: u32 = 0x3f;
 const DATA_TIMEOUT: Duration = Duration::from_secs(45);
+const PROVIDERS: &str = "/usr/share/mobile-broadband-provider-info/serviceproviders.xml";
+/// How long to wait before asking the service for the home network again.
+const HOME_RETRY: Duration = Duration::from_secs(30);
+// MBIM_PROVIDER_STATE
+const PROVIDER_HOME: u32 = 0x01;
+const PROVIDER_VISIBLE: u32 = 0x08;
+const PROVIDER_REGISTERED: u32 = 0x10;
 
 fn create(wwan: &str) -> Result<File> {
     ensure!(
@@ -91,18 +106,106 @@ fn status() -> Value {
     snapshot(&Path::new(RUN).join("status.json")).unwrap_or_else(|_| json!({}))
 }
 
-/// One request to the service. True when it answers ok.
-fn control(line: &str) -> Result<bool> {
+/// One request to the service and its one-line reply.
+fn request(line: &str, timeout: Duration) -> Result<String> {
     let mut stream = UnixStream::connect(Path::new(RUN).join("control.sock"))
         .context("cellular service unavailable")?;
-    stream.set_read_timeout(Some(Duration::from_secs(430)))?;
+    stream.set_read_timeout(Some(timeout))?;
     stream.write_all(format!("{line}\n").as_bytes())?;
     let mut reply = Vec::new();
     BufReader::new(stream)
         .take(LIMIT as u64)
         .read_until(b'\n', &mut reply)?;
-    let reply = String::from_utf8_lossy(&reply);
-    Ok(reply.trim_end() == "ok" || reply.starts_with("ok "))
+    Ok(String::from_utf8_lossy(&reply).trim_end().to_owned())
+}
+
+/// One request to the service. True when it answers ok.
+fn control(line: &str) -> Result<bool> {
+    let reply = request(line, Duration::from_secs(430))?;
+    Ok(reply == "ok" || reply.starts_with("ok "))
+}
+
+/// The SIM's home network: the MBIM provider ID (MCC and MNC) and its name.
+fn home_network() -> Option<(String, String)> {
+    let reply = request("sim", Duration::from_secs(5)).ok()?;
+    let (mcc, mnc) = reply
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("operator="))?
+        .split_once('-')?;
+    let digits = |v: &str, n| v.len() == n && v.bytes().all(|b| b.is_ascii_digit());
+    if !digits(mcc, 3) || !(digits(mnc, 2) || digits(mnc, 3)) {
+        return None;
+    }
+    let name = fs::read(PROVIDERS)
+        .ok()
+        .and_then(|xml| provider_name(&xml, mcc, mnc))
+        .unwrap_or_default();
+    Some((format!("{mcc}{mnc}"), name))
+}
+
+fn attr(e: &BytesStart, key: &str) -> String {
+    e.try_get_attribute(key)
+        .ok()
+        .flatten()
+        .map_or_else(String::new, |a| a.value.into_owned())
+}
+
+/// The name of the provider that the database marks primary for a network,
+/// else the first one listed for it.
+fn provider_name(xml: &[u8], mcc: &str, mnc: &str) -> Option<String> {
+    let mut reader = Reader::from_reader(xml);
+    let (mut depth, mut top, mut primary, mut hit, mut in_name) = (0, 0, false, false, false);
+    let mut name = String::new();
+    let mut first = None;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) => {
+                depth += 1;
+                if e.name().as_ref() == "provider" {
+                    (top, primary, hit) = (depth, attr(&e, "primary") == "true", false);
+                    name.clear();
+                }
+                in_name = depth == top + 1 && e.name().as_ref() == "name";
+            }
+            Event::Empty(e) if e.name().as_ref() == "network-id" => {
+                hit |= attr(&e, "mcc") == mcc && attr(&e, "mnc") == mnc;
+            }
+            Event::Text(t) if in_name => name.push_str(&t.into_inner()),
+            Event::GeneralRef(r) if in_name => name.push_str(match &*r.into_inner() {
+                "amp" => "&",
+                "apos" => "'",
+                "quot" => "\"",
+                "lt" => "<",
+                "gt" => ">",
+                _ => "",
+            }),
+            Event::End(e) => {
+                in_name = false;
+                if e.name().as_ref() == "provider" && hit && !name.is_empty() {
+                    if primary {
+                        return Some(name);
+                    }
+                    first.get_or_insert_with(|| name.clone());
+                }
+                depth -= 1;
+            }
+            Event::Eof => return first,
+            _ => {}
+        }
+    }
+}
+
+/// One MBIM_PROVIDER. ModemManager reads `class` as data classes, the
+/// access technology of the network.
+fn provider(id: &str, state: u32, name: &str, class: u32, rssi: u32) -> Vec<u8> {
+    Info::new(32)
+        .string(id)
+        .u32(state)
+        .string(name)
+        .u32(class)
+        .u32(rssi)
+        .u32(99)
+        .finish()
 }
 
 fn rat_classes(s: &Value) -> u32 {
@@ -179,11 +282,38 @@ struct Responder {
     /// What the host last set. Only reported: the modem stays on.
     radio: bool,
     sent: HashMap<u32, Vec<u8>>,
+    /// The SIM's home network, while the SIM is ready.
+    home: Option<(String, String)>,
+    asked: Option<Instant>,
 }
 
 impl Responder {
+    /// Asks the service for the home network once per SIM, at most every
+    /// HOME_RETRY while it has no answer.
+    fn refresh(&mut self, s: &Value) {
+        if s["modem_state"] != "ready" || s["sim_lock"] != "ready" {
+            (self.home, self.asked) = (None, None);
+        } else if self.home.is_none() && self.asked.is_none_or(|t| t.elapsed() >= HOME_RETRY) {
+            self.asked = Some(Instant::now());
+            self.home = home_network();
+        }
+    }
+
+    fn rssi(&self, s: &Value) -> u32 {
+        match s["signal"].as_u64() {
+            Some(p) if self.radio && s["modem_state"] == "ready" => (p.min(100) * 31 / 100) as u32,
+            _ => 99,
+        }
+    }
+
     fn answer(&self, cid: u32, s: &Value) -> Vec<u8> {
         let reg = registered(s, self.radio);
+        let (id, name) = self
+            .home
+            .as_ref()
+            .map_or(("", ""), |(i, n)| (i.as_str(), n.as_str()));
+        // The service reports no roaming, so a registered phone is at home.
+        let serving = if reg { (id, name) } else { ("", "") };
         match cid {
             DEVICE_CAPS => Info::new(64)
                 .u32(1) // embedded
@@ -239,8 +369,8 @@ impl Responder {
                     .u32(1) // automatic
                     .u32(if reg { rat_classes(s) } else { 0 })
                     .u32(1)
-                    .string("")
-                    .string("")
+                    .string(serving.0)
+                    .string(serving.1)
                     .string("")
                     .u32(0)
                     .finish()
@@ -252,21 +382,24 @@ impl Responder {
                 .u64(0)
                 .u64(0)
                 .finish(),
-            SIGNAL_STATE => {
-                let rssi = match s["signal"].as_u64() {
-                    Some(p) if self.radio && s["modem_state"] == "ready" => {
-                        (p.min(100) * 31 / 100) as u32
-                    }
-                    _ => 99,
-                };
-                Info::new(20)
-                    .u32(rssi)
-                    .u32(99)
-                    .u32(0)
-                    .u32(0)
-                    .u32(0)
+            HOME_PROVIDER => provider(id, PROVIDER_HOME, name, 1, 99),
+            // shortcut: the service cannot scan, so only the network in use is
+            // listed; add the others once the socket offers a scan.
+            VISIBLE_PROVIDERS if reg && !id.is_empty() => {
+                let state = PROVIDER_HOME | PROVIDER_VISIBLE | PROVIDER_REGISTERED;
+                Info::new(12)
+                    .u32(1)
+                    .pair(&provider(id, state, name, rat_classes(s), self.rssi(s)))
                     .finish()
             }
+            VISIBLE_PROVIDERS => Info::new(4).u32(0).finish(),
+            SIGNAL_STATE => Info::new(20)
+                .u32(self.rssi(s))
+                .u32(99)
+                .u32(0)
+                .u32(0)
+                .u32(0)
+                .finish(),
             CONNECT => Info::new(36)
                 .u32(0)
                 .u32(if s["data"] == true { 1 } else { 3 }) // activated or deactivated
@@ -333,6 +466,8 @@ impl Responder {
         if c.service != BASIC_CONNECT || !ANSWERED.contains(&c.cid) {
             return done(c, STATUS_NO_DEVICE_SUPPORT, &[]);
         }
+        let s = status();
+        self.refresh(&s);
         let result = if !c.set {
             STATUS_SUCCESS
         } else {
@@ -356,13 +491,26 @@ impl Responder {
                     }
                     _ => STATUS_INVALID_PARAMETERS,
                 },
+                // Automatic registration, or staying on the network in use.
+                REGISTER_STATE => match u32_at(c.data, 8) {
+                    Some(1) => STATUS_SUCCESS,
+                    Some(0)
+                        if registered(&s, self.radio)
+                            && self.home.as_ref().map(|h| h.0.as_str())
+                                == string_at(c.data, 0).as_deref() =>
+                    {
+                        STATUS_SUCCESS
+                    }
+                    Some(0) => STATUS_NO_DEVICE_SUPPORT,
+                    _ => STATUS_INVALID_PARAMETERS,
+                },
                 // Signal reporting and the subscribe list are accepted as is,
                 // attach follows registration.
                 SIGNAL_STATE | PACKET_SERVICE | DEVICE_SERVICE_SUBSCRIBE_LIST => STATUS_SUCCESS,
                 _ => STATUS_NO_DEVICE_SUPPORT,
             }
         };
-        let s = status();
+        let s = if c.set { status() } else { s };
         let info = if result == STATUS_SUCCESS {
             self.answer(c.cid, &s)
         } else {
@@ -396,6 +544,7 @@ impl Responder {
     /// Indications for every watched answer that changed since it was sent.
     fn changes(&mut self) -> Vec<Vec<u8>> {
         let s = status();
+        self.refresh(&s);
         let mut out = Vec::new();
         for cid in WATCHED {
             let info = self.answer(cid, &s);
@@ -428,6 +577,8 @@ fn run(wwan: String) -> Result<()> {
         open: false,
         radio: true,
         sent: HashMap::new(),
+        home: None,
+        asked: None,
     };
     let mut buf = vec![0u8; LIMIT];
     loop {
@@ -474,6 +625,8 @@ mod tests {
             open: false,
             radio: true,
             sent: HashMap::new(),
+            home: None,
+            asked: None,
         }
     }
 
@@ -521,5 +674,44 @@ mod tests {
         assert_eq!(u32_at(&reply, 40), Some(STATUS_SUCCESS));
         let reply = r.handle(&cmd(99)).unwrap();
         assert_eq!(u32_at(&reply, 40), Some(STATUS_NO_DEVICE_SUPPORT));
+    }
+
+    #[test]
+    fn names_the_primary_provider() {
+        let xml = br#"<serviceproviders><country code="us">
+            <provider><name>Other</name><gsm><network-id mcc="310" mnc="240"/>
+              <apn value="x"><name>Data</name></apn></gsm></provider>
+            <provider primary="true"><name>A&amp;B</name><gsm>
+              <network-id mcc="310" mnc="260"/><network-id mcc="310" mnc="240"/></gsm></provider>
+            </country></serviceproviders>"#;
+        assert_eq!(provider_name(xml, "310", "240").as_deref(), Some("A&B"));
+        assert_eq!(provider_name(xml, "310", "999"), None);
+        let only = br#"<c><provider><gsm><apn value="x"><name>Data</name></apn>
+            <network-id mcc="001" mnc="01"/></gsm><name>Only</name></provider></c>"#;
+        assert_eq!(provider_name(only, "001", "01").as_deref(), Some("Only"));
+    }
+
+    #[test]
+    fn lists_the_network_in_use() {
+        let mut r = responder();
+        let s = json!({"modem_state":"ready","sim_lock":"ready","registered":true,"rat":"4G","signal":50});
+        assert_eq!(r.answer(VISIBLE_PROVIDERS, &s), 0u32.to_le_bytes());
+        r.home = Some(("310240".into(), "T-Mobile".into()));
+        let list = r.answer(VISIBLE_PROVIDERS, &s);
+        assert_eq!(u32_at(&list, 0), Some(1));
+        let at = u32_at(&list, 4).unwrap() as usize;
+        let one = &list[at..at + u32_at(&list, 8).unwrap() as usize];
+        assert_eq!(string_at(one, 0).as_deref(), Some("310240"));
+        assert_eq!(u32_at(one, 8), Some(0x19));
+        assert_eq!(string_at(one, 12).as_deref(), Some("T-Mobile"));
+        assert_eq!(u32_at(one, 20), Some(0x20));
+        let reg = r.answer(REGISTER_STATE, &s);
+        assert_eq!(string_at(&reg, 20).as_deref(), Some("310240"));
+        assert_eq!(string_at(&reg, 28).as_deref(), Some("T-Mobile"));
+        let off = json!({"modem_state":"ready","sim_lock":"ready","registered":false});
+        assert_eq!(
+            string_at(&r.answer(REGISTER_STATE, &off), 20).as_deref(),
+            Some("")
+        );
     }
 }

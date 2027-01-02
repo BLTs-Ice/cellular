@@ -323,7 +323,9 @@ the SIM, registration and signal, and can turn mobile data on and off.
     systemctl enable --now cellular-mbim ModemManager
 
 The udev rule `78-cellular.rules` keeps ModemManager off the modem's own
-ports. The stand-in does not report the IMEI, IMSI, ICCID or operator,
+ports. The operator is the SIM's home network, named from
+`serviceproviders.xml`. A network scan lists only the network in use, since
+the service cannot scan. The stand-in does not report the IMEI, IMSI or ICCID,
 carries no SMS, and uses the service's APN rather than ModemManager's.
 
 ## SIM PIN and tray events

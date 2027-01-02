@@ -53,6 +53,19 @@ pub fn u32_at(buf: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(buf.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// The UTF-16LE string behind the offset and size pair at `at`.
+pub fn string_at(buf: &[u8], at: usize) -> Option<String> {
+    let (off, len) = (u32_at(buf, at)? as usize, u32_at(buf, at + 4)? as usize);
+    let raw = buf.get(off..off.checked_add(len)?)?;
+    let units: Vec<u16> = raw
+        .as_chunks()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
+    String::from_utf16(&units).ok()
+}
+
 pub fn parse(buf: &[u8]) -> Option<Message<'_>> {
     let (kind, len, txn) = (u32_at(buf, 0)?, u32_at(buf, 4)? as usize, u32_at(buf, 8)?);
     let buf = buf.get(..len)?;
