@@ -430,7 +430,7 @@ fn esp_status(local: Ipv6Addr) -> Result<&'static str> {
     if !bad.is_empty() {
         return Ok(bad);
     }
-    let info = query(&["/usr/bin/ip", "-s", "xfrm", "state", "list", "nokeys"], 2)?;
+    let info = query(&["/usr/sbin/ip", "-s", "xfrm", "state", "list", "nokeys"], 2)?;
     let mut out = false;
     let mut ours = false;
     for line in info.lines() {

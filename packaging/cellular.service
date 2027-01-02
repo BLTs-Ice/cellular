@@ -9,7 +9,7 @@ ConditionPathExists=/var/lib/cellular/activation-ticket.der
 
 [Service]
 Type=simple
-Environment=PATH=/usr/bin:/bin
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/lib/cellular/cellulard
 # A call may be waiting. Only a service that keeps failing has to wait: 1, 2,
 # 4, 8 and then 15 seconds.

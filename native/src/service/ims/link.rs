@@ -5,7 +5,7 @@ use cellular::PACKAGE;
 use socket2::{Domain, Socket, Type};
 use std::{io, os::unix::fs::MetadataExt, process::Stdio};
 pub(super) const DEV: &str = "ims1";
-const IP: &str = "/usr/bin/ip";
+const IP: &str = "/usr/sbin/ip";
 pub(super) fn batch(input: &str) -> Result<()> {
     ensure!(input.len() <= 4096, "ip-input");
     let mut p = command(&[IP, "-batch", "-"], 5)
@@ -389,7 +389,7 @@ fn access_info(link: Option<&str>, cached: impl FnOnce() -> Option<String>) -> O
     Some(format!("IEEE-802.11;i-wlan-node-id={node}"))
 }
 pub(super) fn wifi_pani(dev: &str) -> Option<String> {
-    let link = query(&["/usr/bin/iw", "dev", dev, "link"], 2).ok();
+    let link = query(&["/usr/sbin/iw", "dev", dev, "link"], 2).ok();
     access_info(link.as_deref(), || {
         // NetworkManager is already needed for ePDG discovery. Never
         // trigger a scan, request SSIDs or pick an adjacent network.

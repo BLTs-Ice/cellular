@@ -217,7 +217,7 @@ pub fn command(args: &[&str], seconds: u32) -> Command {
     cmd.args(["-k", "3", &seconds.to_string()])
         .args(args)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

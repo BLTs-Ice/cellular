@@ -116,8 +116,8 @@ fn xfrm_ready() -> Result<()> {
         "sip-ipsec-unavailable"
     );
     for args in [
-        &["/usr/bin/ip", "xfrm", "state", "list", "nokeys"][..],
-        &["/usr/bin/ip", "xfrm", "policy"],
+        &["/usr/sbin/ip", "xfrm", "state", "list", "nokeys"][..],
+        &["/usr/sbin/ip", "xfrm", "policy"],
     ] {
         ensure!(
             query(args, 3)

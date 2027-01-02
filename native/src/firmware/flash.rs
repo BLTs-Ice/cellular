@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use cellular::board::Profile;
 use std::path::Path;
 
-const DEVLINK: &str = "/usr/bin/devlink";
+const DEVLINK: &str = "/usr/sbin/devlink";
 /// The link in /usr/lib/firmware, and the file it leads to. See dev/stage.rs.
 const LINK: &str = "cellular/first-image.bin";
 const FILE: &str = "/run/cellular/first-image.bin";
