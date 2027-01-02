@@ -1,0 +1,3 @@
+# The cellular service owns the modem's own ports. ModemManager may only use
+# the MBIM port that cellular-mbim creates.
+ACTION!="remove", SUBSYSTEM=="wwan", KERNEL=="wwan*xmmrpc*|wwan*xmmboot*|wwan*at*", ENV{ID_MM_PORT_IGNORE}="1"

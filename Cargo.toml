@@ -19,6 +19,10 @@ name = "cellulard"
 path = "native/src/daemon.rs"
 
 [[bin]]
+name = "cellular-mbim"
+path = "native/src/mbim/main.rs"
+
+[[bin]]
 name = "cellular-dev"
 path = "native/src/dev/main.rs"
 

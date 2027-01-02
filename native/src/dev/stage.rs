@@ -87,6 +87,8 @@ pub fn run(top: &Path, dest: &Path) -> Result<()> {
         "usr/lib/systemd",
         "usr/lib/systemd/system",
         "usr/lib/systemd/system-sleep",
+        "usr/lib/udev",
+        "usr/lib/udev/rules.d",
         "usr/share",
         "usr/share/licenses",
         "usr/share/licenses/cellular",
@@ -126,8 +128,20 @@ pub fn run(top: &Path, dest: &Path) -> Result<()> {
         0o755,
     )?;
     copy(
-        &top.join("packaging/cellular.service"),
-        &dest.join("usr/lib/systemd/system/cellular.service"),
+        &binaries.join("cellular-mbim"),
+        &dest.join("usr/bin/cellular-mbim"),
+        0o755,
+    )?;
+    for name in ["cellular.service", "cellular-mbim.service"] {
+        copy(
+            &top.join("packaging").join(name),
+            &dest.join("usr/lib/systemd/system").join(name),
+            0o644,
+        )?;
+    }
+    copy(
+        &top.join("packaging/cellular.rules"),
+        &dest.join("usr/lib/udev/rules.d/78-cellular.rules"),
         0o644,
     )?;
     copy(
