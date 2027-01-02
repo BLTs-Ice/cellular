@@ -149,7 +149,7 @@ pub(super) fn child_process(file: &str) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_clear()
-        .env("PATH", "/usr/bin:/bin");
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
     p
 }
 pub(super) fn spawn(cmd: &mut Command, sources: &[RawFd]) -> Result<Child> {

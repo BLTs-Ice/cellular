@@ -187,7 +187,7 @@ pub fn prepare(board: &Board, restart: bool) -> Result<()> {
     };
     let mut fresh = false;
     if !board.driven() {
-        run(&["/usr/bin/modprobe", "iosm"], 15)?;
+        run(&["/usr/sbin/modprobe", "iosm"], 15)?;
         if bound(2.0).is_err() {
             // Loaded already. A restart did not get past taking it off.
             board.bind()?;
